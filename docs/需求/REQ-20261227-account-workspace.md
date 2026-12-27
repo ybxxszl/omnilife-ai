@@ -1,6 +1,6 @@
 # REQ-20261227-account-workspace 账号与个人空间（第一阶段域一）
 
-状态：reviewed
+状态：done
 类型：REQ
 日期：2026-12-27
 流程级别：A 级完整版（用户确认 2026-12-27）
@@ -362,4 +362,4 @@ Web：
 
 - 门禁运行记录：`node scripts/gate.mjs` 全量 **PASS**（2026-12-27；运行记录 `.ai-eng/reports/gate-20261227T140307553Z.json`，9 阶段通过、lint 按配置显式 SKIP）；子项耗时：typecheck 7.5s、单元 7s、集成 34.5s、e2e 41s（API 单元 60 用例、Web 单元 5 用例、集成 13 用例）。
 - 测试环境要求：集成/E2E 需 PostgreSQL 16，`TEST_DATABASE_URL`（默认 `postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`）；GitHub Actions 已加 postgres 服务，Gitee 流水线改为容器内启动 postgres（`实测`：2026-12-27 GitHub Actions 对提交 `150431f` 的 `pnpm install --frozen-lockfile` 与全量门禁通过；`待核验`：Gitee Go 环境是否具备 docker 权限）。
-- 提交：待补（代码提交信息将带批次编号）
+- 提交：`142490c`（实现与测试）、`150431f`（代码审查第 1 轮 P2/P3 返修）、`6d08674`（代码审查第 2 轮 P2/P3 返修，批次置 `reviewed`）；收尾置 `done` 的文档提交信息同样含批次编号。
