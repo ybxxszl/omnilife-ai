@@ -22,4 +22,4 @@
 
 | 编号 | 标题 | 类型 | 状态 | 日期 | 交付记录 |
 | --- | --- | --- | --- | --- | --- |
-| — | 暂无 | — | — | — | — |
+| REQ-20261227-account-workspace | 账号与个人空间（第一阶段域一） | REQ | draft | 2026-12-27 | [REQ-20261227-account-workspace.md](REQ-20261227-account-workspace.md) |
