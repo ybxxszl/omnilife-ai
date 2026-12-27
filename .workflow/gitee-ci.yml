@@ -31,6 +31,12 @@ stages:
             if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
               git fetch --unshallow origin || true
             fi
+            docker run -d --name omnilife-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=omnilife_test -p 5432:5432 postgres:16-alpine
+            for i in $(seq 1 30); do
+              docker exec omnilife-pg pg_isready -U postgres >/dev/null 2>&1 && break
+              sleep 1
+            done
+            export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test"
             BASE_BRANCH="${GITEE_BRANCH:-main}"
             git fetch origin "$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH" || true
             node scripts/check-markdown.mjs --base "origin/$BASE_BRANCH"

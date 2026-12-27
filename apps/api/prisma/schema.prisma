@@ -1,0 +1,42 @@
+// OmniLife AI 第一阶段域一数据模型（REQ-20261227-account-workspace）
+// 约定：全库最多 1 个 Workspace（主键固定 "personal"）+ 1 个 User；域二业务表必须含必填 workspaceId 外键（D-017）。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Workspace {
+  id        String   @id
+  name      String   @default("个人空间")
+  createdAt DateTime @default(now())
+  user      User?
+}
+
+model User {
+  id           String        @id @default(uuid())
+  workspaceId  String        @unique
+  username     String        @unique
+  passwordHash String
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id])
+  sessions     AuthSession[]
+}
+
+model AuthSession {
+  id           String   @id @default(uuid())
+  userId       String
+  tokenHash    String   @unique
+  createdAt    DateTime @default(now())
+  lastActiveAt DateTime @default(now())
+  expiresAt    DateTime
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+}

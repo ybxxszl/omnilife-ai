@@ -3,8 +3,10 @@ node_modules/
 
 # 构建产物与覆盖率
 dist/
+dist-test/
 coverage/
 .next/
+.pnpm-store/
 
 # 本地临时文件与运行记录
 tmp/
