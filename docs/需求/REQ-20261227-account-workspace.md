@@ -13,37 +13,39 @@
 ## 范围
 
 - 做：
-  - 首个工程骨架落地：`apps/api`（NestJS + Prisma + PostgreSQL）、`apps/web`（Next.js），按预设 nestjs-prisma-next（D-010）。
+  - 首个工程骨架落地：`apps/api`（NestJS + Prisma + PostgreSQL）、`apps/web`（Next.js），按预设 nestjs-prisma-next（D-002、D-010）。
   - 管理员初始化（方式见 D-007、D-011）。
   - 登录 / 登出、会话凭据签发与失效（方案见 D-008、D-012、D-013）。
   - 统一鉴权守卫：全局默认拒绝 + 显式公开白名单；受保护接口未登录返回 401（D-016）。
   - 数据归属约定：`Workspace` / `User` / `AuthSession` 的 Prisma 模型与迁移，为域二预留归属字段约定（D-017）。
   - 登录页面、个人空间首页与退出登录（前端）。
-  - 密码存储、登录失败节流与防账号枚举、Origin 校验（D-014、D-015、D-016）。
+  - 密码存储、登录失败节流与防账号枚举、Origin 校验（D-014、D-015、D-016、D-018、D-019）。
+  - 最小占位受保护路由 `GET /api/workspace/summary`（返回 `{ workspace }`），仅供路由级鉴权验收，不承载业务；属临时占位，域二不得复用该路径。
 - 不做：公开注册、多用户/多租户、第三方 OAuth、找回密码/改密/邮件验证、RBAC 多角色与用户管理后台；域二对话功能本身；Dockerfile 与编排文件（后续部署批次补齐，本批次只保证环境变量契约与启动行为可在容器中运行）。
 
 ## 口径与依据
 
-- 业务规则：D-004（第一阶段范围与能力域）、D-006（单用户自托管，部署者即唯一用户，不开放公开注册）；D-005 模型接入不涉及本批次。
+- 业务规则：D-004（第一阶段范围与能力域）、D-002（技术栈预设）、D-006（单用户自托管，部署者即唯一用户，不开放公开注册）；D-005 模型接入不涉及本批次。
 - 已确认口径（2026-12-27 两次确认，均按默认建议）：D-007 ~ D-010（管理员凭据由环境变量初始化、会话凭据为 DB 会话表 + HttpOnly Cookie、纳入基础登录失败节流、首个工程骨架随本批次落地）；D-011 ~ D-017（初始化幂等、会话生命周期、Cookie/令牌安全、密码存储、节流与防枚举、白名单与 CSRF、归属与骨架验收）。
+- 第 2 轮需求审查后的实现细化（同属上述已确认口径）：D-018（Origin 校验以 `APP_ORIGIN` 为基准）、D-019（节流计数边界与来源 IP 解析规则）。
 - 涉及术语：以[术语表](../治理/术语表.md)为准——个人空间、账号与个人空间、登录会话（auth session）、交付批次。
 
 ## 验收场景
 
-- [ ] 场景 1（初始化）：空库且 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 齐全首次启动 → 创建唯一 `Workspace(id="personal")` 与唯一 `User` 并关联；可用该凭据登录进入个人空间。
-- [ ] 场景 2（初始化幂等与失败）：未初始化且缺管理员环境变量或密码不合法 → 进程非零退出并给出明确提示且不回显密码值；已初始化后再启动或修改环境变量 → 正常启动、不覆盖已存在密码、已有会话仍有效；并发启动仅生效一次（唯一约束保证，冲突时按已初始化继续启动）。
-- [ ] 场景 3（登录成功）：正确凭据 `POST /api/auth/login` → 200 返回 `user` 与 `workspace`；`Set-Cookie` 含 `HttpOnly`、`SameSite=Lax`、`Path=/`、`Max-Age`（7 天）与 `Secure`（按 `COOKIE_SECURE`）；响应体不含密码哈希与令牌明文；DB 会话表仅存令牌的 SHA-256 哈希。
-- [ ] 场景 4（登录失败与防枚举）：错误密码与不存在的用户名 → 相同 401 响应体（`INVALID_CREDENTIALS`），不泄露账号是否存在；未知账号同样执行假哈希比对，两类请求时延一致（测试容差内）；DB 无新增会话，日志无密码明文。
-- [ ] 场景 5（鉴权守卫）：未登录 / 伪造 / 过期 Cookie 访问任一受保护接口（路由级用例覆盖 `GET /api/auth/me` 与至少一个占位受保护路由）→ 401 `UNAUTHENTICATED` 且不返回业务数据；公开白名单仅 `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/health`。
-- [ ] 场景 6（登出）：登录后 `POST /api/auth/logout` → 204 且 `Set-Cookie` 清除 Cookie；旧 Cookie 再访问受保护接口 → 401；重复登出与未登录登出仍返回 204（幂等）。
-- [ ] 场景 7（会话过期与续期）：空闲超过 24 小时或登录超过绝对 7 天 → 401 并清 Cookie；活跃访问仅当距上次写库超过 5 分钟才更新 `lastActiveAt`（窗口内多次请求只写一次）。
-- [ ] 场景 8（节流）：同一来源 IP 在 15 分钟窗口内失败 10 次 → 429 `TOO_MANY_ATTEMPTS` + `Retry-After`；计数不区分账号是否存在；成功登录后计数清零；阈值由环境变量可配。
-- [ ] 场景 9（输入边界）：初始化时用户名 1–64 字符（去首尾空白后非空、禁控制字符）、密码 8–128 字符且不得全空白；登录请求缺字段/类型错误/超长 → 400 `VALIDATION_ERROR`；不泄露账号信息。
-- [ ] 场景 10（Origin / CSRF）：状态变更请求带不同源 `Origin` → 403 `FORBIDDEN_ORIGIN`；同源或缺失 `Origin`（非浏览器请求）→ 放行；登出仅接受 POST（GET 不生效）。
-- [ ] 场景 11（数据归属）：迁移后恰有 1 个 `Workspace` + 1 个 `User` 且关联；系统无创建第二用户/空间的 API 或页面入口；`GET /api/auth/me` 返回当前 `workspace`；域二表归属约定（必填 `workspaceId` 外键）写入技术现状。
-- [ ] 场景 12（迁移与骨架）：空库执行 `prisma migrate deploy` 成功且可重复执行（第二次 no-op）；不使用 `db push`；`pnpm typecheck`、`pnpm test:unit` 输出含实际包名（证明非空跑，见问题与规避 #2）；API 启动后 `GET /api/health` 返回 200。
-- [ ] 场景 13（前端）：未登录访问 `/` → 跳转 `/login`；登录成功回跳原目标（仅允许站内相对路径，`//` 开头拒绝）；首页展示当前用户名与个人空间并可退出登录；页面 HTML/URL 中不出现密码或会话令牌。
-- [ ] 越权 / 隔离：单用户下无跨账号路径；全局默认拒绝 + 白名单装饰器机制，路由级用例验证未加公开标记的新路由默认被 401 拦截。
+- [ ] 场景 1（初始化）：空库且 `ADMIN_USERNAME` / `ADMIN_PASSWORD`、`DATABASE_URL`、`APP_ORIGIN` 齐全且合法，首次启动 → 创建唯一 `Workspace(id="personal")` 与唯一 `User` 并关联；可用该凭据登录进入个人空间。
+- [ ] 场景 2（初始化幂等与失败）：未初始化且缺管理员环境变量或密码不合法 → 进程非零退出并给出明确提示且不回显密码值；已初始化后再启动或修改环境变量 → 正常启动、不覆盖已存在密码、已有会话仍有效；并发启动仅生效一次（唯一约束冲突按已初始化继续启动，其它错误不吞）。
+- [ ] 场景 3（登录成功）：正确凭据 `POST /api/auth/login` → 200 返回 `user` 与 `workspace`；`Set-Cookie` 含 `HttpOnly`、`SameSite=Lax`、`Path=/`、`Max-Age=604800` 与 `Secure`（按 `COOKIE_SECURE`）；响应体不含密码哈希与令牌明文；DB 会话表仅存令牌的 SHA-256 哈希。经 `apps/web` 同源 rewrite 发起的登录（`Origin` 为 `APP_ORIGIN`、代理转发后 `Host` 不同于站点源）也通过 Origin 校验并登录成功。
+- [ ] 场景 4（登录失败与防枚举）：错误密码与不存在的用户名 → 相同 401 响应体（`INVALID_CREDENTIALS`），不泄露账号是否存在；未知账号同样执行一次假哈希校验（单元测试以 spy/替身断言「校验调用次数与参数同真实哈希一致」，不依赖统计时延断言；可选时延统计用例不作为阻断条件）；DB 无新增会话，日志无密码明文。
+- [ ] 场景 5（鉴权守卫）：未登录 / 伪造 / 过期 Cookie 访问任一受保护接口（路由级用例覆盖 `GET /api/auth/me` 与 `GET /api/workspace/summary`）→ 401 `UNAUTHENTICATED` 且不返回业务数据；公开白名单仅 `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/health` 三个。
+- [ ] 场景 6（登出）：登录后 `POST /api/auth/logout` → 204 且 `Set-Cookie` 以与签发同名同属性的选项（`Path=/`、`SameSite=Lax`、`HttpOnly`、`Secure` 按配置）清除 Cookie（`Max-Age=0`）；旧 Cookie 再访问受保护接口 → 401；重复登出与未登录登出仍返回 204（幂等）。
+- [ ] 场景 7（会话过期与续期）：空闲超过 24 小时或登录超过绝对 7 天 → 401 并清 Cookie；活跃访问仅当距上次写库超过 5 分钟才更新 `lastActiveAt`（窗口内多次请求只写一次）；登录成功时清理该用户已过期会话记录。
+- [ ] 场景 8（节流）：同一来源在窗口内连续失败：第 1–10 次（`LOGIN_RATE_LIMIT_MAX`）均返回 401；计数达到上限后该窗口内后续请求（无论账密正确与否）直接 429 `TOO_MANY_ATTEMPTS` + `Retry-After: ceil(剩余秒数)`（最小 1）；窗口自该来源首次失败起算，过期后计数清零；成功登录清零计数与窗口；计数不区分账号是否存在；阈值由环境变量可配。
+- [ ] 场景 9（输入边界）：初始化时用户名 1–64 字符（去首尾空白后非空、禁控制字符）、密码 8–128 字符且不得全空白；登录请求用户名 1–64、密码 1–128 且非空；缺字段/类型错误/超长 → 400 `VALIDATION_ERROR`；不泄露账号信息。
+- [ ] 场景 10（Origin / CSRF）：`POST/PUT/PATCH/DELETE` 携带 `Origin` 且规范化后不等于 `APP_ORIGIN` → 403 `FORBIDDEN_ORIGIN`；`Origin` 等于 `APP_ORIGIN`（即使 `Host` 与站点源不同，代理场景）或缺失 `Origin`（非浏览器请求）→ 放行；登出仅接受 POST（GET 不生效，返回 404/405）。
+- [ ] 场景 11（数据归属）：首次初始化后恰有 1 个 `Workspace` + 1 个 `User` 且关联（迁移本身只建表，不插数据）；系统无创建第二用户/空间的 API 或页面入口；`GET /api/auth/me` 返回当前 `workspace`；域二表归属约定（必填 `workspaceId` 外键）写入技术现状。
+- [ ] 场景 12（迁移与骨架）：空库执行 `prisma migrate deploy` 成功（表已建、数据为空）且可重复执行（第二次 no-op）；不使用 `db push`；`pnpm build`、`pnpm typecheck`、`pnpm test:unit` 输出含实际包名（证明非空跑，见问题与规避 #2）；API 启动后 `GET /api/health` 返回 200。
+- [ ] 场景 13（前端）：未登录访问 `/` → 重定向 `/login?redirect=%2F`（保留目标）；登录成功回跳原目标，`redirect` 仅接受站内相对路径（`//`、`/\`、反斜杠、控制字符或解析后 origin 非 `APP_ORIGIN` 一律拒绝，回退 `/`）；首页展示当前用户名与个人空间名称并可退出登录；页面 HTML/URL 中不出现密码或会话令牌。
+- [ ] 越权 / 隔离：单用户下无跨账号路径；全局默认拒绝 + 白名单装饰器机制，路由级用例验证未加公开标记的新路由默认被 401 拦截；伪造 `Origin` 的跨站请求被 403 拦截。
 
 ## 待确认问题（一次确认）
 
@@ -51,7 +53,7 @@
 | --- | --- | --- | --- |
 | 1. 管理员初始凭据如何产生？ | 首次启动从环境变量读取管理员账号与初始密码创建；未提供时拒绝启动并给出明确提示 | D-006 单用户自托管 + Docker 单机；避免默认弱密码 | 已确认：按默认建议（2026-12-27，D-007） |
 | 2. 会话凭据方案与登出失效 | 服务端会话表（DB 存会话记录）+ HttpOnly / SameSite=Lax Cookie 承载随机会话令牌；登出删除会话记录，旧凭据立即失效 | 需要「登出后旧凭据失效」的确定性；单用户场景存储成本可忽略 | 已确认：按默认建议（2026-12-27，D-008） |
-| 3. 是否纳入登录失败节流 | 纳入基础节流（同一来源+账号的短窗口失败次数限制），具体阈值随实现给出 | 登录入口暴露在自托管公网时防暴力尝试；实现成本低 | 已确认：按默认建议（2026-12-27，D-009） |
+| 3. 是否纳入登录失败节流 | 纳入基础节流（同一来源+账号的短窗口失败次数限制），具体阈值随实现给出 | 登录入口暴露在自托管公网时防暴力尝试；实现成本低 | 已确认：按默认建议（2026-12-27，D-009；计数口径后被 D-015/D-019 细化） |
 | 4. 首个工程骨架是否在本批次一并落地 | 是，本批次建立 `apps/api`、`apps/web` 与 Prisma 初始迁移，作为域二地基 | 无业务包时门禁为空跑（问题与规避 #2），且认证需要可运行载体 | 已确认：按默认建议（2026-12-27，D-010） |
 | 5. 管理员初始化触发与幂等语义（第 1 轮需求审查 P1） | 仅启动时自动初始化，无独立初始化入口：未初始化且环境变量齐全→创建管理员；未初始化且缺环境变量→非零退出并明确提示（不回显密码）；已初始化→正常启动、不覆盖密码与会话；并发初始化由唯一约束保证仅生效一次 | 避免「重复初始化被拒绝」与自动初始化语义矛盾；单用户自托管启动即生效 | 已确认：按默认建议（2026-12-27，D-011） |
 | 6. 登录会话生命周期（第 1 轮需求审查 P1） | 绝对过期 7 天 + 空闲超时 24 小时 + 滑动续期（续期写库按 5 分钟节流）；过期返回 401 并清 Cookie；单用户允许并发多会话，不设上限 | 让「凭据失效」可判定；单用户场景安全与体验平衡 | 已确认：按默认建议（2026-12-27，D-012） |
@@ -59,7 +61,7 @@
 | 8. 管理员密码存储与强度（第 1 轮需求审查 P1） | 加盐慢哈希（bcrypt cost≥12 或 argon2id，具体选型随实现）；DB 不存明文、日志不记密码；密码长度 8–128 且不得全空白；初始密码仅首次初始化消费一次，改环境变量不覆盖已存在密码 | 密码属敏感信息；与「初始密码只用于初始化」一致 | 已确认：按默认建议（2026-12-27，D-014） |
 | 9. 登录失败节流与防账号枚举（第 1 轮需求审查 P1） | 按来源统一计数、不区分账号是否存在，成功登录清零；未知账号同样执行假哈希比对并返回统一失败体与状态码、保证时延一致；超限返回 429 + Retry-After（默认 10 次/15 分钟，可配置）；来源取直连 IP，仅当显式配置可信代理时才读 X-Forwarded-For | 与场景 3「不泄露账号是否存在」自洽；防暴力尝试 | 已确认：按默认建议（2026-12-27，D-015） |
 | 10. 接口白名单与 CSRF 边界（第 1 轮需求审查 P2） | 公开接口仅登录、登出、健康检查，其余默认要求登录；状态变更类接口校验 Origin；登出仅 POST 且幂等；401/失败响应体固定，不含堆栈或内部细节 | 默认拒绝 + 最小公开面；防跨站请求 | 已确认：按默认建议（2026-12-27，D-016） |
-| 11. 个人空间归属与骨架验收（第 1 轮需求审查 P1/P2） | 迁移后恰有 1 个 workspace + 1 个 user 且关联，单用户/单空间由约束保证且无创建入口；域二数据表以必填外键归属 workspace（删除策略域二定）；骨架验收含空库 `prisma migrate deploy` 可重复执行（不用 db push）与构建/typecheck 实跑，门禁输出须含包名证明非空跑 | 覆盖核心范围项「数据归属」；防止问题与规避 #2 空跑误报复发 | 已确认：按默认建议（2026-12-27，D-017） |
+| 11. 个人空间归属与骨架验收（第 1 轮需求审查 P1/P2） | 首次初始化后恰有 1 个 workspace + 1 个 user 且关联，单用户/单空间由约束保证且无创建入口；域二数据表以必填外键归属 workspace（删除策略域二定）；骨架验收含空库 `prisma migrate deploy` 可重复执行（不用 db push）与构建/typecheck 实跑，门禁输出须含包名证明非空跑 | 覆盖核心范围项「数据归属」；防止问题与规避 #2 空跑误报复发 | 已确认：按默认建议（2026-12-27，D-017） |
 
 ## 设计（A 级完整版）
 
@@ -67,36 +69,48 @@
 
 - 单仓 pnpm workspace，本批次创建两个包：
   - `apps/api`：NestJS + Prisma（PostgreSQL），监听 `API_PORT`（默认 `3001`），API 统一挂在 `/api` 前缀。
-  - `apps/web`：Next.js App Router；通过同源 rewrite 将 `/api/*` 代理到 API 服务，浏览器视角同源（Cookie 与 Origin 校验不跨域）。
-- 本批次不建 `packages/*`（当前无共享代码，避免空包）；每个包在 `package.json` 提供 `typecheck` 与 `test:unit` 脚本，保证根 workspace 递归命令输出真实包名。
+  - `apps/web`：Next.js App Router；通过 `next.config` 的 rewrites 将 `/api/:path*` 代理到 `${API_INTERNAL_URL}/api/:path*`，浏览器视角同源（Cookie 不跨域）。rewrite 代理会改写转发请求的 `Host`（`待核验`：实现后经 rewrite 路由实测确认），因此 CSRF 校验不依赖 `Host`，改以 `APP_ORIGIN` 为准（D-018）。
+- 本批次不建 `packages/*`（当前无共享代码，避免空包）；每个包在 `package.json` 提供 `build`、`typecheck`、`test:unit` 脚本，保证根 workspace 递归命令输出真实包名。
 - 本批次不交付 Dockerfile / compose；环境变量契约与启动行为（初始化失败非零退出）按容器运行方式设计，部署文件由后续部署批次补齐。
 
 ### 2. 数据模型（Prisma）与迁移
 
 | 模型 | 字段与约束 | 说明 |
 | --- | --- | --- |
-| `Workspace` | `id String @id`（固定值 `"personal"`）、`name String @default("personal")`、`createdAt DateTime @default(now())` | 主键固定值保证全库最多 1 个空间；无创建 API |
+| `Workspace` | `id String @id`（固定值 `"personal"`）、`name String @default("个人空间")`、`createdAt DateTime @default(now())` | 主键固定值保证全库最多 1 个空间；无创建 API |
 | `User` | `id String @id @default(uuid())`、`workspaceId String @unique`、`username String @unique`、`passwordHash String`、`createdAt`、`updatedAt` | `workspaceId @unique` 保证单空间仅 1 个用户；外键指向 `Workspace` |
 | `AuthSession` | `id String @id @default(uuid())`、`userId String`、`tokenHash String @unique`、`createdAt DateTime @default(now())`、`lastActiveAt DateTime @default(now())`、`expiresAt DateTime` | `tokenHash` 存令牌 SHA-256 十六进制；`expiresAt` 为绝对过期（创建时 `now + 7d`）；外键指向 `User`，`userId` 建索引 |
 
-- 迁移：使用 Prisma Migrate 生成版本化迁移 SQL 并入库；部署与验收统一 `prisma migrate deploy`（可重复执行，第二次 no-op），禁止以 `db push` 代替。
+- 迁移：使用 Prisma Migrate 生成版本化迁移 SQL 并入库；迁移只创建表结构，不插入业务数据（初始 `Workspace` + `User` 由首次启动初始化创建，见 D-011）。部署与验收统一 `prisma migrate deploy`（可重复执行，第二次 no-op），禁止以 `db push` 代替。
 - 回滚：首批无历史数据，回滚方式为清空/重建空库后重新 `migrate deploy`；不提供 down 脚本（Prisma 默认，已在验收中写清）。
+- 过期登录会话：登录成功时惰性删除该用户 `expiresAt < now` 的会话记录；并发多会话不设上限（D-012）。
 - 域二归属约定：后续业务表必须含 `workspaceId String` 必填外键指向 `Workspace.id` 并建索引；删除策略留待域二需求确定（本批次不预设级联）。
 
-### 3. 环境变量清单（API）
+### 3. 环境变量清单
+
+API：
 
 | 变量 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `DATABASE_URL` | 是 | — | PostgreSQL 连接串；缺失时启动失败 |
+| `DATABASE_URL` | 是 | — | PostgreSQL 连接串；缺失或启动时连不上时启动失败 |
+| `APP_ORIGIN` | 是 | — | 外部访问 Web 的站点源（如 `http://localhost:3000`、`https://life.example.com`），只允许 `scheme://host[:port]`，不含路径/查询；用于 Origin 校验（D-018）与前端回跳基准；缺失或格式非法时启动失败 |
 | `ADMIN_USERNAME` | 首次启动是 | — | 初始管理员用户名；已初始化后修改不生效 |
 | `ADMIN_PASSWORD` | 首次启动是 | — | 初始管理员密码；仅初始化消费一次，不回显、不写日志 |
-| `API_PORT` | 否 | `3001` | API 监听端口 |
-| `COOKIE_SECURE` | 否 | `true` | true 时会话 Cookie 带 `Secure`；仅本地 http 开发可显式设为 `false` |
-| `TRUST_PROXY` | 否 | `false` | true 时采信 `X-Forwarded-For` 取来源 IP；默认只取直连 IP |
+| `API_PORT` | 否 | `3001` | API 监听端口（正整数） |
+| `COOKIE_SECURE` | 否 | `true` | 仅接受 `true`/`false`；true 时会话 Cookie 带 `Secure`；仅本地 http 开发可显式设为 `false` |
+| `TRUST_PROXY` | 否 | `false` | 仅接受 `true`/`false`；true 时采信 `X-Forwarded-For`（取最右项，见 §5 节流）；默认只取直连 IP |
 | `LOGIN_RATE_LIMIT_MAX` | 否 | `10` | 登录失败节流窗口内最大失败次数（正整数） |
 | `LOGIN_RATE_LIMIT_WINDOW_SEC` | 否 | `900` | 节流窗口秒数（正整数） |
 
-会话常量（不暴露为环境变量）：绝对过期 7 天、空闲超时 24 小时、`lastActiveAt` 续期写库节流 5 分钟。
+Web：
+
+| 变量 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `API_INTERNAL_URL` | 否 | `http://127.0.0.1:3001` | rewrite 代理的 API 内网地址（构建/启动时读取，容器内指向 API 服务） |
+| `PORT` | 否 | `3000` | Next.js 监听端口（Next 约定） |
+
+- 启动校验：必填变量缺失、布尔变量取值非 `true`/`false`、整数变量非正整数或 `APP_ORIGIN` 非合法 `http(s)` 源 → API 启动失败并说明具体变量名（不输出敏感值）。
+- 会话常量（不暴露为环境变量）：绝对过期 7 天、空闲超时 24 小时、`lastActiveAt` 续期写库节流 5 分钟。
 
 ### 4. API 路由契约与错误码
 
@@ -107,10 +121,11 @@
 | `POST /api/auth/login` | 公开 | `{ username, password }` | `200 { user: { id, username }, workspace: { id, name } }` + `Set-Cookie: omnilife_session=...` | `400 VALIDATION_ERROR`；`401 INVALID_CREDENTIALS`；`403 FORBIDDEN_ORIGIN`；`429 TOO_MANY_ATTEMPTS` + `Retry-After` |
 | `POST /api/auth/logout` | 公开（幂等） | 无 | `204` + 清除 Cookie | `403 FORBIDDEN_ORIGIN` |
 | `GET /api/auth/me` | 需登录 | 无 | `200 { user: { id, username }, workspace: { id, name } }` | `401 UNAUTHENTICATED` |
+| `GET /api/workspace/summary` | 需登录（占位） | 无 | `200 { workspace: { id, name } }` | `401 UNAUTHENTICATED` |
 | `GET /api/health` | 公开 | 无 | `200 { status: "ok" }` | — |
 
-- 公开白名单仅上表三个公开路由（`@Public()` 显式标注）；其余所有 `/api` 路由由全局守卫默认要求登录，新增路由未达标即 401。
-- 占位受保护路由：本批次新增一个需登录的最小占位接口（如 `GET /api/workspace/summary` 返回 `{ workspace }`），用于路由级鉴权用例验证默认拒绝机制，不承载业务。
+- 公开白名单仅上表三个公开路由（`@Public()` 显式标注）：`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/health`；其余所有 `/api` 路由由全局守卫默认要求登录，新增路由未标 `@Public()` 即 401。
+- `GET /api/workspace/summary` 为占位受保护路由，仅用于证明默认拒绝机制在真实路由上生效；不承载业务，域二不得复用该路径。
 
 错误码表：
 
@@ -119,40 +134,40 @@
 | 400 | `VALIDATION_ERROR` | 请求体缺字段、类型错误、超长或非法字符 |
 | 401 | `INVALID_CREDENTIALS` | 登录账密不匹配（含不存在的用户名，响应体与状态码完全一致） |
 | 401 | `UNAUTHENTICATED` | 未登录、Cookie 缺失/伪造、会话登出、空闲或绝对过期 |
-| 403 | `FORBIDDEN_ORIGIN` | 状态变更请求的 `Origin` 与请求同源校验失败 |
+| 403 | `FORBIDDEN_ORIGIN` | 状态变更请求携带的 `Origin` 规范化后不等于 `APP_ORIGIN` |
 | 429 | `TOO_MANY_ATTEMPTS` | 登录失败节流超限，附 `Retry-After`（秒） |
 | 500 | `INTERNAL_ERROR` | 未预期异常统一兜底，不含内部细节 |
 
 ### 5. 鉴权、会话与安全实现要点
 
-- **启动初始化**（D-007、D-011）：API bootstrap 时查询 `User`。无用户时依次校验：`DATABASE_URL` 存在、`ADMIN_USERNAME` 满足 1–64 字符去空白后非空且无控制字符、`ADMIN_PASSWORD` 满足 8–128 字符且非全空白；任一不满足 → 打印明确原因（不含密码值）并 `process.exit(1)`；满足则在事务中创建 `Workspace("personal")` + `User`。已存在用户 → 正常启动，忽略环境变量中的账号密码，不覆盖既有密码与会话。并发启动以唯一约束为准，创建冲突时按已初始化继续启动。
-- **密码哈希**（D-014）：默认 `argon2id`；若原生依赖不可用降级 `bcrypt`（cost ≥ 12）并记入问题与规避台账。初始化与登录均不打印、不记录密码明文。
-- **登录流程**（D-008、D-013、D-015）：校验输入 → 取来源 IP 查节流计数（超限直接 429）→ 按用户名查用户；不存在时对预置 dummy 哈希执行一次校验（假哈希，保证时延一致）→ 恒定时间比对并判别 → 失败：计数 +1，返回统一 401 `INVALID_CREDENTIALS` → 成功：计数清零，生成 ≥256bit 随机令牌（`crypto.randomBytes(32)` base64url），DB 存 `SHA-256(token)` 的 `AuthSession`（`expiresAt = now + 7d`，`lastActiveAt = now`），并 `Set-Cookie`。
-- **Cookie**（D-013）：名 `omnilife_session`；`HttpOnly`、`SameSite=Lax`、`Path=/`、`Max-Age=604800`、`Secure` 取 `COOKIE_SECURE`；登出以 `Max-Age=0` 清除；不设置 `Domain`。
-- **鉴权守卫**（D-016）：Nest 全局 `APP_GUARD`，默认所有路由需登录，公开路由用 `@Public()` 显式标记；守卫解析 Cookie → `SHA-256` 查 `AuthSession` → 校验 `expiresAt > now` 且 `lastActiveAt + 24h > now` → 通过后仅当距 `lastActiveAt` 超过 5 分钟才更新（续期节流）→ 挂载 `request.user` / `request.workspace`；任一失败返回 401 `UNAUTHENTICATED` 并在响应中清 Cookie。
+- **启动初始化**（D-007、D-011）：先加载并校验环境变量（`DATABASE_URL`、`APP_ORIGIN`、端口/布尔/正整数取值，非法即说明变量名并 `process.exit(1)`，不输出敏感值）→ 连接数据库查询 `User` → 无用户时校验 `ADMIN_USERNAME`（1–64 字符、去首尾空白后非空、无控制字符）与 `ADMIN_PASSWORD`（8–128 字符、非全空白），任一不满足 → 打印明确原因（不含密码值）并 `process.exit(1)`；满足则在事务中创建 `Workspace("personal")` 与 `User`（用户名去首尾空白后存储）。已存在用户 → 正常启动，忽略环境变量中的账号密码，不覆盖既有密码与会话。并发启动只捕获唯一约束冲突（Prisma `P2002`，`Workspace.id` / `User.workspaceId` / `User.username`）并重新查询确认后按已初始化继续启动；其它数据库错误不得吞掉，按启动失败处理。
+- **密码哈希**（D-014）：固定单一算法，不在运行时降级、不做双格式校验；实现期在 `argon2id` 与 `bcrypt`（cost ≥ 12）中选定一个并写入技术现状（若 `argon2` 原生依赖在本机/CI 不可用则选 `bcrypt` 并记录问题与规避）；校验使用所选库的格式自校验。初始化与登录均不打印、不记录密码明文。
+- **登录流程**（D-008、D-013、D-015）：校验输入（用户名 1–64、密码 1–128）→ 取来源 IP 查节流（已达上限直接 429，先于账密校验）→ 按用户名查用户；不存在时对启动时用相同算法与参数生成的 dummy 哈希执行一次校验（保证与真实校验同结构）→ 校验失败：计数 +1，返回统一 401 `INVALID_CREDENTIALS` → 成功：清零计数与窗口，惰性清理该用户过期会话，生成 ≥256bit 随机令牌（`crypto.randomBytes(32)` base64url），DB 存 `SHA-256(token)` 十六进制的 `AuthSession`（`expiresAt = now + 7d`，`lastActiveAt = now`），并 `Set-Cookie`。
+- **Cookie**（D-013）：名 `omnilife_session`；`HttpOnly`、`SameSite=Lax`、`Path=/`、`Max-Age=604800`、`Secure` 取 `COOKIE_SECURE`；不设置 `Domain`。登出及 401 清 Cookie 时复用同一 Cookie 选项生成 `Max-Age=0`（同名、同 Path/SameSite/HttpOnly/Secure）。
+- **鉴权守卫**（D-016）：Nest 全局 `APP_GUARD`，默认所有路由需登录，公开路由用 `@Public()` 显式标记；守卫解析 Cookie → `SHA-256` 查 `AuthSession` → 校验 `expiresAt > now` 且 `lastActiveAt + 24h > now` → 通过后仅当距 `lastActiveAt` 超过 5 分钟才更新（续期节流）→ 挂载 `request.user` / `request.workspace`；任一失败返回 401 `UNAUTHENTICATED` 并清 Cookie。
 - **登出**（D-016）：`POST /api/auth/logout` 幂等：存在 Cookie 且能命中会话则删除该会话记录；无论是否存在均清 Cookie 并返回 204；未登录/重复登出不报错。
-- **Origin / CSRF**（D-016）：所有 `POST/PUT/PATCH/DELETE` 请求若携带 `Origin`，其 host 必须与请求 `Host` 同源，否则 403 `FORBIDDEN_ORIGIN`；无 `Origin` 视为非浏览器请求放行（以 `SameSite=Lax` 兜底）。登录接口同样校验。
-- **节流**（D-015）：按来源 IP 的单实例内存固定窗口计数（窗口 900s、上限 10 次失败，可由环境变量调整；单机自托管重启清零可接受，已在设计上说明）；不区分账号是否存在；成功登录清零；超限返回 429 与 `Retry-After`（窗口剩余秒数）。
+- **Origin / CSRF**（D-016、D-018）：所有 `POST/PUT/PATCH/DELETE` 请求若携带 `Origin`，其规范化 origin（`scheme://host[:port]`）必须与 `APP_ORIGIN` 完全一致，否则 403 `FORBIDDEN_ORIGIN`；无 `Origin` 视为非浏览器请求放行（以 `SameSite=Lax` 兜底）；不比较 `Host` / `X-Forwarded-Host`，使浏览器经同源 rewrite 代理访问时仍按站点源校验。登录接口同样校验。
+- **节流**（D-015、D-019）：按来源 IP 的单实例内存固定窗口计数（窗口 900s、上限 10 次失败，可由环境变量调整；单机自托管重启清零可接受）。窗口自该来源首次失败起算；窗口内第 1–MAX 次失败均返回 401，计数达到 MAX 后该窗口内后续请求（不再校验账密）直接返回 429 `TOO_MANY_ATTEMPTS` 与 `Retry-After: ceil(窗口剩余秒数)`（最小 1）；窗口过期计数清零；成功登录清零计数与窗口。不区分账号是否存在。来源 IP：`TRUST_PROXY=false`（默认）仅取直连对端地址（经 web rewrite 时为 web 服务地址，属单用户场景的已知限制，写入技术现状）；`TRUST_PROXY=true` 取 `X-Forwarded-For` 最右项（仅供单层可信代理追加场景，启用前提是代理会追加/覆盖该头；不支持多层代理链）。
 - **日志脱敏**：请求/错误日志不记录 `password`、原始会话令牌、完整 `Cookie` 头；对外错误体固定，不含堆栈。
 
 ### 6. 前端页面与流转
 
-- `/login`：用户名 + 密码登录表单，错误按响应 `code` 映射为固定文案（不区分账号不存在与密码错误）；登录成功跳回 `redirect` 参数指定的站内相对路径，`redirect` 仅接受以单个 `/` 开头的本地路径（拒绝 `//`、绝对 URL），缺省跳转 `/`。
-- `/`：个人空间首页，展示当前用户名与个人空间名称，提供退出登录按钮（调用 `POST /api/auth/logout` 后跳转 `/login`）；未登录（`/api/auth/me` 返回 401）时重定向 `/login`；已登录访问 `/login` 重定向 `/`。
+- `/login`：用户名 + 密码登录表单，错误按响应 `code` 映射为固定文案（不区分账号不存在与密码错误）；登录成功跳回 `redirect` 参数指定的站内相对路径。`redirect` 校验规则：必须以单个 `/` 开头，拒绝 `//` 开头、含反斜杠（`\`）或控制字符、且用 `new URL(redirect, APP_ORIGIN)` 解析后 origin 必须等于 `APP_ORIGIN`、pathname 以 `/` 开头；不合法或缺省回退 `/`。
+- `/`：个人空间首页，展示当前用户名与 `workspace.name`，提供退出登录按钮（调用 `POST /api/auth/logout` 后跳转 `/login`）；未登录（`/api/auth/me` 返回 401 且非会话过期）时重定向 `/login?redirect=%2F`，会话失效直接跳 `/login`；已登录访问 `/login` 重定向 `/`。
 - 会话态获取仅经 `/api/auth/me`；密码与令牌不出现在 HTML、URL 或前端日志中。
 
 ### 7. 测试策略与验证方式
 
-- 单元测试：密码哈希与校验、令牌生成/哈希、会话过期与续期判定（7d/24h/5min 边界）、输入校验、Origin 同源判断、节流计数（窗口、清零、429、Retry-After）。
-- 集成测试（真实 HTTP 路由 + 测试数据库，覆盖验收场景 1–12）：初始化幂等与并发、登录/登出/会话过期、路由级未登录 401（包含占位受保护路由与白名单）、登出后旧 Cookie 失效、重复登出、未知账号与错误密码响应体与状态码一致、节流 429、Origin 403、迁移可重复执行。
-- 端到端/浏览器用例（覆盖旅程 J-001）：未登录访问 `/` 跳 `/login`，登录后进入首页，退出后回到 `/login`。
-- 断言约束：测试需检查 `Set-Cookie` 属性、DB 中不存在明文密码与明文令牌、日志脱敏；验证输出需含实际包名以规避问题与规避 #2 的空跑误报。
+- 单元测试：密码哈希与校验、令牌生成/哈希、会话过期与续期判定（7d/24h/5min 边界）、输入校验（初始化与登录边界）、Origin 比对（等于/不等/缺失/带端口/带路径的 `APP_ORIGIN`）、redirect 校验（合法相对路径、`//`、`/\`、反斜杠、控制字符、绝对 URL、解析后跨源）、节流计数（第 MAX 次仍 401、其后 429、`Retry-After`、窗口过期清零、成功清零）、环境变量校验、Cookie 选项构造（含清除选项与签发一致）、未知账号走假哈希路径（spy 断言校验调用次数与参数）。
+- 集成测试（真实 HTTP 路由 + 测试数据库，覆盖验收场景 1–12）：初始化幂等与并发（并发用唯一约束冲突路径）、登录/登出/会话过期与惰性清理、路由级未登录 401（含 `GET /api/workspace/summary` 与白名单）、登出后旧 Cookie 失效、重复登出、未知账号与错误密码响应体与状态码一致、节流 429 与 `Retry-After`、Origin 403 且 `Host` 与 `APP_ORIGIN` 不同时仍放行（模拟代理转发）、迁移可重复执行、`prisma migrate deploy` 后表为空。
+- 端到端 / 浏览器用例（覆盖旅程 J-001）：经 `apps/web` 启动真实服务（http 下 `COOKIE_SECURE=false`），未登录访问 `/` 跳 `/login?redirect=%2F`，登录后经 rewrite 代理进入首页，退出后回到 `/login`。
+- 断言约束：测试检查 `Set-Cookie` 属性、DB 中不存在明文密码与明文令牌、日志脱敏；验证输出需含实际包名以规避问题与规避 #2 的空跑误报；`APP_ORIGIN` 校验与代理转发的结论以实测结果回填技术现状。
 
 ## 实现与测试位置
 
 - 代码：待补（规划 `apps/api` 认证模块、全局鉴权守卫与 Prisma 模型；`apps/web` 登录页与首页）
 - 测试：待补（规划单测、真实路由级集成用例与端到端登录旅程用例；覆盖旅程 J-001）
-- 文档更新：技术现状（域一、域二归属约定）、旅程地图（J-001）、决策台账（已记 D-007~D-017）、stale-claims 策略（如需）
+- 文档更新：技术现状（域一、域二归属约定）、旅程地图（J-001）、决策台账（已记 D-007~D-019）、stale-claims 策略（如需）
 
 ## 审查记录
 
@@ -181,8 +196,41 @@
 - 用户一次确认 #5~#11 全部按默认建议，记 D-011~D-017。
 - 阻断项闭环：P1-1→场景 1/2 + 设计 §5 初始化；P1-2→场景 7 + D-012 + 设计 §2/§5；P1-3→场景 3/6 + D-013 + 设计 §5 Cookie；P1-4→场景 9 + D-014 + 设计 §5 哈希；P1-5→场景 11 + D-017 + 设计 §2 归属约定；P1-6→场景 4/8 + D-015 + 设计 §5 节流与假哈希。
 - P2 闭环：白名单/CSRF/登出幂等（场景 5/6/10、设计 §4/§5、D-016）；迁移与骨架验收（场景 12、设计 §2/§7、D-017）；A 级设计节与输入边界（设计 §3–§5、场景 9）；前端验收与术语（场景 13、术语表新增「登录会话」、模型名 `AuthSession`）。
-- P3 闭环：措辞、证据等级、决策编号引用与 D-002 引用已一并修正。
-- 状态：恢复 `confirmed`，待第 2 轮需求审查复核。
+- P3 闭环：措辞与证据等级已改（D-002 引用当时未落实，第 2 轮审查指出后于本轮返修修正）。
+
+### 需求审查（第 2 轮，2026-12-27）
+
+- 审查对象：`docs/需求/REQ-20261227-account-workspace.md` @ `3febc9b`
+- 结论：**需修改**（阻断项 1 个：P1 × 1、P0 × 0；非阻断 P2 × 11、P3 × 6）
+- 发现：
+  - [P1] REQ:134（关联 :70）｜CSRF 校验要求 `Origin` 与请求 `Host` 同源；按 §1 的 Next 同源 rewrite（代理转发改写 `Host`）时，浏览器发出的所有 POST（登录、登出）都会 403｜D-016、流程规范 §六证据分档｜写明代理下比对基准（`APP_ORIGIN` 或不依赖 `Host` 的方式），并补经 rewrite 的路由级用例；:70 断言标待核验
+  - [P2] 决策台账:15｜D-009「同一来源+账号」与 D-015「按来源 IP 统一计数」冲突仍标生效｜台账填写规则:30｜标已替代并写替代关系
+  - [P2] REQ:40、135、96｜第 10 次失败是 401 还是 429、窗口起点、成功清零是否重置窗口未定，`Retry-After` 不可稳定断言｜场景 8、D-015｜写清边界与计算
+  - [P2] REQ:36、146-149｜「时延一致（容差内）」无测试方法与容差，dummy 哈希未要求同参数｜清单：验收可执行｜改结构断言 + 可选统计用例
+  - [P2] REQ:43｜场景 11「迁移后恰 1 Workspace+1 User」与场景 1/2 及 §5 启动初始化矛盾｜D-011｜改「首次初始化后」并区分迁移后空表
+  - [P2] REQ:95、135｜`X-Forwarded-For` 解析未定（最左可伪造）；`TRUST_PROXY=false` 经 rewrite 时来源恒为 web 服务 IP，节流成全局｜D-015｜定取址规则并写明来源口径
+  - [P2] REQ:140｜`redirect` 仅拒 `//`，未拒 `/\` 与控制字符；未写 `/` 跳 `/login` 时 `redirect` 参数如何生成｜场景 13｜按 URL 解析校验并补用例
+  - [P2] REQ:129｜argon2id 运行时降级 bcrypt 隐含双依赖、双格式校验未写｜D-014｜固定单算法或写明按前缀分发
+  - [P2] REQ:86-98｜环境变量契约缺 `apps/web`（rewrite 目标、端口）；非正整数/非法布尔值行为未定｜范围:23｜补 web 契约与 fail-fast
+  - [P2] REQ:119、41、130｜登录输入「超长」上限未定（是否复用 1–64/8–128）｜场景 9｜写明登录校验规则
+  - [P2] REQ:128｜先查 User 后校验 `DATABASE_URL` 顺序不可行；未限定只捕获 P2002｜D-011｜先校验配置再查库，仅唯一冲突按已初始化
+  - [P2] REQ:113｜占位路由 `GET /api/workspace/summary` 未列入范围「做」，且易被当域二契约｜清单：范围｜范围补列并注明临时占位
+  - [P3] REQ:16｜预设 nestjs-prisma-next 错引 D-010（应为 D-002）｜返修记录写「已修正」不实｜改引用
+  - [P3] REQ:131｜登出清 Cookie 未要求与签发同名同属性｜D-013｜复用同一选项
+  - [P3] REQ:80｜多会话不设上限且无过期会话清理｜D-012｜定义清理策略
+  - [P3] REQ:141、78｜首页展示 `workspace.name` 默认 "personal" 与「个人空间」文案不一致｜术语表｜默认值改「个人空间」
+  - [P3] REQ:44｜场景 12 未列构建命令；http 端到端需 `COOKIE_SECURE=false` 未写入 §7｜D-017｜补构建命令与测试环境说明
+  - [P3] REQ:70、82、129｜框架行为断言未逐处标证据等级｜清单：证据分档｜逐处标注
+- 已核对维度：返修闭环（第 1 轮 6 项 P1 与 P2/P3 均已闭环，残余见上）、口径出处（D-004~D-017 可溯源，D-009/D-015 冲突）、边界、影响面、验收、文档与检查（无新增 md；只读跑 check-stale-claims、check-markdown、check-doc-links、check-issues、check-trace 均通过；无需新增 stale-claims 规则）
+- 未核对或无法核对：仓库无 apps/packages 代码，Next rewrite 的 Host 行为、Prisma/argon2 细节仅文档核对（待核验）；审查人未运行 gate.mjs
+- 主会话复核（2026-12-27）：核实 P1 属实（Next rewrite 转发改写 `Host`、浏览器 `Origin` 保持站点源，按 `Host` 比对会误杀全部 POST）；按状态机回退 `draft` 并逐项返修，详见下节
+
+### 返修记录（2026-12-27，第 2 轮→第 3 轮之间）
+
+- P1 闭环：删去 `Origin` 对 `Host` 的比对，改为规范化后与新增必填环境变量 `APP_ORIGIN` 精确比较（设计 §3/§5、场景 3/10/越权、D-018）；Next rewrite 改写 `Host` 的断言标 `待核验`（场景 3、设计 §1、§7 实测回填）。
+- P2 闭环：决策台账 D-009 标「已替代（被 D-015 替代）」并注明计数口径由 D-015/D-019 细化；节流边界写入场景 8 与 §5（第 1–MAX 次 401，其后 429，窗口起点、`Retry-After` 公式、成功清零并重置窗口，D-019）；假哈希改结构断言（场景 4、§5、§7）；场景 11/12 区分「迁移后空表」与「首次初始化后 1+1」，D-017 措辞修正；`X-Forwarded-For` 取最右项并写明单层代理与默认直连口径（§3/§5、D-019）；`redirect` 校验与 `/login?redirect=%2F` 写入场景 13 与 §6；密码哈希固定单算法、去掉运行时降级（§5）；补齐 Web 环境变量契约与启动校验 fail-fast（§3）；登录输入边界写清（场景 9、§5）；初始化顺序与仅捕获 P2002 写入 §5；占位路由补入范围「做」并注明临时性（范围、§4）。
+- P3 闭环：D-002 引用修正（范围、口径依据）；登出/401 清 Cookie 复用签发选项（§5、场景 6）；过期会话登录时惰性清理（§2、场景 7）；`Workspace.name` 默认「个人空间」并首页展示（§2、场景 13、§6）；场景 12 补 `pnpm build` 与 e2e http 需 `COOKIE_SECURE=false`（场景 12、§7）；关键设计断言补标证据等级。
+- 状态：恢复 `confirmed`，待第 3 轮需求审查复核（仅复核修复点与新增影响）。
 
 ### 代码审查
 
@@ -192,6 +240,6 @@
 
 ## 验证结果
 
-- 证据等级：待核验（需求与设计已定稿待第 2 轮审查复核，尚未实现）
+- 证据等级：待核验（需求与设计已定稿待第 3 轮审查复核，尚未实现）
 - 门禁运行记录：待开发阶段回填
 - 提交：待补
