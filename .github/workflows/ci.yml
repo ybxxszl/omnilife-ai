@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+      - name: Markdown 新增审批检查
+        run: |
+          BASE="${{ github.base_ref || github.ref_name }}"
+          git fetch origin "$BASE:refs/remotes/origin/$BASE" || true
+          node scripts/check-markdown.mjs --base "origin/$BASE"
+      - name: 全量门禁
+        run: node scripts/gate.mjs

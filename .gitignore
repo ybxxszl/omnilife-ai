@@ -1,0 +1,16 @@
+# 依赖
+node_modules/
+
+# 构建产物与覆盖率
+dist/
+coverage/
+.next/
+
+# 本地临时文件与运行记录
+tmp/
+*.log
+.ai-eng/reports/
+# 抽检证据包与索引（.ai-eng/audits/）随仓库版本化，供团队共享度量与追溯
+
+# 系统文件
+.DS_Store

@@ -1,0 +1,37 @@
+version: '1.0'
+name: ci
+displayName: 文档检查与全量门禁
+
+triggers:
+  push:
+    branches:
+      include:
+        - main
+        - master
+  pr:
+    branches:
+      include:
+        - main
+        - master
+
+stages:
+  - stage:
+    name: gate
+    displayName: 文档检查与全量门禁
+    steps:
+      - step: build@nodejs
+        name: gate
+        displayName: 文档检查与全量门禁
+        nodeVersion: '22'
+        commands:
+          - |
+            set -eu
+            npm install --global pnpm@10
+            pnpm install --frozen-lockfile
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              git fetch --unshallow origin || true
+            fi
+            BASE_BRANCH="${GITEE_BRANCH:-main}"
+            git fetch origin "$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH" || true
+            node scripts/check-markdown.mjs --base "origin/$BASE_BRANCH"
+            node scripts/gate.mjs

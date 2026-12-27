@@ -1,0 +1,20 @@
+{
+  "name": "omnilife-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Your all-in-one personal AI hub for life and work.",
+  "packageManager": "pnpm@10.0.0",
+  "scripts": {
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test:unit": "pnpm -r --if-present test:unit",
+    "test:integration": "pnpm -r --if-present test:integration",
+    "test:e2e": "pnpm -r --if-present test:e2e",
+    "check:claims": "node scripts/check-stale-claims.mjs",
+    "check:docs": "node scripts/check-doc-links.mjs",
+    "check:markdown": "node scripts/check-markdown.mjs",
+    "check:trace": "node scripts/check-trace.mjs",
+    "gate": "node scripts/gate.mjs",
+    "gate:quick": "node scripts/gate.mjs --quick",
+    "hooks:install": "node scripts/install-hooks.mjs"
+  }
+}

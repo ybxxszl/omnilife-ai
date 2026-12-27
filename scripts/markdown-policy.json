@@ -1,0 +1,134 @@
+{
+  "approvedAdditions": [
+    {
+      "path": ".claude/agents/code-reviewer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".claude/agents/implementer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".claude/agents/orchestrator.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".claude/agents/red-team-auditor.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".claude/agents/requirement-reviewer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".claude/agents/requirement-writer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "README.en.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "README.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/README.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/治理/决策台账.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/治理/术语表.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/治理/问题与规避.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/现状/技术现状.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/现状/旅程地图.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/规则约束/审查清单.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/规则约束/需求交付流程规范.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/需求/README.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/需求/_template.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "AGENTS.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "CLAUDE.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".opencode/agents/code-reviewer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".opencode/agents/implementer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".opencode/agents/orchestrator.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".opencode/agents/red-team-auditor.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".opencode/agents/requirement-reviewer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": ".opencode/agents/requirement-writer.md",
+      "purpose": "基线初始化生成的治理文档、角色提示词与模板",
+      "approval": "APPROVAL-INIT"
+    }
+  ]
+}

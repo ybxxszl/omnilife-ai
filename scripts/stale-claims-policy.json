@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "description": "当前态过时口径与文档时效扫描策略：只扫描面向当前维护者与 AI 代理的现行文档、配置和提示词，历史决策台账与历史需求/设计记录不在此列。发现新的过时口径时在 patterns 里补一条，不要改扫描脚本；freshness 控制带「核对日期：YYYY-MM-DD」的文档超过 maxAgeDays 天即拦截。",
+  "targets": [
+    "CLAUDE.md",
+    "README.md",
+    "README.en.md",
+    "package.json",
+    "docs/现状/技术现状.md",
+    "AGENTS.md",
+    ".claude/agents",
+    ".opencode/agents"
+  ],
+  "ignoreDirs": [".git", "node_modules", ".ai-eng", "dist", "coverage", ".next"],
+  "patterns": [],
+  "freshness": {
+    "maxAgeDays": 90,
+    "pattern": "核对日期[：:]\\s*(\\d{4}-\\d{2}-\\d{2})"
+  }
+}
