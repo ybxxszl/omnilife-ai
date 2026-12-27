@@ -7,12 +7,21 @@
     "README.en.md",
     "package.json",
     "docs/现状/技术现状.md",
+    "docs/现状/旅程地图.md",
+    "docs/规则约束/需求交付流程规范.md",
+    "docs/需求/README.md",
     "AGENTS.md",
     ".claude/agents",
     ".opencode/agents"
   ],
   "ignoreDirs": [".git", "node_modules", ".ai-eng", "dist", "coverage", ".next"],
-  "patterns": [],
+  "patterns": [
+    {
+      "id": "ai-eng-cli",
+      "pattern": "ai-eng\\s+(audit|metrics)",
+      "hint": "仓库未提供 ai-eng CLI；抽检证据包与度量汇总改用工具无关表述，或在仓库内落地对应脚本后再引用命令"
+    }
+  ],
   "freshness": {
     "maxAgeDays": 90,
     "pattern": "核对日期[：:]\\s*(\\d{4}-\\d{2}-\\d{2})"
