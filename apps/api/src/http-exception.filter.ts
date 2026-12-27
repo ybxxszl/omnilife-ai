@@ -9,6 +9,14 @@ interface ResponseLike {
   setHeader(name: string, value: string): void;
 }
 
+/** 框架/解析层抛出的原始错误（如 body-parser 的非法 JSON、请求体过大）带 status/statusCode。 */
+function frameworkStatus(exception: unknown): number | null {
+  if (typeof exception !== 'object' || exception === null) return null;
+  const candidate = exception as { status?: unknown; statusCode?: unknown };
+  const raw = typeof candidate.status === 'number' ? candidate.status : candidate.statusCode;
+  return typeof raw === 'number' && raw >= 400 && raw < 500 ? raw : null;
+}
+
 /** 统一错误体 { code, message }；不返回堆栈、SQL 或内部字段；日志不记录请求体与 Cookie。 */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -34,19 +42,41 @@ export class AllExceptionsFilter implements ExceptionFilter {
         res.status(status).json({ code: coded.code, message: coded.message });
         return;
       }
-      const fallback =
-        status === HttpStatus.NOT_FOUND
-          ? { code: 'NOT_FOUND', message: '资源不存在' }
-          : status === HttpStatus.METHOD_NOT_ALLOWED
-            ? { code: 'METHOD_NOT_ALLOWED', message: '请求方法不被允许' }
-            : { code: ErrorCodes.INTERNAL_ERROR, message: '请求失败' };
-      res.status(status).json(fallback);
+      if (status === HttpStatus.NOT_FOUND) {
+        res.status(status).json({ code: 'NOT_FOUND', message: '资源不存在' });
+        return;
+      }
+      if (status === HttpStatus.METHOD_NOT_ALLOWED) {
+        res.status(status).json({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不被允许' });
+        return;
+      }
+      // Nest 会把 body-parser 的非法 JSON（400）/超出大小限制（413）等框架错误包装成无 code 的 HttpException：
+      // 一律按 400 VALIDATION_ERROR 返回，不返回框架原始体与堆栈
+      if (status >= 400 && status < 500) {
+        res.status(HttpStatus.BAD_REQUEST).json({
+          code: ErrorCodes.VALIDATION_ERROR,
+          message: '请求参数不合法',
+        });
+        return;
+      }
+      res.status(status).json({ code: ErrorCodes.INTERNAL_ERROR, message: '请求失败' });
       return;
     }
 
-    // 未预期异常：只记录方法、路径与错误类型，避免把请求体、SQL 或敏感信息写进日志
+    // 请求体解析错误（非法 JSON 400、超出大小限制 413 等）：统一按 400 VALIDATION_ERROR 返回，不落入 5xx
+    const status = frameworkStatus(exception);
+    if (status !== null) {
+      res.status(HttpStatus.BAD_REQUEST).json({
+        code: ErrorCodes.VALIDATION_ERROR,
+        message: '请求参数不合法',
+      });
+      return;
+    }
+
+    // 未预期异常：只记录方法、路径（不含查询串）与错误类型，避免把请求体、SQL 或敏感信息写进日志
+    const path = (req.url ?? '').split('?')[0];
     const errorName = exception instanceof Error ? exception.name : 'UnknownError';
-    console.error(`[api] ${req.method} ${req.url} -> 500 ${errorName}`);
+    console.error(`[api] ${req.method} ${path} -> 500 ${errorName}`);
     res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       code: ErrorCodes.INTERNAL_ERROR,
       message: '服务器内部错误',

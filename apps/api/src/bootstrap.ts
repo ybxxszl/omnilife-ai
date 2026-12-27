@@ -21,7 +21,8 @@ export async function createApp(deps: CreateAppDeps): Promise<INestApplication> 
   const app = await NestFactory.create(AppModule.forRoot(deps), { logger: false });
   app.setGlobalPrefix('api');
   app.useGlobalFilters(new AllExceptionsFilter());
-  await app.init();
+  // 容器收到 SIGTERM/SIGINT 时触发 onModuleDestroy（断开 Prisma 连接）并等待在途请求结束
+  app.enableShutdownHooks();
   return app;
 }
 

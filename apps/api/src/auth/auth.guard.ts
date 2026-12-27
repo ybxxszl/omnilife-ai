@@ -56,10 +56,15 @@ export class AuthGuard {
     }
 
     if (now.getTime() - session.lastActiveAt.getTime() > SESSION_RENEWAL_THROTTLE_MS) {
-      await this.prisma.authSession.update({
+      // 并发登出可能在校验后删除会话：updateMany 不抛 P2025，按受影响行数判定，0 行视为会话已失效
+      const renewed = await this.prisma.authSession.updateMany({
         where: { id: session.id },
         data: { lastActiveAt: now },
       });
+      if (renewed.count === 0) {
+        res.setHeader('Set-Cookie', serializeClearSessionCookie({ secure: this.config.cookieSecure }));
+        throw unauthenticated();
+      }
     }
 
     req.user = { id: session.user.id, username: session.user.username };

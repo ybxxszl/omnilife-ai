@@ -24,9 +24,9 @@ test('场景 12：空库 migrate deploy 建表为空，可重复执行（no-op�
     assert.equal(await ctx.prisma.workspace.count(), 0);
     assert.equal(await ctx.prisma.user.count(), 0);
     assert.equal(await ctx.prisma.authSession.count(), 0);
-    // 第二次执行成功且不改变数据
+    // 第二次执行成功且不改变数据（Prisma 无待执行迁移时明确输出 No pending migrations）
     const output = runMigrateDeploy();
-    assert.match(output, /No pending migrations|已应用|migrations/i);
+    assert.match(output, /No pending migrations to apply/i);
     assert.equal(await ctx.prisma.user.count(), 0);
   } finally {
     await ctx.close();
@@ -210,6 +210,41 @@ test('场景 3 + 4 + 9：登录成功响应、失败统一体防枚举、输入�
       body: { username: '  admin  ', password: 'init-pass-1234' },
     });
     assert.equal(trimmed.status, 200);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('场景 3 补充：非法 JSON、超大请求体与未知路径返回统一错误体，不落入 5xx', async () => {
+  await resetDatabase();
+  const ctx = await startTestApp();
+  try {
+    const rawPost = (body: string) =>
+      fetch(`${ctx.baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: ctx.config.appOrigin },
+        body,
+      });
+
+    const malformed = await rawPost('{"username":');
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { code: 'VALIDATION_ERROR', message: '请求参数不合法' });
+
+    // express.json 默认上限 100kb：超限由 body-parser 抛出 413，同样归一为 400 VALIDATION_ERROR
+    const oversized = await rawPost(
+      JSON.stringify({ username: 'admin', password: 'x'.repeat(200 * 1024) }),
+    );
+    assert.equal(oversized.status, 400);
+    assert.deepEqual(await oversized.json(), { code: 'VALIDATION_ERROR', message: '请求参数不合法' });
+
+    const notFound = await request(ctx, 'GET', '/does-not-exist');
+    assert.equal(notFound.status, 404);
+    assert.deepEqual(await notFound.json(), { code: 'NOT_FOUND', message: '资源不存在' });
+
+    // 错误响应不泄露内部细节
+    const wrongMethod = await request(ctx, 'GET', '/auth/logout');
+    const text = await wrongMethod.text();
+    assert.equal(/at .*\.js|prisma|sql/i.test(text), false, `响应不应包含堆栈或 SQL：${text}`);
   } finally {
     await ctx.close();
   }

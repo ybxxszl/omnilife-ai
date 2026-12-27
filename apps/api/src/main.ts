@@ -2,7 +2,7 @@ import 'reflect-metadata';
 
 import { AdminInitError, ensureAdminInitialized } from './admin-init';
 import { createApp, createDummyHash } from './bootstrap';
-import { ConfigError, AppConfig, loadConfig } from './config';
+import { AppConfig, ConfigError, loadConfig } from './config';
 import { createPasswordHasher } from './auth/password';
 import { PrismaService } from './prisma.service';
 
@@ -12,7 +12,7 @@ async function main(): Promise<void> {
     config = loadConfig(process.env);
   } catch (error) {
     console.error(error instanceof ConfigError ? error.message : '启动配置加载失败');
-    process.exit(1);
+    process.exitCode = 1;
     return;
   }
 
@@ -22,7 +22,7 @@ async function main(): Promise<void> {
   } catch {
     console.error('数据库连接失败：请检查 DATABASE_URL 与数据库可用性');
     await prisma.$disconnect().catch(() => undefined);
-    process.exit(1);
+    process.exitCode = 1;
     return;
   }
 
@@ -38,12 +38,12 @@ async function main(): Promise<void> {
       console.error(`管理员初始化失败：数据库错误（${name}）`);
     }
     await prisma.$disconnect().catch(() => undefined);
-    process.exit(1);
+    process.exitCode = 1;
     return;
   }
 
-  const dummyHash = await createDummyHash(hasher);
   try {
+    const dummyHash = await createDummyHash(hasher);
     const app = await createApp({ config, prisma, hasher, dummyHash });
     await app.listen(config.apiPort);
     console.log(`OmniLife API 已启动：端口 ${config.apiPort}`);
@@ -51,7 +51,7 @@ async function main(): Promise<void> {
     const name = error instanceof Error ? error.name : 'UnknownError';
     console.error(`API 启动失败（${name}）`);
     await prisma.$disconnect().catch(() => undefined);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

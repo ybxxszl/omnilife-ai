@@ -89,6 +89,7 @@ function spawnService(name, command, args, options) {
       console.error(`[e2e] ${name} 提前退出 code=${code} signal=${signal}\n${output}`);
     }
   });
+  child.getOutput = () => output;
   children.push(child);
   return child;
 }
@@ -113,7 +114,7 @@ async function main() {
     env: { ...process.env, API_INTERNAL_URL: apiOrigin, APP_ORIGIN: webOrigin },
   });
 
-  spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
+  const apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
     cwd: apiDir,
     env: {
       ...process.env,
@@ -131,7 +132,7 @@ async function main() {
   await waitFor(`${apiOrigin}/api/health`, 20_000, 'API');
 
   const nextBin = path.join(webDir, 'node_modules', '.bin', 'next');
-  spawnService('web', nextBin, ['start', '-p', String(webPort)], {
+  const webService = spawnService('web', nextBin, ['start', '-p', String(webPort)], {
     cwd: webDir,
     env: { ...process.env, API_INTERNAL_URL: apiOrigin, APP_ORIGIN: webOrigin, PORT: String(webPort) },
   });
@@ -151,6 +152,37 @@ async function main() {
   assert.ok(loginHtml.includes('用户名') && loginHtml.includes('密码'));
   assert.ok(loginHtml.includes('type="password"'));
   assert.equal(loginHtml.includes(ADMIN_PASSWORD), false);
+
+  // 2.1 登录页回跳参数：合法站内路径保留传入表单；跨站/协议相对地址被过滤为 /
+  // 说明：Next 的路由状态载荷会原样记录当前 URL，故只断言传给登录表单的 target 属性值
+  const targetOf = (html) => {
+    const match = html.match(/\\"target\\":\\"(.*?)\\"/);
+    return match ? match[1] : null;
+  };
+
+  res = await fetch(`${webOrigin}/login?redirect=%2Fworkspace`, { redirect: 'manual' });
+  assert.equal(res.status, 200);
+  assert.equal(targetOf(await res.text()), '/workspace', '合法站内回跳目标应传入登录表单');
+
+  res = await fetch(`${webOrigin}/login?redirect=%2F%2Fevil.example%2Fsteal`, { redirect: 'manual' });
+  assert.equal(res.status, 200);
+  assert.equal(targetOf(await res.text()), '/', '跨站回跳目标应回退为 /');
+
+  // 2.2 错误密码：401 统一错误体，不设置 Cookie
+  const wrongPassword = 'wrong-e2e-xk2p-7719';
+  res = await fetch(`${webOrigin}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: webOrigin },
+    body: JSON.stringify({ username: ADMIN_USERNAME, password: wrongPassword }),
+    redirect: 'manual',
+  });
+  assert.equal(res.status, 401);
+  assert.equal((await res.json()).code, 'INVALID_CREDENTIALS');
+  assert.equal(
+    setCookies(res).some((value) => value.startsWith('omnilife_session=')),
+    false,
+    '登录失败不应设置会话 Cookie',
+  );
 
   // 3. 经同源 rewrite 登录（Origin 为站点源、代理后 Host 与站点源不同）通过 Origin 校验
   res = await fetch(`${webOrigin}/api/auth/login`, {
@@ -181,6 +213,12 @@ async function main() {
   assert.ok(homeHtml.includes('退出登录'));
   assert.equal(homeHtml.includes(ADMIN_PASSWORD), false);
   assert.equal(homeHtml.includes(token), false);
+
+  // 4.1 已登录访问 /login → 重定向回首页
+  res = await fetch(`${webOrigin}/login`, { headers: { cookie }, redirect: 'manual' });
+  assert.ok([302, 303, 307, 308].includes(res.status), `已登录访问 /login 应重定向，实际 ${res.status}`);
+  const loginLocation = res.headers.get('location') ?? '';
+  assert.equal(new URL(loginLocation, webOrigin).pathname, '/', `已登录访问 /login 应跳转 /，实际 ${loginLocation}`);
 
   // 5. 经 rewrite 的 /api/auth/me 与 /api/health
   res = await fetch(`${webOrigin}/api/auth/me`, { headers: { cookie } });
@@ -218,6 +256,13 @@ async function main() {
   // 8. 登出仅接受 POST
   res = await fetch(`${webOrigin}/api/auth/logout`, { method: 'GET', redirect: 'manual' });
   assert.ok(res.status === 404 || res.status === 405, `GET 登出应 404/405，实际 ${res.status}`);
+
+  // 9. 运行日志不包含管理员密码、错误登录密码与会话令牌
+  assert.equal(apiService.getOutput().includes(ADMIN_PASSWORD), false, 'API 日志不得包含管理员密码');
+  assert.equal(apiService.getOutput().includes(wrongPassword), false, 'API 日志不得包含登录请求密码');
+  assert.equal(apiService.getOutput().includes(token), false, 'API 日志不得包含会话令牌');
+  assert.equal(webService.getOutput().includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
+  assert.equal(webService.getOutput().includes(wrongPassword), false, 'Web 日志不得包含登录请求密码');
 
   console.log('E2E 通过：J-001 登录旅程（未登录跳转 → 登录 → 首页 → 登出）与代理下 Origin 校验均符合预期');
 }

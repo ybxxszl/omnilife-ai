@@ -40,7 +40,7 @@ export function LoginForm({ target }: { target: string }) {
   }
 
   return (
-    <form onSubmit={onSubmit} method="post" action="/login">
+    <form onSubmit={onSubmit}>
       <div>
         <label htmlFor="username">用户名</label>
         <input

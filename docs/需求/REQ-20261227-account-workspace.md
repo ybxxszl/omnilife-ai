@@ -34,7 +34,7 @@
 
 - [x] 场景 1（初始化）：空库且 `ADMIN_USERNAME` / `ADMIN_PASSWORD`、`DATABASE_URL`、`APP_ORIGIN` 齐全且合法，首次启动 → 创建唯一 `Workspace(id="personal")` 与唯一 `User` 并关联；可用该凭据登录进入个人空间。
 - [x] 场景 2（初始化幂等与失败）：未初始化且缺管理员环境变量或密码不合法 → 进程非零退出并给出明确提示且不回显密码值；已初始化后再启动或修改环境变量 → 正常启动、不覆盖已存在密码、已有会话仍有效；并发启动仅生效一次（唯一约束冲突按已初始化继续启动，其它错误不吞）。
-- [x] 场景 3（登录成功）：正确凭据 `POST /api/auth/login` → 200 返回 `user` 与 `workspace`；`Set-Cookie` 含 `HttpOnly`、`SameSite=Lax`、`Path=/`、`Max-Age=604800` 与 `Secure`（按 `COOKIE_SECURE`）；响应体不含密码哈希与令牌明文；DB 会话表仅存令牌的 SHA-256 哈希。经 `apps/web` 同源 rewrite 发起的登录（`Origin` 为 `APP_ORIGIN`、代理转发后 `Host` 不同于站点源）也通过 Origin 校验并登录成功（`待核验`：rewrite 改写 `Host` 的行为待实现后实测确认，见 §1）。
+- [x] 场景 3（登录成功）：正确凭据 `POST /api/auth/login` → 200 返回 `user` 与 `workspace`；`Set-Cookie` 含 `HttpOnly`、`SameSite=Lax`、`Path=/`、`Max-Age=604800` 与 `Secure`（按 `COOKIE_SECURE`）；响应体不含密码哈希与令牌明文；DB 会话表仅存令牌的 SHA-256 哈希。经 `apps/web` 同源 rewrite 发起的登录（`Origin` 为 `APP_ORIGIN`、代理转发后 `Host` 不同于站点源）也通过 Origin 校验并登录成功（`实测`：E2E 经 rewrite 登录返回 200，见验证结果）。
 - [x] 场景 4（登录失败与防枚举）：错误密码与不存在的用户名 → 相同 401 响应体（`INVALID_CREDENTIALS`），不泄露账号是否存在；未知账号同样执行一次假哈希校验（单元测试以 spy/替身断言「校验调用次数与参数同真实哈希一致」，不依赖统计时延断言；可选时延统计用例不作为阻断条件）；DB 无新增会话，日志无密码明文。
 - [x] 场景 5（鉴权守卫）：未登录 / 伪造 / 过期 Cookie 访问任一受保护接口（路由级用例覆盖 `GET /api/auth/me` 与 `GET /api/workspace/summary`）→ 401 `UNAUTHENTICATED` 且不返回业务数据；公开白名单仅 `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/health` 三个。
 - [x] 场景 6（登出）：登录后 `POST /api/auth/logout` → 204 且 `Set-Cookie` 以与签发同名同属性的选项（`Path=/`、`SameSite=Lax`、`HttpOnly`、`Secure` 按配置）清除 Cookie（`Max-Age=0`）；旧 Cookie 再访问受保护接口 → 401；重复登出与未登录登出仍返回 204（幂等）。
@@ -69,7 +69,7 @@
 
 - 单仓 pnpm workspace，本批次创建两个包：
   - `apps/api`：NestJS + Prisma（PostgreSQL），监听 `API_PORT`（默认 `3001`），API 统一挂在 `/api` 前缀。
-  - `apps/web`：Next.js App Router；通过 `next.config` 的 rewrites 将 `/api/:path*` 代理到 `${API_INTERNAL_URL}/api/:path*`，浏览器视角同源（Cookie 不跨域）。rewrite 代理会改写转发请求的 `Host`（`待核验`：实现后经 rewrite 路由实测确认），因此 CSRF 校验不依赖 `Host`，改以 `APP_ORIGIN` 为准（D-018）。
+  - `apps/web`：Next.js App Router；通过 `next.config` 的 rewrites 将 `/api/:path*` 代理到 `${API_INTERNAL_URL}/api/:path*`，浏览器视角同源（Cookie 不跨域）。rewrite 代理会改写转发请求的 `Host`（`实测`：Next 15.5.31 源码 `proxy-request.js` 使用 `changeOrigin: true`，E2E 经 rewrite 登录/登出通过，见实现记录），因此 CSRF 校验不依赖 `Host`，改以 `APP_ORIGIN` 为准（D-018）。
 - 本批次不建 `packages/*`（当前无共享代码，避免空包）；每个包在 `package.json` 提供 `build`、`typecheck`、`test:unit` 脚本，保证根 workspace 递归命令输出真实包名。
 - 本批次不交付 Dockerfile / compose；环境变量契约与启动行为（初始化失败非零退出）按容器运行方式设计，部署文件由后续部署批次补齐。
 
@@ -107,7 +107,7 @@ Web：
 | 变量 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `API_INTERNAL_URL` | 否 | `http://127.0.0.1:3001` | rewrite 代理的 API 内网地址（构建/启动时读取，容器内指向 API 服务） |
-| `APP_ORIGIN` | 是 | — | 与 API 同值的外部站点源；用于前端 `redirect` 校验与页面跳转基准；缺失时 Web 表单回跳校验按拒绝处理并记录启动警告（`待核验`：Next 构建期与运行期读取方式实现时确定） |
+| `APP_ORIGIN` | 是 | — | 与 API 同值的外部站点源；用于前端 `redirect` 校验与页面跳转基准；缺失时 Web 表单回跳校验按拒绝处理并记录启动警告（`实测`：Web 在运行期读取 `process.env.APP_ORIGIN`，见 `apps/web/src/app/login/page.tsx`） |
 | `PORT` | 否 | `3000` | Next.js 监听端口（Next 约定） |
 
 - 启动校验：始终必填的变量（`DATABASE_URL`、`APP_ORIGIN`）缺失或格式非法、布尔变量取值非 `true`/`false`、整数变量非正整数 → API 启动失败并说明具体变量名（不输出敏感值）；`ADMIN_USERNAME`/`ADMIN_PASSWORD` 仅在未初始化时必填，已初始化后缺失不阻止启动（§5）。
@@ -170,9 +170,9 @@ Web：
   - `apps/api`（NestJS 11 + Prisma 6.12.0 + PostgreSQL）：`src/config.ts`（环境变量校验）、`src/admin-init.ts`（启动初始化）、`src/auth/*`（密码哈希、会话令牌、Cookie、输入校验、节流、来源 IP、Origin 校验、全局守卫）、`src/http-exception.filter.ts`（统一错误体）、`src/*.controller.ts`（`/api/auth/*`、`/api/workspace/summary`、`/api/health`）、`prisma/schema.prisma` 与 `prisma/migrations/20261227000000_init/`。
   - `apps/web`（Next.js 15.5.31 App Router）：`src/app/page.tsx`（个人空间首页）、`src/app/login/*`（登录页与表单）、`src/app/LogoutButton.tsx`、`src/lib/redirect.ts`（回跳校验）、`src/lib/server-api.ts`、`next.config.mjs`（`/api/:path*` 同源 rewrite）。
 - 测试：
-  - 单元：`apps/api/test/unit/*.test.ts`（13 个文件 43 个用例：配置、Origin、Cookie、输入、节流、令牌、密码哈希、来源 IP、认证服务、初始化、登出）；
-  - 集成：`apps/api/test/integration/auth.integration.test.ts`（9 个用例，真实 HTTP 路由 + PostgreSQL，覆盖场景 1–12）；
-  - 端到端：`apps/web/test/e2e.mjs`（真实 API + Next 服务，经同源 rewrite 覆盖旅程 J-001 与代理下 Origin 校验）。
+  - 单元：`apps/api/test/unit/*.test.ts`（12 个文件 58 个用例：配置、Origin、Cookie、输入、节流、令牌、密码哈希、来源 IP、认证服务、鉴权守卫、初始化、异常过滤器）；`apps/web/test/redirect.test.ts`（1 个文件 5 个用例：回跳校验）；
+  - 集成：`apps/api/test/integration/auth.integration.test.ts`（10 个用例，真实 HTTP 路由 + PostgreSQL，覆盖场景 1–12 及非法 JSON/超大请求体/未知路径）与 `apps/api/test/integration/startup.integration.test.ts`（3 个用例，进程级启动失败退出码与输出不回显密码/连接串）；
+  - 端到端：`apps/web/test/e2e.mjs`（真实 API + Next 服务，经同源 rewrite 覆盖旅程 J-001、代理下 Origin 校验、回跳参数过滤、已登录访问 `/login` 重定向与运行日志不含密码/令牌）。
 - 文档更新：技术现状（域一/域二、总览）、旅程地图（J-001）、决策台账（D-007~D-019；D-018 证据更新为实测）、问题与规避（#2 移入已解决；新增 #4~#6）、GitHub/Gitee CI（补充 PostgreSQL 服务）。
 
 ## 审查记录
@@ -275,9 +275,38 @@ Web：
 - 契约实现确认：错误码与响应体、Cookie 属性、表结构、环境变量与默认值、路由白名单均与 §3/§4/§5 一致；`GET /api/workspace/summary` 为占位受保护路由；`/api/auth/logout` 仅 POST；错误体额外覆盖框架级 404/405（`NOT_FOUND`/`METHOD_NOT_ALLOWED`），不改变已约定错误码。
 - 代理下 Origin 校验（D-018）实测：Next 15.5.31 源码 `proxy-request.js` 使用 `changeOrigin: true` 并设置 `x-forwarded-host`，转发后 `Host` 变为 API 目标；E2E 经 rewrite 登录（`Origin` 为站点源）返回 200，跨站 `Origin` 返回 403。
 
-### 代码审查
+### 代码审查（第 1 轮，2026-12-27）
 
-- 待补（待独立代码审查）
+- 审查对象：`142490c`、`01c7380`（`apps/api`、`apps/web` 全部实现与测试）
+- 结论：**通过**（P0 × 0、P1 × 0；非阻断 P2 × 6、P3 × 8）
+- 发现：
+  - [P2] `http-exception.filter.ts`｜非法 JSON（400）与请求体超限（413）由框架/解析层抛出且不带 `code`，原逻辑落入 `INTERNAL_ERROR` 或 5xx｜统一按 400 `VALIDATION_ERROR` 返回，并补集成与单测用例
+  - [P2] `auth/rate-limiter.ts`、`auth/auth.service.ts`｜先校验后记录的写法在并发下可突破失败上限｜改为预占/完成模型（`reserve` / `completeFailure` / `completeSuccess` / `release`），补并发单测
+  - [P2] `bootstrap.ts`｜未启用关闭钩子，进程退出时不释放资源｜补 `app.enableShutdownHooks()`
+  - [P2] 启动失败路径｜缺少进程级用例证明退出码非零且不回显密码｜新增 `test/integration/startup.integration.test.ts`（缺 `DATABASE_URL`/`APP_ORIGIN`、空库缺/非法 `ADMIN_*`、数据库不可达）
+  - [P2] `apps/web/test/e2e.mjs`｜缺回跳参数过滤、已登录访问 `/login` 重定向、登录失败用例，也无「日志不含密码」断言｜补齐（含错误密码 401 不设 Cookie、日志不含密码/令牌）
+  - [P2] `auth/auth.guard.ts`｜会话续期用 `update`，会话被并发删除时抛 P2025 → 500｜改 `updateMany`，`count === 0` 时清 Cookie 返回 401，并补单测
+  - [P3] 节流计数 `Map` 无上限｜条目超过 1024 时清理过期条目
+  - [P3] 未知异常日志记录完整 `req.url`（含查询串）｜只记录 pathname
+  - [P3] 启动失败使用 `process.exit(1)` 可能截断输出｜改 `process.exitCode = 1`
+  - [P3] 迁移重复执行断言过宽｜收紧为匹配 `No pending migrations to apply`
+  - [P3] 日志脱敏仅有口径、无断言｜E2E 断言 API/Web 输出不含管理员密码、错误密码与会话令牌；过滤器单测断言日志不含查询串与错误内容
+  - [P3] 文档残留：REQ 内多处 `待核验`、单测文件数/用例数、`auth/service.ts` 路径（应为 `auth/auth.service.ts`）｜全部修正
+  - [P3] 技术现状「本机与 CI 安装」缺少 CI 实测依据｜改为如实表述并标注 `待核验`，CI 通过后再回填
+  - [P3] 登录表单 `method="post" action="/login"` 与客户端 `onSubmit` 分离｜去掉 `method`/`action`
+- 已核对维度：错误体统一性、并发与竞态、生命周期与退出码、测试真实性与覆盖、日志与文档口径均已核对
+- 未核对或无法核对：lint 未接入（配置显式 SKIP）；审查人未运行 gate.mjs
+- 主会话复核（2026-12-27）：P0/P1 为 0；P2 默认先修再提交，全部修复并补测试；P3 全部修复（见下节）
+
+### 代码审查返修记录（2026-12-27，第 1 轮→第 2 轮之间）
+
+- 过滤器：`http-exception.filter.ts` 对无 `code` 的 `HttpException` 按状态分流（404 → `NOT_FOUND`、405 → `METHOD_NOT_ALLOWED`、其余 4xx（含 Nest 包装的非法 JSON 400 与载荷过大 413）→ 400 `VALIDATION_ERROR`），未预期异常只记录方法与 pathname；新增 `test/unit/http-exception.filter.test.ts`（6 用例）与集成用例「场景 3 补充」。
+- 节流并发：`rate-limiter.ts` 改预占/完成模型（`reserve` 预占名额并返回是否放行、`completeFailure` 确认失败计数、`completeSuccess` 清零、`release` 释放名额），`auth.service.ts` 按「预占 → 校验 → 完成/释放」执行，异常路径确保释放；`test/unit/rate-limiter.test.ts` 覆盖并发突发与边界。
+- 续期竞态：`auth.guard.ts` 续期改 `updateMany` 并按 `count === 0` 清 Cookie 返回 401；新增 `test/unit/auth-guard.test.ts`。
+- 生命周期与启动：`bootstrap.ts` 启用 `enableShutdownHooks()`；`main.ts` 改 `process.exitCode = 1` 并把 `createDummyHash`/`createApp` 纳入错误处理；新增 `startup.integration.test.ts`（3 用例）。
+- 测试补强：`e2e.mjs` 增加回跳参数过滤（合法 `/workspace` 保留、跨站 `//evil.example/steal` 回退 `/`）、错误密码 401、已登录访问 `/login` 重定向 `/`、运行日志不含密码与令牌断言；`auth.integration.test.ts` 新增加载损坏 JSON/200KB 请求体/未知路径用例，迁移断言收紧为 `No pending migrations to apply`。
+- 前端：`LoginForm.tsx` 表单去掉 `method="post" action="/login"`，仅走客户端 `onSubmit`。
+- 文档：REQ 清除 `待核验` 残留、修正单测统计与 `auth/auth.service.ts` 路径；技术现状按实际门禁与 CI 状态更新表述。
 
 - 未运行或跳过的检查及原因：lint 未接入（`ai-eng.config.json` 显式 SKIP）；其余阶段均实跑通过
 
@@ -294,15 +323,15 @@ Web：
 | 4 失败防枚举 | `auth.service.ts`（假哈希路径） | 「场景 3 + 4 + 9」；`test/unit/auth-service.test.ts`（spy 断言校验调用次数与参数） |
 | 5 鉴权守卫 | `auth/auth.guard.ts`、`auth/public.decorator.ts` | 「场景 5」 |
 | 6 登出 | `auth.controller.ts`、`auth/cookie.ts` | 「场景 6」与 E2E 步骤 7/8 |
-| 7 会话过期与续期 | `auth/auth.guard.ts`、`auth/service.ts` | 「场景 7」 |
+| 7 会话过期与续期 | `auth/auth.guard.ts`、`auth/auth.service.ts` | 「场景 7」；`test/unit/auth-guard.test.ts` |
 | 8 节流 | `auth/rate-limiter.ts`、`auth/auth.service.ts` | 「场景 8」；`test/unit/rate-limiter.test.ts`、`auth-service.test.ts` |
 | 9 输入边界 | `auth/input.ts` | 「场景 3 + 4 + 9」；`test/unit/input.test.ts` |
 | 10 Origin / CSRF | `auth/origin.ts`、`auth/origin.guard.ts` | 「场景 10」；`test/unit/origin.test.ts`；E2E 步骤 6 |
 | 11 数据归属 | `prisma/schema.prisma`、`admin-init.ts` | 「场景 1 + 11」 |
-| 12 迁移与骨架 | `prisma/migrations/`、各包 `package.json` | 「场景 12」；`pnpm build`/`typecheck`/`test:unit` 输出均含包名 |
-| 13 前端 | `apps/web/src/app/*`、`src/lib/redirect.ts` | `apps/web/test/redirect.test.ts`（5 用例）；E2E 步骤 1/2/4/7 |
+| 12 迁移与骨架 | `prisma/migrations/`、各包 `package.json` | 「场景 12」；`test/integration/startup.integration.test.ts`；`pnpm build`/`typecheck`/`test:unit` 输出均含包名 |
+| 13 前端 | `apps/web/src/app/*`、`src/lib/redirect.ts` | `apps/web/test/redirect.test.ts`（5 用例）；E2E 步骤 1/2/2.1/4/4.1/7 |
 | 越权 / 隔离 | 全局 `OriginGuard` + `AuthGuard`、占位受保护路由 | 「场景 5」「场景 10」；`test/unit/origin.test.ts` |
 
-- 门禁运行记录：`node scripts/gate.mjs` 全量 **PASS**（2026-12-27；运行记录 `.ai-eng/reports/gate-20261227T133036623Z.json`，9 阶段通过、lint 按配置显式 SKIP）；子项耗时：typecheck 4.6s、unit 3.6s、integration 21.4s、e2e 34.2s。
+- 门禁运行记录：`node scripts/gate.mjs` 全量 **PASS**（2026-12-27；运行记录 `.ai-eng/reports/gate-20261227T134918775Z.json`，9 阶段通过、lint 按配置显式 SKIP）；子项耗时：typecheck 5.9s、单元 6.4s、集成 34s、e2e 41.3s（API 单元 58 用例、Web 单元 5 用例、集成 13 用例）。
 - 测试环境要求：集成/E2E 需 PostgreSQL 16，`TEST_DATABASE_URL`（默认 `postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`）；GitHub Actions 已加 postgres 服务，Gitee 流水线改为容器内启动 postgres（`待核验`：Gitee Go 环境是否具备 docker 权限）。
 - 提交：待补（代码提交信息将带批次编号）
