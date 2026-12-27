@@ -18,6 +18,8 @@ const PRUNE_THRESHOLD = 1024;
  * 窗口自该来源首次尝试（首次失败同刻）起算；窗口内前 max 次失败均放行（由调用方返回 401），
  * 计数达到 max 后该窗口内后续请求直接拒绝（429 + Retry-After）；窗口过期或登录成功清零。
  * 并发请求在哈希校验前先预占名额（reserve），避免异步校验期间突发请求全部穿过上限。
+ * 已知限制（影响极小）：预占不绑定单次请求身份；并发期间若其中一个请求登录成功并清零窗口，
+ * 其余在途请求随后失败会以新窗口记 1 次失败（不会造成上限被突破）。
  */
 export class LoginRateLimiter {
   private readonly entries = new Map<string, WindowEntry>();

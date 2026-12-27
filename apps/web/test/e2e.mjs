@@ -156,7 +156,8 @@ async function main() {
   // 2.1 登录页回跳参数：合法站内路径保留传入表单；跨站/协议相对地址被过滤为 /
   // 说明：Next 的路由状态载荷会原样记录当前 URL，故只断言传给登录表单的 target 属性值
   const targetOf = (html) => {
-    const match = html.match(/\\"target\\":\\"(.*?)\\"/);
+    // 同时兼容 RSC 载荷中的转义（\"target\":\"/x\"）与未转义（"target":"/x"）两种写法
+    const match = html.match(/\\?"target\\?":\\?"(.*?)\\?"/);
     return match ? match[1] : null;
   };
 
@@ -258,11 +259,17 @@ async function main() {
   assert.ok(res.status === 404 || res.status === 405, `GET 登出应 404/405，实际 ${res.status}`);
 
   // 9. 运行日志不包含管理员密码、错误登录密码与会话令牌
-  assert.equal(apiService.getOutput().includes(ADMIN_PASSWORD), false, 'API 日志不得包含管理员密码');
-  assert.equal(apiService.getOutput().includes(wrongPassword), false, 'API 日志不得包含登录请求密码');
-  assert.equal(apiService.getOutput().includes(token), false, 'API 日志不得包含会话令牌');
-  assert.equal(webService.getOutput().includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
-  assert.equal(webService.getOutput().includes(wrongPassword), false, 'Web 日志不得包含登录请求密码');
+  // 先确认确实采集到了服务输出（否则「日志不含敏感值」的断言没有意义）
+  const apiOutput = apiService.getOutput();
+  const webOutput = webService.getOutput();
+  assert.ok(apiOutput.includes('OmniLife API 已启动'), '应采集到 API 启动日志');
+  assert.ok(webOutput.length > 0, '应采集到 Web 服务输出');
+  assert.equal(apiOutput.includes(ADMIN_PASSWORD), false, 'API 日志不得包含管理员密码');
+  assert.equal(apiOutput.includes(wrongPassword), false, 'API 日志不得包含登录请求密码');
+  assert.equal(apiOutput.includes(token), false, 'API 日志不得包含会话令牌');
+  assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
+  assert.equal(webOutput.includes(wrongPassword), false, 'Web 日志不得包含登录请求密码');
+  assert.equal(webOutput.includes(token), false, 'Web 日志不得包含会话令牌');
 
   console.log('E2E 通过：J-001 登录旅程（未登录跳转 → 登录 → 首页 → 登出）与代理下 Origin 校验均符合预期');
 }

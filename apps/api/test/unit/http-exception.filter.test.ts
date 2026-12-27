@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ArgumentsHost, BadRequestException, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import {
+  ArgumentsHost,
+  BadRequestException,
+  HttpException,
+  NotFoundException,
+  PayloadTooLargeException,
+} from '@nestjs/common';
 
 import { RetryAfterHttpException, validationError } from '../../src/errors';
 import { AllExceptionsFilter } from '../../src/http-exception.filter';
@@ -64,12 +70,20 @@ test('带 code 的 HttpException 原样返回状态与 {code,message}', () => {
   assert.deepEqual(captured.body, { code: 'VALIDATION_ERROR', message: '请求参数不合法' });
 });
 
-test('未知路由 404 与其他未编码 HttpException 回退为统一错误体', () => {
+test('未知路由 404 → NOT_FOUND；其余未编码 4xx 保留原状态码，不误降级为 400', () => {
   const filter = new AllExceptionsFilter();
   const notFound = createHost({ method: 'GET', url: '/api/unknown' });
   filter.catch(new NotFoundException('Cannot GET /api/unknown'), notFound.host);
   assert.equal(notFound.captured.status, 404);
   assert.deepEqual(notFound.captured.body, { code: 'NOT_FOUND', message: '资源不存在' });
+
+  // 假设将来出现未带 code 的 401/403/429：保留状态码，不落入 400 VALIDATION_ERROR 分支
+  for (const status of [401, 403, 429]) {
+    const { host, captured } = createHost();
+    filter.catch(new HttpException('uncoded', status), host);
+    assert.equal(captured.status, status);
+    assert.equal((captured.body as { code: string }).code, 'INTERNAL_ERROR');
+  }
 });
 
 test('请求体解析错误（非法 JSON 400、超大 413）统一按 400 VALIDATION_ERROR 返回，不落 5xx', () => {
@@ -86,7 +100,7 @@ test('请求体解析错误（非法 JSON 400、超大 413）统一按 400 VALID
   assert.equal(captured.status, 400);
 });
 
-test('Nest 包装的框架 4xx（非法 JSON / 载荷过大）统一为 400 VALIDATION_ERROR，不泄露原始体', () => {
+test('Nest 包装的框架 4xx（非法 JSON 400 / 载荷过大 413）统一为 400 VALIDATION_ERROR，不泄露原始体', () => {
   const filter = new AllExceptionsFilter();
   const cases = [
     new BadRequestException({ statusCode: 400, error: 'Bad Request', message: 'Unexpected token in JSON' }),

@@ -9,6 +9,8 @@ interface ResponseLike {
   setHeader(name: string, value: string): void;
 }
 
+const VALIDATION_DOWNGRADE_STATUSES = new Set([400, 413, 415, 431]);
+
 /** 框架/解析层抛出的原始错误（如 body-parser 的非法 JSON、请求体过大）带 status/statusCode。 */
 function frameworkStatus(exception: unknown): number | null {
   if (typeof exception !== 'object' || exception === null) return null;
@@ -50,9 +52,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
         res.status(status).json({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不被允许' });
         return;
       }
-      // Nest 会把 body-parser 的非法 JSON（400）/超出大小限制（413）等框架错误包装成无 code 的 HttpException：
-      // 一律按 400 VALIDATION_ERROR 返回，不返回框架原始体与堆栈
-      if (status >= 400 && status < 500) {
+      // Nest 会把 body-parser / 校验层的非法 JSON（400）、载荷过大（413）、不支持的媒体类型（415）、
+      // 请求头过大（431）等包装成无 code 的 HttpException：统一按 400 VALIDATION_ERROR 返回，不返回框架原始体与堆栈。
+      // 其余未编码 4xx（如将来出现的 401/403/429）保留原状态码，避免被误降级为 400。
+      if (VALIDATION_DOWNGRADE_STATUSES.has(status)) {
         res.status(HttpStatus.BAD_REQUEST).json({
           code: ErrorCodes.VALIDATION_ERROR,
           message: '请求参数不合法',

@@ -1,6 +1,6 @@
 # REQ-20261227-account-workspace 账号与个人空间（第一阶段域一）
 
-状态：in-dev
+状态：reviewed
 类型：REQ
 日期：2026-12-27
 流程级别：A 级完整版（用户确认 2026-12-27）
@@ -39,7 +39,7 @@
 - [x] 场景 5（鉴权守卫）：未登录 / 伪造 / 过期 Cookie 访问任一受保护接口（路由级用例覆盖 `GET /api/auth/me` 与 `GET /api/workspace/summary`）→ 401 `UNAUTHENTICATED` 且不返回业务数据；公开白名单仅 `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/health` 三个。
 - [x] 场景 6（登出）：登录后 `POST /api/auth/logout` → 204 且 `Set-Cookie` 以与签发同名同属性的选项（`Path=/`、`SameSite=Lax`、`HttpOnly`、`Secure` 按配置）清除 Cookie（`Max-Age=0`）；旧 Cookie 再访问受保护接口 → 401；重复登出与未登录登出仍返回 204（幂等）。
 - [x] 场景 7（会话过期与续期）：空闲超过 24 小时或登录超过绝对 7 天 → 401 并清 Cookie；活跃访问仅当距上次写库超过 5 分钟才更新 `lastActiveAt`（窗口内多次请求只写一次）；登录成功时清理该用户已过期会话记录。
-- [x] 场景 8（节流）：同一来源在窗口内连续失败：第 1–10 次（`LOGIN_RATE_LIMIT_MAX`）均返回 401；计数达到上限后该窗口内后续请求（无论账密正确与否）直接 429 `TOO_MANY_ATTEMPTS` + `Retry-After: ceil(剩余秒数)`（最小 1）；窗口自该来源首次失败起算，过期后计数清零；成功登录清零计数与窗口；计数不区分账号是否存在；阈值由环境变量可配。
+- [x] 场景 8（节流）：同一来源在窗口内连续失败：第 1–10 次（`LOGIN_RATE_LIMIT_MAX`）均返回 401；计数达到上限后该窗口内后续请求（无论账密正确与否）直接 429 `TOO_MANY_ATTEMPTS` + `Retry-After: ceil(剩余秒数)`（最小 1）；窗口自该来源窗口内首次登录尝试（预占名额）起算（无并发时即首次失败时刻），过期后计数清零；成功登录清零计数与窗口；计数不区分账号是否存在；阈值由环境变量可配。
 - [x] 场景 9（输入边界）：初始化时用户名 1–64 字符（去首尾空白后非空、禁控制字符）、密码 8–128 字符且不得全空白；登录请求用户名 1–64、密码 1–128 且非空，用户名同样去首尾空白后比对；缺字段/类型错误/超长 → 400 `VALIDATION_ERROR`（先于节流与账密校验）；不泄露账号信息。
 - [x] 场景 10（Origin / CSRF）：`POST/PUT/PATCH/DELETE` 携带 `Origin` 且规范化后不等于 `APP_ORIGIN` → 403 `FORBIDDEN_ORIGIN`；`Origin` 等于 `APP_ORIGIN`（即使 `Host` 与站点源不同，代理场景）或缺失 `Origin`（非浏览器请求）→ 放行；登出仅接受 POST（GET 不生效，返回 404/405）。
 - [x] 场景 11（数据归属）：首次初始化后恰有 1 个 `Workspace` + 1 个 `User` 且关联（迁移本身只建表，不插数据）；系统无创建第二用户/空间的 API 或页面入口；`GET /api/auth/me` 返回当前 `workspace`；域二表归属约定（必填 `workspaceId` 外键）写入技术现状。
@@ -148,7 +148,7 @@ Web：
 - **鉴权守卫**（D-016）：Nest 全局 `APP_GUARD`，默认所有路由需登录，公开路由用 `@Public()` 显式标记；守卫解析 Cookie → `SHA-256` 查 `AuthSession` → 校验 `expiresAt > now` 且 `lastActiveAt + 24h > now` → 通过后仅当距 `lastActiveAt` 超过 5 分钟才更新（续期节流）→ 挂载 `request.user` / `request.workspace`；任一失败返回 401 `UNAUTHENTICATED` 并清 Cookie。
 - **登出**（D-016）：`POST /api/auth/logout` 幂等：存在 Cookie 且能命中会话则删除该会话记录；无论是否存在均清 Cookie 并返回 204；未登录/重复登出不报错。
 - **Origin / CSRF**（D-016、D-018）：所有 `POST/PUT/PATCH/DELETE` 请求若携带 `Origin`，取其 `new URL(origin).origin` 规范化结果（小写 scheme/host、省略默认端口）必须与 `APP_ORIGIN` 的 `URL.origin` 完全一致，否则 403 `FORBIDDEN_ORIGIN`；`Origin: null` 或无法解析视为不一致；无 `Origin` 视为非浏览器请求放行（以 `SameSite=Lax` 兜底）；不比较 `Host` / `X-Forwarded-Host`，使浏览器经同源 rewrite 代理访问时仍按站点源校验。登录接口同样校验。
-- **节流**（D-015、D-019）：按来源 IP 的单实例内存固定窗口计数（窗口 900s、上限 10 次失败，可由环境变量调整；单机自托管重启清零可接受）。窗口自该来源首次失败起算；窗口内第 1–MAX 次失败均返回 401，计数达到 MAX 后该窗口内后续请求（不再校验账密）直接返回 429 `TOO_MANY_ATTEMPTS` 与 `Retry-After: ceil(窗口剩余秒数)`（最小 1）；窗口过期计数清零；成功登录清零计数与窗口。不区分账号是否存在。来源 IP：`TRUST_PROXY=false`（默认）仅取直连对端地址（经 web rewrite 时为 web 服务地址，属单用户场景的已知限制，写入技术现状）；`TRUST_PROXY=true` 取 `X-Forwarded-For` 最右项（仅供单层可信代理追加场景，启用前提是代理会追加/覆盖该头；不支持多层代理链），该头缺失、为空或最右项非法时回退直连对端地址。
+- **节流**（D-015、D-019）：按来源 IP 的单实例内存固定窗口计数（窗口 900s、上限 10 次失败，可由环境变量调整；单机自托管重启清零可接受）。窗口自该来源首次登录尝试（预占名额）起算（无并发时即首次失败时刻）；窗口内第 1–MAX 次失败均返回 401，计数达到 MAX 后该窗口内后续请求（不再校验账密）直接返回 429 `TOO_MANY_ATTEMPTS` 与 `Retry-After: ceil(窗口剩余秒数)`（最小 1）；窗口过期计数清零；成功登录清零计数与窗口。已知限制：预占不绑定单次请求身份，并发期间若其中一次登录成功清零，其余在途请求随后失败会以新窗口记 1 次失败（不会突破上限）。不区分账号是否存在。来源 IP：`TRUST_PROXY=false`（默认）仅取直连对端地址（经 web rewrite 时为 web 服务地址，属单用户场景的已知限制，写入技术现状）；`TRUST_PROXY=true` 取 `X-Forwarded-For` 最右项（仅供单层可信代理追加场景，启用前提是代理会追加/覆盖该头；不支持多层代理链），该头缺失、为空或最右项非法时回退直连对端地址。
 - **日志脱敏**：请求/错误日志不记录 `password`、原始会话令牌、完整 `Cookie` 头；对外错误体固定，不含堆栈。
 
 ### 6. 前端页面与流转
@@ -170,7 +170,7 @@ Web：
   - `apps/api`（NestJS 11 + Prisma 6.12.0 + PostgreSQL）：`src/config.ts`（环境变量校验）、`src/admin-init.ts`（启动初始化）、`src/auth/*`（密码哈希、会话令牌、Cookie、输入校验、节流、来源 IP、Origin 校验、全局守卫）、`src/http-exception.filter.ts`（统一错误体）、`src/*.controller.ts`（`/api/auth/*`、`/api/workspace/summary`、`/api/health`）、`prisma/schema.prisma` 与 `prisma/migrations/20261227000000_init/`。
   - `apps/web`（Next.js 15.5.31 App Router）：`src/app/page.tsx`（个人空间首页）、`src/app/login/*`（登录页与表单）、`src/app/LogoutButton.tsx`、`src/lib/redirect.ts`（回跳校验）、`src/lib/server-api.ts`、`next.config.mjs`（`/api/:path*` 同源 rewrite）。
 - 测试：
-  - 单元：`apps/api/test/unit/*.test.ts`（12 个文件 58 个用例：配置、Origin、Cookie、输入、节流、令牌、密码哈希、来源 IP、认证服务、鉴权守卫、初始化、异常过滤器）；`apps/web/test/redirect.test.ts`（1 个文件 5 个用例：回跳校验）；
+  - 单元：`apps/api/test/unit/*.test.ts`（12 个文件 60 个用例：配置、Origin、Cookie、输入、节流、令牌、密码哈希、来源 IP、认证服务、鉴权守卫、初始化、异常过滤器）；`apps/web/test/redirect.test.ts`（1 个文件 5 个用例：回跳校验）；
   - 集成：`apps/api/test/integration/auth.integration.test.ts`（10 个用例，真实 HTTP 路由 + PostgreSQL，覆盖场景 1–12 及非法 JSON/超大请求体/未知路径）与 `apps/api/test/integration/startup.integration.test.ts`（3 个用例，进程级启动失败退出码与输出不回显密码/连接串）；
   - 端到端：`apps/web/test/e2e.mjs`（真实 API + Next 服务，经同源 rewrite 覆盖旅程 J-001、代理下 Origin 校验、回跳参数过滤、已登录访问 `/login` 重定向与运行日志不含密码/令牌）。
 - 文档更新：技术现状（域一/域二、总览）、旅程地图（J-001）、决策台账（D-007~D-019；D-018 证据更新为实测）、问题与规避（#2 移入已解决；新增 #4~#6）、GitHub/Gitee CI（补充 PostgreSQL 服务）。
@@ -272,7 +272,7 @@ Web：
 
 - 实现范围：按设计 §1–§7 落地两个包与初始迁移；实际选型：NestJS 11 + Prisma 6.12.0 + `@node-rs/argon2`（argon2id，m=19MiB, t=2, p=1，固定单一算法无运行时降级）+ Next.js 15.5.31/React 19；未建 `packages/*`、未交付 Docker 文件。
 - 设计取舍记录：Prisma 固定 `6.12.0`（6.15+ 经 `@prisma/config → c12 → dotenv` 引入 `dotenv`，在本机被文件拦截规则阻挡，见问题与规避 #6）；测试运行器改用 Node 内置 `node:test` + `tsc` 编译（不引入 vitest/vite，避免额外依赖与 dotenv 链）；依赖安装与构建脚本白名单写入根 `package.json` 的 `pnpm.onlyBuiltDependencies`（问题与规避 #4）。
-- 契约实现确认：错误码与响应体、Cookie 属性、表结构、环境变量与默认值、路由白名单均与 §3/§4/§5 一致；`GET /api/workspace/summary` 为占位受保护路由；`/api/auth/logout` 仅 POST；错误体额外覆盖框架级 404/405（`NOT_FOUND`/`METHOD_NOT_ALLOWED`），不改变已约定错误码。
+- 契约实现确认：错误码与响应体、Cookie 属性、表结构、环境变量与默认值、路由白名单均与 §3/§4/§5 一致；`GET /api/workspace/summary` 为占位受保护路由；`/api/auth/logout` 仅 POST；错误体额外覆盖框架级 404/405（`NOT_FOUND`/`METHOD_NOT_ALLOWED`）与框架/解析层 4xx（非法 JSON、载荷过大等，统一按 400 `VALIDATION_ERROR` 返回），不改变已约定错误码。
 - 代理下 Origin 校验（D-018）实测：Next 15.5.31 源码 `proxy-request.js` 使用 `changeOrigin: true` 并设置 `x-forwarded-host`，转发后 `Host` 变为 API 目标；E2E 经 rewrite 登录（`Origin` 为站点源）返回 200，跨站 `Origin` 返回 403。
 
 ### 代码审查（第 1 轮，2026-12-27）
@@ -308,6 +308,34 @@ Web：
 - 前端：`LoginForm.tsx` 表单去掉 `method="post" action="/login"`，仅走客户端 `onSubmit`。
 - 文档：REQ 清除 `待核验` 残留、修正单测统计与 `auth/auth.service.ts` 路径；技术现状按实际门禁与 CI 状态更新表述。
 
+### 代码审查（第 2 轮，2026-12-27）
+
+- 审查对象：`150431f`（基线 `01c7380`，仅复核第 1 轮返修点与新增影响）
+- 结论：**通过**（P0 × 0、P1 × 0；非阻断 P2 × 2、P3 × 7）
+- 发现：
+  - [P2] `apps/web/src/app/login/LoginForm.tsx`｜去掉 `method` 后表单默认 GET，脚本未加载/被禁用时原生提交会把密码放进查询串，违反「密码不出现在 URL」｜保留 `method="post"`（`onSubmit` 已 `preventDefault`）
+  - [P2] `apps/api/src/auth/auth.service.ts`｜预占/释放编排与并发上限缺 service 级用例（原仅 limiter 自身同步模拟）｜补 deferred `verify` 并发与异常释放用例
+  - [P3] `auth/rate-limiter.ts`｜预占不绑定请求身份，成功清零会抹掉在途预占（风险低）｜在代码、REQ 与技术现状记为已知限制
+  - [P3] `auth/rate-limiter.ts`｜窗口实际自首次预占起算，REQ 与 D-019 仍写「首次失败」｜同步口径
+  - [P3] `http-exception.filter.ts`｜无 `code` 的 4xx 一律降为 400，将来未编码的 401/403/429 会被误降级｜仅对 400/413/415/431 降级，其余保留原状态码
+  - [P3] `apps/web/test/e2e.mjs`｜`targetOf` 依赖 Next RSC 双转义写法｜正则兼容转义与未转义两种形式
+  - [P3] `apps/web/test/e2e.mjs`｜日志不含敏感值的断言近乎恒真（API 无请求日志、Web 未断言令牌）｜先断言确实采集到服务输出，再断言不含密码与令牌，并补 Web 侧令牌断言
+  - [P3] `test/unit/auth-guard.test.ts`、`http-exception.filter.test.ts`｜「防误删」断言无实质内容、过滤器用例标题与覆盖不符｜改用真实 `@Public()` 装饰器 + `Reflector` 验证放行与拦截；补未编码 401/403/429 保留状态码用例
+  - [P3] 文档｜技术现状仍写「待独立代码审查」、REQ「提交：待补」｜收尾时同步
+- 已核对维度：第 1 轮 P2×6/P3×8 均有落点且无回归（无名额泄漏/重复释放、`updateMany` 语义等价、启动失败退出码 1 且不回显敏感值）；统计数字与门禁记录一致；无范围外改动
+- 未核对或无法核对：审查人未运行 gate 与测试（复用本机全量门禁记录）；未联网核实 CI 声明；无真实浏览器交互验证
+- 主会话复核（2026-12-27）：结论为通过；按约定把 2 项 P2 与 7 项 P3 修复后再置状态（见下节）
+
+### 代码审查返修记录（2026-12-27，第 2 轮后）
+
+- 前端 `LoginForm.tsx` 恢复 `method="post"`（保留客户端 `onSubmit` 拦截，密码不会经原生 GET 进入 URL）。
+- `auth-service.test.ts` 新增 2 个用例：deferred `verify` 并发 3 请求仅 2 次进入校验、第 3 次 429；`findUnique`/`verify` 抛错后释放名额且不计失败（仍可失败 2 次后 429）。
+- `http-exception.filter.ts` 降级集合限定为 400/413/415/431，其余未编码 4xx 保留原状态码并补单测。
+- `auth-guard.test.ts` 改用真实 `@Public()` 装饰器与 `Reflector`：公开路由放行且不查库，未标记路由被拦并查库。
+- `e2e.mjs`：`targetOf` 兼容转义/未转义；日志断言前先确认已采集到 API 启动日志与 Web 输出，并补 Web 侧令牌断言。
+- 口径同步：REQ 场景 8/§5 与 D-019 窗口起算改为「首次登录尝试（预占名额）起算」；节流预占不绑定请求身份的已知限制与过滤器降级边界写入 REQ、技术现状。
+- 状态：`in-dev → reviewed`（2026-12-27，第 2 轮代码审查通过、返修完成）。
+
 - 未运行或跳过的检查及原因：lint 未接入（`ai-eng.config.json` 显式 SKIP）；其余阶段均实跑通过
 
 ## 验证结果
@@ -332,6 +360,6 @@ Web：
 | 13 前端 | `apps/web/src/app/*`、`src/lib/redirect.ts` | `apps/web/test/redirect.test.ts`（5 用例）；E2E 步骤 1/2/2.1/4/4.1/7 |
 | 越权 / 隔离 | 全局 `OriginGuard` + `AuthGuard`、占位受保护路由 | 「场景 5」「场景 10」；`test/unit/origin.test.ts` |
 
-- 门禁运行记录：`node scripts/gate.mjs` 全量 **PASS**（2026-12-27；运行记录 `.ai-eng/reports/gate-20261227T134918775Z.json`，9 阶段通过、lint 按配置显式 SKIP）；子项耗时：typecheck 5.9s、单元 6.4s、集成 34s、e2e 41.3s（API 单元 58 用例、Web 单元 5 用例、集成 13 用例）。
-- 测试环境要求：集成/E2E 需 PostgreSQL 16，`TEST_DATABASE_URL`（默认 `postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`）；GitHub Actions 已加 postgres 服务，Gitee 流水线改为容器内启动 postgres（`待核验`：Gitee Go 环境是否具备 docker 权限）。
+- 门禁运行记录：`node scripts/gate.mjs` 全量 **PASS**（2026-12-27；运行记录 `.ai-eng/reports/gate-20261227T140307553Z.json`，9 阶段通过、lint 按配置显式 SKIP）；子项耗时：typecheck 7.5s、单元 7s、集成 34.5s、e2e 41s（API 单元 60 用例、Web 单元 5 用例、集成 13 用例）。
+- 测试环境要求：集成/E2E 需 PostgreSQL 16，`TEST_DATABASE_URL`（默认 `postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`）；GitHub Actions 已加 postgres 服务，Gitee 流水线改为容器内启动 postgres（`实测`：2026-12-27 GitHub Actions 对提交 `150431f` 的 `pnpm install --frozen-lockfile` 与全量门禁通过；`待核验`：Gitee Go 环境是否具备 docker 权限）。
 - 提交：待补（代码提交信息将带批次编号）

@@ -39,8 +39,9 @@ export function LoginForm({ target }: { target: string }) {
     }
   }
 
+  // 保留 method="post"：脚本未加载时原生提交也不会把密码放进查询串；正常路径由 onSubmit 拦截
   return (
-    <form onSubmit={onSubmit}>
+    <form method="post" onSubmit={onSubmit}>
       <div>
         <label htmlFor="username">用户名</label>
         <input

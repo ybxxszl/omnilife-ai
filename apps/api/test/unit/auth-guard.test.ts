@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ExecutionContext, HttpException, SetMetadata } from '@nestjs/common';
+import { ExecutionContext, HttpException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 
 import { AuthGuard } from '../../src/auth/auth.guard';
-import { IS_PUBLIC_KEY } from '../../src/auth/public.decorator';
+import { Public } from '../../src/auth/public.decorator';
 import { loadConfig } from '../../src/config';
 import { PrismaService } from '../../src/prisma.service';
 import { AppRequest } from '../../src/types';
@@ -161,7 +161,43 @@ test('续期时会话已被并发登出删除（更新 0 行）：401 并清 Coo
   assert.deepEqual(deps.req.user, undefined);
 });
 
-test('IS_PUBLIC_KEY 常量用于装饰器（防误删）', () => {
-  const decorator = SetMetadata(IS_PUBLIC_KEY, true);
-  assert.equal(typeof decorator, 'function');
+test('@Public() 真实装饰器：带标记的方法放行且不查库，未标记方法仍被默认拒绝', async () => {
+  class DemoController {
+    @Public()
+    open(): string {
+      return 'open';
+    }
+
+    closed(): string {
+      return 'closed';
+    }
+  }
+
+  let findUniqueCalls = 0;
+  const prisma = {
+    authSession: {
+      findUnique: async () => {
+        findUniqueCalls += 1;
+        return null;
+      },
+    },
+  } as unknown as PrismaService;
+  const guard = new AuthGuard(new Reflector(), prisma, config);
+  const contextFor = (handler: unknown): ExecutionContext =>
+    ({
+      switchToHttp: () => ({
+        getRequest: () => ({ method: 'GET', headers: { cookie: 'omnilife_session=forged' } }),
+        getResponse: () => ({ setHeader: () => undefined }),
+      }),
+      getHandler: () => handler,
+      getClass: () => DemoController,
+    }) as unknown as ExecutionContext;
+
+  assert.equal(await guard.canActivate(contextFor(DemoController.prototype.open)), true);
+  assert.equal(findUniqueCalls, 0, '公开路由不应查库');
+
+  await expectUnauthenticated(
+    guard.canActivate(contextFor(DemoController.prototype.closed)),
+  );
+  assert.equal(findUniqueCalls, 1, '未标记路由应进入鉴权');
 });

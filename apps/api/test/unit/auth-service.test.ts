@@ -25,7 +25,14 @@ interface SessionCreate {
   };
 }
 
-function createDeps(options: { userExists?: boolean; maxFailures?: number } = {}) {
+function createDeps(
+  options: {
+    userExists?: boolean;
+    maxFailures?: number;
+    beforeFindUnique?: () => void;
+    verify?: (passwordHash: string, password: string) => Promise<boolean>;
+  } = {},
+) {
   let now = Date.parse('2026-12-27T12:00:00.000Z');
   const verifyCalls: Array<[string, string]> = [];
   const createdSessions: SessionCreate[] = [];
@@ -46,6 +53,7 @@ function createDeps(options: { userExists?: boolean; maxFailures?: number } = {}
   const prisma = {
     user: {
       findUnique: async ({ where }: { where: { username: string } }) => {
+        options.beforeFindUnique?.();
         if (!options.userExists) return null;
         return where.username === 'admin' ? userRow : null;
       },
@@ -65,6 +73,7 @@ function createDeps(options: { userExists?: boolean; maxFailures?: number } = {}
   const hasher = {
     hash: async () => 'unused',
     verify: async (passwordHash: string, password: string) => {
+      if (options.verify) return options.verify(passwordHash, password);
       verifyCalls.push([passwordHash, password]);
       return options.userExists === true && passwordHash === storedHash && password === 'correct-pass';
     },
@@ -235,6 +244,97 @@ test('请求体校验：缺字段/类型错误/超长返回 400，不触发哈�
   // 计数未被污染：仍可正常登录
   const ok = await deps.service.login({ username: 'admin', password: 'correct-pass' }, '1.2.3.4');
   assert.equal(ok.user.username, 'admin');
+});
+
+test('并发突发：校验未完成时按预占名额拒绝第 max+1 个请求，不进入哈希校验', async () => {
+  const resolvers: Array<(ok: boolean) => void> = [];
+  let verifyCount = 0;
+  const deps = createDeps({
+    userExists: true,
+    maxFailures: 2,
+    verify: () => {
+      verifyCount += 1;
+      return new Promise<boolean>((resolve) => resolvers.push(resolve));
+    },
+  });
+  const settle = (promise: Promise<{ user: { username: string } }>) =>
+    promise.then(
+      () => ({ ok: true as const, error: undefined }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+
+  // 同一来源同时发起 3 次登录，max=2：前 2 次进入（挂起的）哈希校验，第 3 次直接 429
+  const attempts = [0, 1, 2].map(() =>
+    settle(deps.service.login({ username: 'admin', password: 'wrong-conc' }, '5.5.5.5')),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const third = await attempts[2];
+  assert.equal(third.ok, false);
+  assert.ok(third.error instanceof HttpException);
+  assert.equal(third.error.getStatus(), 429);
+  assert.equal((third.error.getResponse() as { code: string }).code, 'TOO_MANY_ATTEMPTS');
+  assert.equal(verifyCount, 2, '超出的并发请求不得进入哈希校验');
+  assert.equal(resolvers.length, 2);
+
+  // 前 2 次校验失败：各记 1 次失败并返回 401
+  for (const resolve of resolvers) resolve(false);
+  for (const attempt of attempts.slice(0, 2)) {
+    const result = await attempt;
+    assert.equal(result.ok, false);
+    assert.ok(result.error instanceof HttpException);
+    assert.equal(result.error.getStatus(), 401);
+  }
+  // 计数已达上限：后续请求（即使密码正确）返回 429
+  await assert.rejects(
+    deps.service.login({ username: 'admin', password: 'correct-pass' }, '5.5.5.5'),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpException);
+      assert.equal(error.getStatus(), 429);
+      return true;
+    },
+  );
+});
+
+test('校验中途发生非鉴权异常：释放预占名额且不计失败，后续仍可按上限尝试', async () => {
+  let mode: 'throw-find' | 'throw-verify' | 'fail' = 'throw-find';
+  const deps = createDeps({
+    userExists: true,
+    maxFailures: 2,
+    beforeFindUnique: () => {
+      if (mode === 'throw-find') throw new Error('db-boom');
+    },
+    verify: async () => {
+      if (mode === 'throw-verify') throw new Error('hash-boom');
+      return false;
+    },
+  });
+
+  await assert.rejects(
+    deps.service.login({ username: 'admin', password: 'wrong-err' }, '6.6.6.6'),
+    /db-boom/,
+  );
+  mode = 'throw-verify';
+  await assert.rejects(
+    deps.service.login({ username: 'admin', password: 'wrong-err' }, '6.6.6.6'),
+    /hash-boom/,
+  );
+
+  // 两次异常均未消耗名额：仍能失败 2 次（401），第 3 次才 429
+  mode = 'fail';
+  for (let i = 0; i < 2; i += 1) {
+    await assert.rejects(
+      deps.service.login({ username: 'admin', password: 'wrong-err' }, '6.6.6.6'),
+      isHttpError(401, 'INVALID_CREDENTIALS'),
+    );
+  }
+  await assert.rejects(
+    deps.service.login({ username: 'admin', password: 'wrong-err' }, '6.6.6.6'),
+    (error: unknown) => {
+      assert.ok(error instanceof HttpException);
+      assert.equal(error.getStatus(), 429);
+      return true;
+    },
+  );
 });
 
 test('登出：删除令牌哈希对应会话；无令牌时不查库', async () => {
