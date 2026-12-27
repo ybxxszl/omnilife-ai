@@ -129,6 +129,11 @@
       "path": ".opencode/agents/requirement-writer.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
+    },
+    {
+      "path": "docs/需求/REQ-20261227-account-workspace.md",
+      "purpose": "第一阶段域一「账号与个人空间」需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261227"
     }
   ]
 }
