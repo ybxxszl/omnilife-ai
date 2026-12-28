@@ -25,6 +25,8 @@ Prerequisites: Node >= 22.9 (`--env-file-if-exists` is used by the API start scr
 5. Start Web: `pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start` (reads `apps/web/.env.local`, default port 3000; the rewrite target is fixed at build time, so rebuild after changing `API_INTERNAL_URL`).
 6. Open `http://localhost:3000` and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
 
+One-command start (after steps 1–2, one command per side in two terminals): `pnpm dev:api` for the API (migrate + build + start, default port 3001) and `pnpm dev:web` for the web app (`next dev`, default port 3000).
+
 Notes: explicitly passed environment variables take precedence over `.env`; optional variables (`API_PORT`, `TRUST_PROXY`, `LOGIN_RATE_LIMIT_*`, etc.) are documented in `apps/api/.env.example`; the full env contract is in [REQ-20261227-account-workspace §3](docs/交付/REQ-20261227-account-workspace.md) (Chinese).
 
 ## Engineering system

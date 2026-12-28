@@ -25,6 +25,8 @@ Your all-in-one personal AI hub for life and work.
 5. 启动 Web：`pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start`（读取 `apps/web/.env.local`，默认端口 3000；rewrite 目标随构建固化，改 `API_INTERNAL_URL` 后需重新 build）。
 6. 浏览器打开 `http://localhost:3000`，用 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录。
 
+一键启动（完成第 1–2 步后，后端、前端各一条命令，分别开两个终端）：后端 `pnpm dev:api`（自动迁移 + 构建 + 启动 API，默认 3001），前端 `pnpm dev:web`（`next dev`，默认 3000）。
+
 补充：命令行显式传入的同名环境变量优先于 `.env`；`API_PORT`、`TRUST_PROXY`、`LOGIN_RATE_LIMIT_*` 等可选变量及说明见 `apps/api/.env.example`，环境变量完整契约见 [REQ-20261227-account-workspace §3](docs/交付/REQ-20261227-account-workspace.md)。
 
 ## 工程体系

@@ -70,6 +70,18 @@ cp apps/web/.env.example apps/web/.env.local
 
 ### 3.4 Migrate, build and start
 
+One-command start (recommended; one command per side, in two terminals):
+
+```bash
+pnpm dev:api   # check apps/api/.env -> apply migrations -> build and start the API (default 3001), prints health-check OK
+pnpm dev:web   # check apps/web/.env.local -> start the web app with next dev (default 3000)
+```
+
+- Both commands first check that the env file exists and the port is free (if occupied they exit with an lsof hint); Ctrl+C stops the process.
+- `pnpm dev:web` uses `next dev` (hot reload; the first visit to `/login` compiles for a few seconds). For a production-style `next build && next start`, use the manual steps below.
+
+Manual steps:
+
 ```bash
 # 1. Apply database migrations (reads apps/api/.env; the default database is migrated, a no-op prints "No pending migrations")
 pnpm --filter @omnilife/api exec prisma migrate deploy

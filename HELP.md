@@ -70,6 +70,18 @@ cp apps/web/.env.example apps/web/.env.local
 
 ### 3.4 迁移、构建与启动
 
+一键启动（推荐；后端、前端各一条命令，分别开两个终端）：
+
+```bash
+pnpm dev:api   # 检查 apps/api/.env → 应用迁移 → 构建并启动 API（默认 3001），就绪后打印健康检查通过
+pnpm dev:web   # 检查 apps/web/.env.local → next dev 启动 Web（默认 3000）
+```
+
+- 两个命令都会先检查对应 env 文件是否存在、端口是否被占用（占用时报错并提示 lsof 命令）；Ctrl+C 即停止对应进程。
+- `pnpm dev:web` 用 `next dev`，改前端代码即时生效，首次访问 `/login` 会现场编译（数秒）；需要 `next build && next start` 的生产式运行时用下面的手动步骤。
+
+手动步骤：
+
 ```bash
 # 1. 应用数据库迁移（读取 apps/api/.env；默认库已迁移过，无新迁移时会提示 No pending migrations）
 pnpm --filter @omnilife/api exec prisma migrate deploy
