@@ -151,6 +151,11 @@
       "approval": "APPROVAL-USER-20261228-HELP"
     },
     {
+      "path": "docs/交付/REQ-20261228-chat-hub.md",
+      "purpose": "第一阶段域二「AI 对话中心」需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261228-CHAT"
+    },
+    {
       "path": ".workbuddy/memory/2026-12-27.md",
       "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
       "approval": "APPROVAL-USER-20261228-WORKBUDDY"
