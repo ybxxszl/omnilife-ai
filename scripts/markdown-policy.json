@@ -149,6 +149,16 @@
       "path": "HELP.en.md",
       "purpose": "英文使用手册（环境要求、安装配置、启动、测试与排障）",
       "approval": "APPROVAL-USER-20261228-HELP"
+    },
+    {
+      "path": ".workbuddy/memory/2026-12-27.md",
+      "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
+      "approval": "APPROVAL-USER-20261228-WORKBUDDY"
+    },
+    {
+      "path": ".workbuddy/memory/2026-12-28.md",
+      "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
+      "approval": "APPROVAL-USER-20261228-WORKBUDDY"
     }
   ]
 }
