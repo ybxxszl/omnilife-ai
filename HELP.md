@@ -81,7 +81,7 @@ pnpm dev:web   # 检查 apps/web/.env.local → next dev 启动 Web（默认 300
 ```
 
 - 两个命令都会先检查对应 env 文件是否存在、端口是否被占用（占用时报错并提示 lsof 命令）；Ctrl+C 即停止对应进程。
-- `pnpm dev:web` 用 `next dev`，改前端代码即时生效，首次访问 `/login` 会现场编译（数秒）；需要 `next build && next start` 的生产式运行时用下面的手动步骤。
+- `pnpm dev:web` 用 `next dev`，改前端代码即时生效，首次访问 `/login` 会现场编译（数秒）；若检测到生产构建产物（`apps/web/.next/BUILD_ID`，来自 `next build` 或 E2E），会先清理 `.next` 再启动，避免 dev/build 产物混用报模块缺失（踩坑台账 #10）；需要 `next build && next start` 的生产式运行时用下面的手动步骤。
 
 手动步骤：
 
@@ -108,7 +108,7 @@ pnpm --filter @omnilife/web start
 - 先 `build` 再 `start`；API 没有热重载，改代码后需重新构建。
 - Web 的 `/api/*` rewrite 目标在构建时固化：修改 `API_INTERNAL_URL` 后要重新 `pnpm --filter @omnilife/web build` 再启动。运行过 E2E 测试后也需重新构建 Web（见 §7、§8）。
 - 修改监听端口：API 用 `API_PORT`（写入 `apps/api/.env` 或命令行传入）；Web 用 `PORT=3100 pnpm --filter @omnilife/web start` 或 `next start -p 3100`，不要把 `PORT` 写进 `apps/web/.env.local`。
-- 前端开发可用 `pnpm --filter @omnilife/web dev` 代替 Web 的 build + start。
+- 前端开发用 `pnpm dev:web` 代替 Web 的 build + start（自带旧构建产物清理）；直接运行 `pnpm --filter @omnilife/web dev` 不经过清理，若此前构建过或跑过 E2E，需先手动删除 `apps/web/.next`。
 - 停止服务：在对应终端 Ctrl+C，确认端口释放：`lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P`。
 
 ### 3.5 登录与使用
@@ -239,6 +239,7 @@ pnpm --filter @omnilife/web start
 | 连续登录失败后返回 429 | 已触发登录节流，按 `Retry-After` 秒数等待后重试；重启 API 可清零（内存计数） |
 | 登录成功但首页又跳回登录页 | 本地 http 未设 `COOKIE_SECURE=false`；或 `API_INTERNAL_URL` 错误、API 未启动；或构建后改过地址未重新 build |
 | 经 Web 登录返回 500，Web 日志 `Failed to proxy http://127.0.0.1:<随机端口>/api/auth/login ECONNREFUSED` | 刚跑过 E2E 测试，Web 构建产物被临时测试端口覆盖；执行 `pnpm --filter @omnilife/web build` 后重启 Web（踩坑台账 #9） |
+| 运行 `pnpm dev:web` 后页面报 `Cannot find module './xxx.js'`（`webpack-runtime.js` 栈） | 之前执行过 `next build` 或 E2E，`.next` 里是生产构建产物，dev 在混合产物上启动；停止进程后重新执行 `pnpm dev:web`（会自动清理旧产物），或手动删除 `apps/web/.next` 后重启（踩坑台账 #10） |
 | 登录后总回到 `/` 而非原目标路径 | `APP_ORIGIN` 缺失或不一致导致 `redirect` 校验拒绝；回跳只接受站内相对路径（`//`、绝对 URL、反斜杠或控制字符会被拒绝） |
 | 修改 `API_INTERNAL_URL` 不生效 | rewrite 目标在 `next build` 时固化，需重新 `pnpm --filter @omnilife/web build` |
 | 端口被占用 | API 设置 `API_PORT`，Web 用 `PORT=3100` 或 `next start -p 3100`；用 `lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P` 检查占用 |

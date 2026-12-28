@@ -81,7 +81,7 @@ pnpm dev:web   # check apps/web/.env.local -> start the web app with next dev (d
 ```
 
 - Both commands first check that the env file exists and the port is free (if occupied they exit with an lsof hint); Ctrl+C stops the process.
-- `pnpm dev:web` uses `next dev` (hot reload; the first visit to `/login` compiles for a few seconds). For a production-style `next build && next start`, use the manual steps below.
+- `pnpm dev:web` uses `next dev` (hot reload; the first visit to `/login` compiles for a few seconds); if it detects a production build marker (`apps/web/.next/BUILD_ID`, left by `next build` or E2E), it clears `.next` before starting so dev and build artifacts do not mix (pitfall #10). For a production-style `next build && next start`, use the manual steps below.
 
 Manual steps:
 
@@ -108,7 +108,7 @@ pnpm --filter @omnilife/web start
 - Build before start; the API has no hot reload, so rebuild after code changes.
 - The web app's `/api/*` rewrite target is fixed at build time: after changing `API_INTERNAL_URL`, run `pnpm --filter @omnilife/web build` again before starting. Rebuild the web app after running E2E tests as well (see §7, §8).
 - Changing ports: set `API_PORT` for the API (in `apps/api/.env` or via the command line); for the web app use `PORT=3100 pnpm --filter @omnilife/web start` or `next start -p 3100` — do not put `PORT` into `apps/web/.env.local`.
-- For frontend development, `pnpm --filter @omnilife/web dev` can replace the web build + start steps.
+- For frontend development use `pnpm dev:web` instead of building and starting the web app (it clears stale build output automatically); running `pnpm --filter @omnilife/web dev` directly skips that guard, so delete `apps/web/.next` first if you previously built or ran E2E.
 - To stop: Ctrl+C in each terminal and confirm the ports are released with `lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P`.
 
 ### 3.5 Sign in and use
@@ -239,6 +239,7 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 | 429 after several failed logins | Login rate limit reached; wait the number of seconds given in `Retry-After`; restarting the API resets the in-memory counter |
 | Login succeeds but the home page bounces back to login | For local http, `COOKIE_SECURE=false` is missing; or `API_INTERNAL_URL` is wrong, the API is down, or the address changed after the last build |
 | Login through the web app returns 500 and logs `Failed to proxy http://127.0.0.1:<random port>/api/auth/login ECONNREFUSED` | An E2E run just overwrote the web build with a temporary test port; run `pnpm --filter @omnilife/web build` and restart the web app (pitfall #9 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
+| After `pnpm dev:web`, a page throws `Cannot find module './xxx.js'` (stack through `webpack-runtime.js`) | A previous `next build` or E2E left production artifacts in `.next` and dev started on the mixed output; stop the process and rerun `pnpm dev:web` (it clears stale output automatically), or delete `apps/web/.next` manually and restart (pitfall #10 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
 | After login you always land on `/` instead of the requested page | `APP_ORIGIN` is missing or mismatched so the `redirect` check rejects the target; only same-site relative paths are accepted (`//`, absolute URLs, backslashes and control characters are rejected) |
 | Changing `API_INTERNAL_URL` has no effect | The rewrite target is fixed at `next build` time; rebuild with `pnpm --filter @omnilife/web build` |
 | Port already in use | Set `API_PORT` for the API; use `PORT=3100` or `next start -p 3100` for the web app; inspect with `lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P` |

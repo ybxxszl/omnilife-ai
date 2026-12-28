@@ -6,7 +6,7 @@
  * 用法：pnpm dev:api / pnpm dev:web，分别开两个终端；Ctrl+C 停止。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,6 +153,25 @@ async function startWeb() {
   const webPort = Number(process.env.PORT || 3000);
   const appOrigin = process.env.APP_ORIGIN || readEnvValue(WEB_ENV, 'APP_ORIGIN') || `http://localhost:${webPort}`;
   if (await isListening(webPort)) fail(`Web 端口 ${webPort} 已被占用，请先停止占用进程（lsof -iTCP:${webPort} -sTCP:LISTEN -n -P）`);
+
+  // next dev 与 next build / E2E 共用 apps/web/.next：生产构建标记（BUILD_ID）存在时先清理，
+  // 避免 dev 在混合产物上启动报 `Cannot find module './xxx.js'`（踩坑台账 #10）。
+  // 先原子改名再删除：重命名失败时原目录不变，下次仍可重试；残留临时目录不影响 dev 启动。
+  const nextDir = path.join(ROOT, 'apps', 'web', '.next');
+  if (existsSync(path.join(nextDir, 'BUILD_ID'))) {
+    console.log('\n[dev] 检测到生产构建产物（apps/web/.next/BUILD_ID），清理后启动开发服务器…');
+    const staleDir = `${nextDir}.stale-${process.pid}`;
+    try {
+      renameSync(nextDir, staleDir);
+    } catch (error) {
+      fail(`无法清理 apps/web/.next（${error instanceof Error ? error.message : String(error)}），请手动删除后重试`);
+    }
+    try {
+      rmSync(staleDir, { recursive: true, force: true });
+    } catch {
+      console.warn(`[dev] 旧构建产物未能完全删除（${staleDir}），可稍后手动清理`);
+    }
+  }
 
   console.log('\n[dev] 启动 Web（next dev）…');
   child = launch('web', ['--filter', '@omnilife/web', 'exec', 'next', 'dev', '-p', String(webPort)]);
