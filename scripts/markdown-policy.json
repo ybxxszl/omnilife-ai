@@ -46,17 +46,17 @@
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/治理/决策台账.md",
+      "path": "docs/台账/决策台账.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/治理/术语表.md",
+      "path": "docs/台账/术语表.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/治理/问题与规避.md",
+      "path": "docs/台账/踩坑台账.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
     },
@@ -71,22 +71,22 @@
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/规则约束/审查清单.md",
+      "path": "docs/规则/审查清单.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/规则约束/需求交付流程规范.md",
+      "path": "docs/规则/需求交付流程规范.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/需求/README.md",
+      "path": "docs/交付/README.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/需求/_template.md",
+      "path": "docs/交付/_template.md",
       "purpose": "基线初始化生成的治理文档、角色提示词与模板",
       "approval": "APPROVAL-INIT"
     },
@@ -131,7 +131,7 @@
       "approval": "APPROVAL-INIT"
     },
     {
-      "path": "docs/需求/REQ-20261227-account-workspace.md",
+      "path": "docs/交付/REQ-20261227-account-workspace.md",
       "purpose": "第一阶段域一「账号与个人空间」需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261227"
     }
