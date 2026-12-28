@@ -1,6 +1,6 @@
 # CR-20261228-model-env-drawer 大模型配置改用环境变量、对话界面改为右侧抽屉
 
-状态：reviewed
+状态：done
 类型：CR
 日期：2026-12-28
 流程级别：A 级完整版（改外部接口、删数据表与迁移、改配置启动契约、跨 API/Web/文档）
@@ -131,4 +131,4 @@
 - 证据等级：`实测`（2026-12-28 本机，最终代码状态：API 单元 86/86（16 文件）、Web 单元 7/7（2 文件）与 typecheck、集成 23/23（auth 10 + chat 7 + startup 6，临时 PostgreSQL 16 容器）、Web E2E 1 套通过、快速门禁 PASS；旧库升级迁移实测；`文档核对`：浏览器真实交互未驱动，按代码核对并如实标注）。
 - 迁移实测：临时容器 `omnilife-pg-test`（postgres:16-alpine）。空库全量重放后 `ModelConfig` 不存在、`Conversation`/`Message` 存在且 `workspaceId` NOT NULL；旧库 `omnilife_legacy` 先应用至 `20261228000000_chat_hub` 并插入 `ModelConfig` 1 行、`Conversation` 1 行、`Message` 1 行，再执行 `prisma migrate deploy`：迁移前 `ModelConfig` 存在且 1 行（会话 1/消息 1），迁移后 `ModelConfig` 表已删除、会话 1/消息 1 保留。
 - 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：最终快速门禁 `.ai-eng/reports/gate-20261228T143633681Z.json`（PASS；文档口径 / Markdown 审批 / REQ 追溯 / 文档引用 / 踩坑台账 / 类型检查 / 单元测试通过，lint 显式 SKIP）；过程中复跑 `gate-20261228T141931970Z.json`、`gate-20261228T143005288Z.json`、`gate-20261228T143324842Z.json` 均 PASS。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：待回填。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：实现与文档 `cb5e1fb`（提交信息含编号）；本记录置 done 的提交为其后续 docs 提交。
