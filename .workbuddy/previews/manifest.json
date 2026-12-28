@@ -1,0 +1,346 @@
+[
+  {
+    "idx": "01",
+    "name": "青岚",
+    "pinyin": "qinglan",
+    "meaning": "墨青的青 + 山间薄雾",
+    "desc": "「青岚」取墨青的青与山间薄雾。夜航版的居中玻璃卡与极光柔光，配上墨青纸白与松石绿；标题、正文、标签统一用暖柿的无衬线体系。",
+    "row": 1,
+    "col": 1,
+    "layout": "night",
+    "layoutCn": "夜航",
+    "layoutEn": "Dark Glass",
+    "geom": "玻璃拟态 · 居中卡片 · 渐变按钮",
+    "palette": "ink",
+    "paletteCn": "墨青",
+    "paletteEn": "Ink",
+    "dark": false,
+    "bg": "#f6f4ee",
+    "page": "#dedbd1",
+    "ink": "#14130f",
+    "accent": "#0d6b56",
+    "accentText": "#0d6b56",
+    "lum": 0.9047,
+    "swatches": [
+      {
+        "hex": "#f6f4ee",
+        "name": "纸"
+      },
+      {
+        "hex": "#14130f",
+        "name": "墨"
+      },
+      {
+        "hex": "#0d6b56",
+        "name": "松石绿"
+      }
+    ],
+    "file": "01-qinglan.html",
+    "login": "hi-res/01-qinglan-login.png",
+    "home": "hi-res/01-qinglan-home.png",
+    "poster": "hi-res/01-qinglan-poster.png"
+  },
+  {
+    "idx": "02",
+    "name": "朱霞",
+    "pinyin": "zhuxia",
+    "meaning": "柿红晚霞",
+    "desc": "「朱霞」取柿红晚霞。夜航版的居中玻璃卡与极光，换成暖柿的暖纸、墨色与柿红；标题与正文全部用暖柿的无衬线体系。",
+    "row": 1,
+    "col": 2,
+    "layout": "night",
+    "layoutCn": "夜航",
+    "layoutEn": "Dark Glass",
+    "geom": "玻璃拟态 · 居中卡片 · 渐变按钮",
+    "palette": "persimmon",
+    "paletteCn": "暖柿",
+    "paletteEn": "Persimmon",
+    "dark": false,
+    "bg": "#f4f1ea",
+    "page": "#dcd6ca",
+    "ink": "#1b1a17",
+    "accent": "#c2451f",
+    "accentText": "#a43815",
+    "lum": 0.8808,
+    "swatches": [
+      {
+        "hex": "#f4f1ea",
+        "name": "暖纸"
+      },
+      {
+        "hex": "#1b1a17",
+        "name": "墨"
+      },
+      {
+        "hex": "#c2451f",
+        "name": "柿红"
+      }
+    ],
+    "file": "02-zhuxia.html",
+    "login": "hi-res/02-zhuxia-login.png",
+    "home": "hi-res/02-zhuxia-home.png",
+    "poster": "hi-res/02-zhuxia-poster.png"
+  },
+  {
+    "idx": "03",
+    "name": "苔露",
+    "pinyin": "tailu",
+    "meaning": "苔叶上的露光",
+    "desc": "「苔露」取苔叶上的露光。夜航版的玻璃卡与极光，换成苔原的亚麻底、苔绿与陶土；字重与字距沿用暖柿标准。",
+    "row": 1,
+    "col": 3,
+    "layout": "night",
+    "layoutCn": "夜航",
+    "layoutEn": "Dark Glass",
+    "geom": "玻璃拟态 · 居中卡片 · 渐变按钮",
+    "palette": "sage",
+    "paletteCn": "苔原",
+    "paletteEn": "Sage",
+    "dark": false,
+    "bg": "#eef0e6",
+    "page": "#d9ddcd",
+    "ink": "#22302a",
+    "accent": "#3f6b4a",
+    "accentText": "#3a6245",
+    "lum": 0.8621,
+    "swatches": [
+      {
+        "hex": "#eef0e6",
+        "name": "亚麻"
+      },
+      {
+        "hex": "#22302a",
+        "name": "墨绿"
+      },
+      {
+        "hex": "#3f6b4a",
+        "name": "苔绿"
+      },
+      {
+        "hex": "#c57b57",
+        "name": "陶土"
+      }
+    ],
+    "file": "03-tailu.html",
+    "login": "hi-res/03-tailu-login.png",
+    "home": "hi-res/03-tailu-home.png",
+    "poster": "hi-res/03-tailu-poster.png"
+  },
+  {
+    "idx": "04",
+    "name": "夜泊",
+    "pinyin": "yebo",
+    "meaning": "深夜泊舟",
+    "desc": "「夜泊」取深夜泊舟。夜航版原配的深空底、极光与玻璃卡，字体校准到暖柿的无衬线体系，字距与字重与线上保持一致。",
+    "row": 1,
+    "col": 4,
+    "layout": "night",
+    "layoutCn": "夜航",
+    "layoutEn": "Dark Glass",
+    "geom": "玻璃拟态 · 居中卡片 · 渐变按钮",
+    "palette": "night",
+    "paletteCn": "夜航",
+    "paletteEn": "Night",
+    "dark": true,
+    "bg": "#060810",
+    "page": "#05070d",
+    "ink": "#eef1ff",
+    "accent": "#7c5cff",
+    "accentText": "#9b85ff",
+    "lum": 0.0025,
+    "swatches": [
+      {
+        "hex": "#060810",
+        "name": "深空"
+      },
+      {
+        "hex": "#7c5cff",
+        "name": "紫"
+      },
+      {
+        "hex": "#22d3ee",
+        "name": "青"
+      },
+      {
+        "hex": "#f472b6",
+        "name": "粉"
+      }
+    ],
+    "file": "04-yebo.html",
+    "login": "hi-res/04-yebo-login.png",
+    "home": "hi-res/04-yebo-home.png",
+    "poster": "hi-res/04-yebo-poster.png"
+  },
+  {
+    "idx": "05",
+    "name": "青简",
+    "pinyin": "qingjian",
+    "meaning": "青竹为简",
+    "desc": "「青简」取青竹为简。墨青版的无卡片版式、直角细线与下划线输入，配上墨青纸白与松石绿；标题改用暖柿黑体并收紧字距，像一份现代排印的简册。",
+    "row": 2,
+    "col": 1,
+    "layout": "ink",
+    "layoutCn": "墨青",
+    "layoutEn": "Editorial Ink",
+    "geom": "直角细线 · 无卡片 · 下划线输入",
+    "palette": "ink",
+    "paletteCn": "墨青",
+    "paletteEn": "Ink",
+    "dark": false,
+    "bg": "#f6f4ee",
+    "page": "#dedbd1",
+    "ink": "#14130f",
+    "accent": "#0d6b56",
+    "accentText": "#0d6b56",
+    "lum": 0.9047,
+    "swatches": [
+      {
+        "hex": "#f6f4ee",
+        "name": "纸"
+      },
+      {
+        "hex": "#14130f",
+        "name": "墨"
+      },
+      {
+        "hex": "#0d6b56",
+        "name": "松石绿"
+      }
+    ],
+    "file": "05-qingjian.html",
+    "login": "hi-res/05-qingjian-login.png",
+    "home": "hi-res/05-qingjian-home.png",
+    "poster": "hi-res/05-qingjian-poster.png"
+  },
+  {
+    "idx": "06",
+    "name": "朱笺",
+    "pinyin": "zhujian",
+    "meaning": "朱红信笺",
+    "desc": "「朱笺」取朱红信笺。墨青版的无卡片与直角细线，配上暖柿的暖纸、墨色与柿红；标题用暖柿黑体，主按钮平涂墨黑，保持刊物感。",
+    "row": 2,
+    "col": 2,
+    "layout": "ink",
+    "layoutCn": "墨青",
+    "layoutEn": "Editorial Ink",
+    "geom": "直角细线 · 无卡片 · 下划线输入",
+    "palette": "persimmon",
+    "paletteCn": "暖柿",
+    "paletteEn": "Persimmon",
+    "dark": false,
+    "bg": "#f4f1ea",
+    "page": "#dcd6ca",
+    "ink": "#1b1a17",
+    "accent": "#c2451f",
+    "accentText": "#a43815",
+    "lum": 0.8808,
+    "swatches": [
+      {
+        "hex": "#f4f1ea",
+        "name": "暖纸"
+      },
+      {
+        "hex": "#1b1a17",
+        "name": "墨"
+      },
+      {
+        "hex": "#c2451f",
+        "name": "柿红"
+      }
+    ],
+    "file": "06-zhujian.html",
+    "login": "hi-res/06-zhujian-login.png",
+    "home": "hi-res/06-zhujian-home.png",
+    "poster": "hi-res/06-zhujian-poster.png"
+  },
+  {
+    "idx": "07",
+    "name": "苔痕",
+    "pinyin": "taihen",
+    "meaning": "阶上苔痕",
+    "desc": "「苔痕」取阶上苔痕。墨青版的无卡片版式与纸面点阵，配上苔原的亚麻、苔绿与陶土；标题用暖柿黑体，保留细线与留白。",
+    "row": 2,
+    "col": 3,
+    "layout": "ink",
+    "layoutCn": "墨青",
+    "layoutEn": "Editorial Ink",
+    "geom": "直角细线 · 无卡片 · 下划线输入",
+    "palette": "sage",
+    "paletteCn": "苔原",
+    "paletteEn": "Sage",
+    "dark": false,
+    "bg": "#eef0e6",
+    "page": "#d9ddcd",
+    "ink": "#22302a",
+    "accent": "#3f6b4a",
+    "accentText": "#3a6245",
+    "lum": 0.8621,
+    "swatches": [
+      {
+        "hex": "#eef0e6",
+        "name": "亚麻"
+      },
+      {
+        "hex": "#22302a",
+        "name": "墨绿"
+      },
+      {
+        "hex": "#3f6b4a",
+        "name": "苔绿"
+      },
+      {
+        "hex": "#c57b57",
+        "name": "陶土"
+      }
+    ],
+    "file": "07-taihen.html",
+    "login": "hi-res/07-taihen-login.png",
+    "home": "hi-res/07-taihen-home.png",
+    "poster": "hi-res/07-taihen-poster.png"
+  },
+  {
+    "idx": "08",
+    "name": "夜读",
+    "pinyin": "yedu",
+    "meaning": "灯下夜读",
+    "desc": "「夜读」取灯下夜读。墨青版的无卡片与细线落到夜航的深空底上，紫与青小面积提亮；标题换成暖柿黑体，像夜里摊开的一本深色刊物。",
+    "row": 2,
+    "col": 4,
+    "layout": "ink",
+    "layoutCn": "墨青",
+    "layoutEn": "Editorial Ink",
+    "geom": "直角细线 · 无卡片 · 下划线输入",
+    "palette": "night",
+    "paletteCn": "夜航",
+    "paletteEn": "Night",
+    "dark": true,
+    "bg": "#060810",
+    "page": "#05070d",
+    "ink": "#eef1ff",
+    "accent": "#7c5cff",
+    "accentText": "#9b85ff",
+    "lum": 0.0025,
+    "swatches": [
+      {
+        "hex": "#060810",
+        "name": "深空"
+      },
+      {
+        "hex": "#7c5cff",
+        "name": "紫"
+      },
+      {
+        "hex": "#22d3ee",
+        "name": "青"
+      },
+      {
+        "hex": "#f472b6",
+        "name": "粉"
+      }
+    ],
+    "file": "08-yedu.html",
+    "login": "hi-res/08-yedu-login.png",
+    "home": "hi-res/08-yedu-home.png",
+    "poster": "hi-res/08-yedu-poster.png"
+  }
+]
