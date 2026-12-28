@@ -12,16 +12,17 @@ OmniLife AI 是单用户自托管的个人 AI 中枢（第一阶段范围见[技
 - 登录失败节流、统一错误响应、Origin / CSRF 校验
 - Web 登录页 `/login` 与个人空间首页 `/`
 
-域二「AI 对话中心」尚未立项，当前没有对话与模型配置功能。
+域二「AI 对话中心」尚未立项，当前没有对话与模型配置功能。本地开发默认使用 nucboxg3 上的 PostgreSQL 实例（见 §3.2）。
 
 ## 2. 环境要求
 
 | 组件 | 要求 | 说明 |
 | --- | --- | --- |
-| Node.js | ≥ 22.9 | API `start` 使用 `node --env-file-if-exists`（根 `package.json` 已声明 `engines`） |
+| Node.js | ≥ 22.9 | API 的 `start` 脚本使用 `node --env-file-if-exists`（根 `package.json` 已声明 `engines`） |
 | pnpm | 10 | 根 `package.json` 的 `packageManager` 为 `pnpm@10.0.0` |
-| PostgreSQL | 16 | 本地实例或 Docker 容器均可 |
-| Docker（可选） | — | 仅用于快速启动本地数据库；仓库暂未提供 Dockerfile / compose |
+| PostgreSQL | 16+ | 默认库为 nucboxg3 上的 PostgreSQL 17.12 实例（§3.2）；也可自备本机或 Docker 实例 |
+| 网络（默认库） | Tailscale 在线 | 访问默认库需要本机能连通 nucboxg3 的 5432 端口 |
+| Docker（可选） | — | 仅自备本地数据库时使用；仓库暂未提供 Dockerfile / compose |
 
 ## 3. 首次启动（本地）
 
@@ -33,16 +34,22 @@ OmniLife AI 是单用户自托管的个人 AI 中枢（第一阶段范围见[技
 pnpm install --frozen-lockfile
 ```
 
-### 3.2 准备数据库
+### 3.2 数据库（默认库）
 
-使用 Docker 快速启动 PostgreSQL 16 并建库：
+本地开发默认使用 **nucboxg3 上的 PostgreSQL 实例**，无需再临时起 Docker 数据库：
+
+- 实例版本 PostgreSQL 17.12；数据库 `omnilife`；角色 `ai`（超级用户）
+- 经 Tailscale 内网访问；已建库并执行过初始迁移，管理员 `admin` 与「个人空间」已初始化
+- 连接串只写在本机 `apps/api/.env` 的 `DATABASE_URL`（不入库，内网地址与密码以该文件为准）
+- 查看库表与数据可用 DBX 连接「`wangjunyan-nucboxg3 - PostgreSQL`」（只读查询；DBX MCP 禁用高风险 DDL）
+- 启动前确认本机 Tailscale 在线、能连通 nucboxg3 的 5432 端口
+
+自备数据库（可选，不使用默认库时）：启动 PostgreSQL 16+ 并建库，然后把 `DATABASE_URL` 改为实际连接串。
 
 ```bash
 docker run -d --name omnilife-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16-alpine
 docker exec omnilife-pg psql -U postgres -c "CREATE DATABASE omnilife;"
 ```
-
-已有本地 PostgreSQL 时只需执行 `CREATE DATABASE omnilife;`，并把下一节 `DATABASE_URL` 改为实际连接串。
 
 ### 3.3 准备本地配置
 
@@ -52,8 +59,9 @@ cp apps/web/.env.example apps/web/.env.local
 ```
 
 - `apps/api/.env`：
-  - 必填：`DATABASE_URL`、`APP_ORIGIN`（外部访问 Web 的站点源，如 `http://localhost:3000`）
-  - 空库首次启动必填：`ADMIN_USERNAME`、`ADMIN_PASSWORD`（8–128 字符，非全空白）
+  - `DATABASE_URL`：默认库用 `postgresql://ai:<密码>@<nucboxg3 Tailscale 地址>:5432/omnilife`（实际值见本机既有 `.env`）；自备库填自己的连接串
+  - `APP_ORIGIN`：外部访问 Web 的站点源，如 `http://localhost:3000`
+  - `ADMIN_USERNAME`、`ADMIN_PASSWORD`：仅**空库首次启动**需要（密码 8–128 字符，非全空白）；默认库已初始化，改这两项不会覆盖已有账号
   - 本地 http 调试：`COOKIE_SECURE=false`（默认 `true`）
 - `apps/web/.env.local`：
   - `APP_ORIGIN` 与 API 完全一致，且必须等于浏览器地址栏的源（协议 + 主机 + 端口；`localhost` 与 `127.0.0.1` 视为不同源）
@@ -63,7 +71,7 @@ cp apps/web/.env.example apps/web/.env.local
 ### 3.4 迁移、构建与启动
 
 ```bash
-# 1. 应用数据库迁移（Prisma 读取 apps/api/.env）
+# 1. 应用数据库迁移（读取 apps/api/.env；默认库已迁移过，无新迁移时会提示 No pending migrations）
 pnpm --filter @omnilife/api exec prisma migrate deploy
 
 # 2. 构建并启动 API（默认端口 3001，读取 apps/api/.env）
@@ -83,14 +91,15 @@ pnpm --filter @omnilife/web start
   ```
 
 - 先 `build` 再 `start`；API 没有热重载，改代码后需重新构建。
-- Web 的 `/api/*` rewrite 目标在构建时固化：修改 `API_INTERNAL_URL` 后要重新 `pnpm --filter @omnilife/web build` 再启动。
+- Web 的 `/api/*` rewrite 目标在构建时固化：修改 `API_INTERNAL_URL` 后要重新 `pnpm --filter @omnilife/web build` 再启动。运行过 E2E 测试后也需重新构建 Web（见 §7、§8）。
 - 修改监听端口：API 用 `API_PORT`（写入 `apps/api/.env` 或命令行传入）；Web 用 `PORT=3100 pnpm --filter @omnilife/web start` 或 `next start -p 3100`，不要把 `PORT` 写进 `apps/web/.env.local`。
 - 前端开发可用 `pnpm --filter @omnilife/web dev` 代替 Web 的 build + start。
+- 停止服务：在对应终端 Ctrl+C，确认端口释放：`lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P`。
 
 ### 3.5 登录与使用
 
 1. 浏览器打开 `http://localhost:3000/`，未登录会自动跳转到 `/login?redirect=%2F`。
-2. 输入 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD` 登录。
+2. 输入 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD` 登录（默认库当前账号为 `admin`，密码为首次初始化 `ADMIN_PASSWORD` 设定的值）。
 3. 登录成功后进入个人空间首页，显示当前用户名与「个人空间」，可点击「退出登录」。
 4. 退出后再次访问 `/` 会回到登录页；同一账号允许并发多个会话。
 
@@ -102,7 +111,7 @@ pnpm --filter @omnilife/web start
 
 | 变量 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `DATABASE_URL` | 是 | — | PostgreSQL 连接串（`postgresql://...`） |
+| `DATABASE_URL` | 是 | — | PostgreSQL 连接串（`postgresql://...`）；本地默认库见 §3.2 |
 | `APP_ORIGIN` | 是 | — | 外部访问 Web 的站点源，仅 `http(s)://host[:port]`，不含路径、查询或 hash |
 | `ADMIN_USERNAME` | 空库首次启动 | — | 初始管理员用户名（1–64 字符，去首尾空白后非空，无控制字符） |
 | `ADMIN_PASSWORD` | 空库首次启动 | — | 初始管理员密码（8–128 字符，非全空白）；初始化后修改不生效 |
@@ -143,16 +152,18 @@ pnpm --filter @omnilife/web start
 
 | HTTP | code | 场景 |
 | --- | --- | --- |
-| 400 | `VALIDATION_ERROR` | 参数缺失、非法、超长，非法 JSON，载荷过大等 |
+| 400 | `VALIDATION_ERROR` | 参数缺失、非法、超长，非法 JSON，载荷过大等（框架层 400/413/415/431 统一归为 400 `VALIDATION_ERROR`） |
 | 401 | `INVALID_CREDENTIALS` | 登录账号或密码错误（不区分账号是否存在） |
 | 401 | `UNAUTHENTICATED` | 未登录，或会话无效、过期、已登出 |
 | 403 | `FORBIDDEN_ORIGIN` | 状态变更请求的 `Origin` 与 `APP_ORIGIN` 不一致 |
+| 404 | `NOT_FOUND` | 未知路由 |
+| 405 | `METHOD_NOT_ALLOWED` | 路径存在但请求方法不允许（如对 `/api/auth/login` 发 GET） |
 | 429 | `TOO_MANY_ATTEMPTS` | 同一来源登录失败超限，附 `Retry-After`（秒） |
 | 500 | `INTERNAL_ERROR` | 未预期异常 |
 
 安全相关行为：
 
-- 登录失败按来源 IP 计数（默认 15 分钟窗口、10 次上限）：窗口内第 1–10 次返回 401，达到上限后后续请求返回 429 并附 `Retry-After`；成功登录清零；不区分账号是否存在；计数在单实例内存中，重启清零。
+- 登录节流按来源 IP 计数（默认 15 分钟窗口、10 次上限）：窗口自该来源首次登录尝试（预占名额）起算，无并发时即首次失败时刻；窗口内第 1–10 次失败返回 401，达到上限后后续请求直接返回 429 并附 `Retry-After`（不再校验账密）；成功登录清零；不区分账号是否存在；计数在单实例内存中，重启清零。
 - 状态变更请求（`POST/PUT/PATCH/DELETE`）若携带 `Origin`，规范化后必须与 `APP_ORIGIN` 完全一致，否则 403；缺失 `Origin`（非浏览器请求）放行。
 - 密码使用 argon2id 哈希存储；会话令牌只出现在 Cookie 中，DB 仅存其 SHA-256 哈希；日志与响应不输出密码、令牌或完整 Cookie。
 
@@ -174,7 +185,9 @@ pnpm --filter @omnilife/web start
   - `pnpm --filter @omnilife/api test:integration`
   - `pnpm --filter @omnilife/web test:unit`
   - `pnpm --filter @omnilife/web test:e2e`（自动构建并启动真实 API / Web 到随机端口）
-- 测试库：默认 `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`。可在 3.2 步的容器里另建库：`docker exec omnilife-pg psql -U postgres -c "CREATE DATABASE omnilife_test;"`，或显式传入 `TEST_DATABASE_URL=...`。
+- 当前用例规模：API 单元 60（12 个文件）、Web 单元 5（1 个文件）、集成 14（`auth` 10 + `startup` 4）、E2E 1 套（覆盖登录旅程 J-001 与代理下 Origin 校验）。
+- 测试库：默认 `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`。集成测试会**重建 schema**，不要把 `TEST_DATABASE_URL` 指向默认库 `omnilife`；可在本机容器另建库，或在默认实例上另建独立测试库后显式传入 `TEST_DATABASE_URL=...`。
+- E2E 注意：`test:e2e` 会以随机 API 端口重新构建 Web（覆盖 `apps/web/.next`）；跑完后恢复正常启动前，先执行 `pnpm --filter @omnilife/web build`（见[踩坑台账](docs/台账/踩坑台账.md) #9）。
 - 类型检查：`pnpm typecheck`；lint 尚未接入（门禁中显式 SKIP）。
 - 门禁报告写入 `.ai-eng/reports/`（已忽略，不入库）。
 - Git 钩子（可选）：`node scripts/install-hooks.mjs` 安装 pre-commit（Markdown 新增审批）与 pre-push（快速门禁）。
@@ -183,12 +196,14 @@ pnpm --filter @omnilife/web start
 
 | 现象 | 原因与处理 |
 | --- | --- |
+| 启动或迁移报 `Can't reach database server at ...:5432` | 默认库不可达：确认本机 Tailscale 在线、nucboxg3 的 PostgreSQL 实例在运行、5432 端口可达；可在 DBX 测试连接「wangjunyan-nucboxg3 - PostgreSQL」，并核对 `apps/api/.env` 中 `DATABASE_URL` 的主机与端口 |
 | 启动报 `DATABASE_URL 缺失或格式非法` | `apps/api/.env` 未创建或不在包目录；用 `pnpm --filter @omnilife/api start` 启动（工作目录为 `apps/api`），并核对连接串格式 |
 | 输出 `.env not found. Continuing without it.` | `--env-file-if-exists` 未找到 `.env` 的正常提示；若随后报缺失变量，请创建并填写 `apps/api/.env` |
-| 登录一直 401 | 核对用户名与密码；空库首次初始化后更改 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 不会覆盖已有账号密码 |
+| 登录一直 401 | 核对用户名与密码；默认库已初始化，改 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 不会覆盖已有账号密码 |
 | 登录或操作返回 403 `FORBIDDEN_ORIGIN` | 浏览器访问的源（协议 + 主机 + 端口）与 `APP_ORIGIN` 不一致；`localhost` 与 `127.0.0.1` 不是同源；代理部署时按实际外部源配置 |
 | 连续登录失败后返回 429 | 已触发登录节流，按 `Retry-After` 秒数等待后重试；重启 API 可清零（内存计数） |
 | 登录成功但首页又跳回登录页 | 本地 http 未设 `COOKIE_SECURE=false`；或 `API_INTERNAL_URL` 错误、API 未启动；或构建后改过地址未重新 build |
+| 经 Web 登录返回 500，Web 日志 `Failed to proxy http://127.0.0.1:<随机端口>/api/auth/login ECONNREFUSED` | 刚跑过 E2E 测试，Web 构建产物被临时测试端口覆盖；执行 `pnpm --filter @omnilife/web build` 后重启 Web（踩坑台账 #9） |
 | 登录后总回到 `/` 而非原目标路径 | `APP_ORIGIN` 缺失或不一致导致 `redirect` 校验拒绝；回跳只接受站内相对路径（`//`、绝对 URL、反斜杠或控制字符会被拒绝） |
 | 修改 `API_INTERNAL_URL` 不生效 | rewrite 目标在 `next build` 时固化，需重新 `pnpm --filter @omnilife/web build` |
 | 端口被占用 | API 设置 `API_PORT`，Web 用 `PORT=3100` 或 `next start -p 3100`；用 `lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P` 检查占用 |
@@ -213,6 +228,8 @@ pnpm --filter @omnilife/web start
 
 - [README](README.md)｜[English README](README.en.md)｜[English Help](HELP.en.md)
 - [技术现状](docs/现状/技术现状.md)
+- [决策台账](docs/台账/决策台账.md)（D-020 本地配置外置、D-021 默认数据库）
+- [踩坑台账](docs/台账/踩坑台账.md)
 - [账号与个人空间需求与设计（REQ-20261227-account-workspace）](docs/交付/REQ-20261227-account-workspace.md)
 - [本地启动配置外置变更记录（CR-20261228-env-config）](docs/交付/CR-20261228-env-config.md)
 - [AGENTS.md](AGENTS.md)（开发与 AI 代理约定）

@@ -14,9 +14,9 @@ Your all-in-one personal AI hub for life and work.
 
 ## Local run
 
-Prerequisites: Node >= 22.9 (`--env-file-if-exists` is used by the API start script), pnpm 10, a reachable PostgreSQL 16.
+Prerequisites: Node >= 22.9 (`--env-file-if-exists` is used by the API start script), pnpm 10, a reachable PostgreSQL 16+.
 
-1. Start PostgreSQL 16 (skip if a local instance is ready) and create the database once: `CREATE DATABASE omnilife;`.
+1. Database: local development uses the PostgreSQL instance on nucboxg3 by default (database `omnilife`, role `ai`, reached over Tailscale; the connection string lives only in `apps/api/.env` — see [HELP.en.md](HELP.en.md), §3.2). To use your own instance instead, start PostgreSQL 16+ and create the database once: `CREATE DATABASE omnilife;`.
 2. Prepare local config (real env files are gitignored — never commit them):
    - `cp apps/api/.env.example apps/api/.env`, then set `ADMIN_PASSWORD` (8–128 chars); keep `COOKIE_SECURE=false` for local http.
    - `cp apps/web/.env.example apps/web/.env.local`, keep `APP_ORIGIN` identical to the API one and to the origin you open in the browser.

@@ -12,7 +12,7 @@ OmniLife AI is a single-user, self-hosted personal AI hub (Stage 1 scope: [techn
 - Login failure rate limiting, unified error responses, Origin / CSRF checks
 - Web login page `/login` and personal workspace home `/`
 
-Domain 2 "AI Chat Center" has not been started yet; there are no chat or model configuration features.
+Domain 2 "AI Chat Center" has not been started yet; there are no chat or model configuration features. Local development uses the PostgreSQL instance on nucboxg3 by default (see §3.2).
 
 ## 2. Requirements
 
@@ -20,8 +20,9 @@ Domain 2 "AI Chat Center" has not been started yet; there are no chat or model c
 | --- | --- | --- |
 | Node.js | >= 22.9 | The API `start` script uses `node --env-file-if-exists` (declared via root `package.json` `engines`) |
 | pnpm | 10 | Root `package.json` sets `packageManager` to `pnpm@10.0.0` |
-| PostgreSQL | 16 | A local instance or a Docker container |
-| Docker (optional) | — | Only for quickly running a local database; no Dockerfile / compose file yet |
+| PostgreSQL | 16+ | The default database is the PostgreSQL 17.12 instance on nucboxg3 (§3.2); a local or Docker 16+ instance also works |
+| Network (default DB) | Tailscale online | Reaching the default database requires access to port 5432 on nucboxg3 |
+| Docker (optional) | — | Only for running a self-provided local database; no Dockerfile / compose file yet |
 
 ## 3. First-time setup (local)
 
@@ -33,16 +34,22 @@ From the repository root:
 pnpm install --frozen-lockfile
 ```
 
-### 3.2 Prepare the database
+### 3.2 Database (default database)
 
-Start PostgreSQL 16 with Docker and create the database:
+Local development uses the **PostgreSQL instance on nucboxg3** by default — no need to spin up a Docker database:
+
+- PostgreSQL 17.12; database `omnilife`; role `ai` (superuser)
+- Reached over the Tailscale network; the database exists, initial migrations have run, and the `admin` user plus "个人空间" workspace are already initialized
+- The connection string lives only in your local `apps/api/.env` (`DATABASE_URL`, gitignored); the internal address and password are defined there
+- Use the DBX connection "`wangjunyan-nucboxg3 - PostgreSQL`" to inspect tables and data (read-only queries; DBX MCP blocks high-risk DDL)
+- Before starting, make sure Tailscale is online and port 5432 on nucboxg3 is reachable
+
+Self-provided database (optional, if not using the default): start PostgreSQL 16+ and create the database, then point `DATABASE_URL` at it.
 
 ```bash
 docker run -d --name omnilife-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16-alpine
 docker exec omnilife-pg psql -U postgres -c "CREATE DATABASE omnilife;"
 ```
-
-With an existing local PostgreSQL, just run `CREATE DATABASE omnilife;` and adjust `DATABASE_URL` below.
 
 ### 3.3 Prepare local configuration
 
@@ -52,8 +59,9 @@ cp apps/web/.env.example apps/web/.env.local
 ```
 
 - `apps/api/.env`:
-  - Required: `DATABASE_URL`, `APP_ORIGIN` (public origin of the web app, e.g. `http://localhost:3000`)
-  - Required on first start with an empty database: `ADMIN_USERNAME`, `ADMIN_PASSWORD` (8–128 characters, not all whitespace)
+  - `DATABASE_URL`: for the default database use `postgresql://ai:<password>@<nucboxg3 tailscale address>:5432/omnilife` (see the existing local `.env` for actual values); for a self-provided database use your own string
+  - `APP_ORIGIN`: public origin of the web app, e.g. `http://localhost:3000`
+  - `ADMIN_USERNAME`, `ADMIN_PASSWORD`: only needed on **first start with an empty database** (password 8–128 chars, not all whitespace); the default database is already initialized, so changing them does not overwrite existing credentials
   - For local http development: `COOKIE_SECURE=false` (default `true`)
 - `apps/web/.env.local`:
   - `APP_ORIGIN` must exactly match the API value and the origin in the browser address bar (scheme + host + port; `localhost` and `127.0.0.1` are different origins)
@@ -63,7 +71,7 @@ cp apps/web/.env.example apps/web/.env.local
 ### 3.4 Migrate, build and start
 
 ```bash
-# 1. Apply database migrations (Prisma reads apps/api/.env)
+# 1. Apply database migrations (reads apps/api/.env; the default database is migrated, a no-op prints "No pending migrations")
 pnpm --filter @omnilife/api exec prisma migrate deploy
 
 # 2. Build and start the API (default port 3001, reads apps/api/.env)
@@ -83,14 +91,15 @@ pnpm --filter @omnilife/web start
   ```
 
 - Build before start; the API has no hot reload, so rebuild after code changes.
-- The web app's `/api/*` rewrite target is fixed at build time: after changing `API_INTERNAL_URL`, run `pnpm --filter @omnilife/web build` again before starting.
+- The web app's `/api/*` rewrite target is fixed at build time: after changing `API_INTERNAL_URL`, run `pnpm --filter @omnilife/web build` again before starting. Rebuild the web app after running E2E tests as well (see §7, §8).
 - Changing ports: set `API_PORT` for the API (in `apps/api/.env` or via the command line); for the web app use `PORT=3100 pnpm --filter @omnilife/web start` or `next start -p 3100` — do not put `PORT` into `apps/web/.env.local`.
 - For frontend development, `pnpm --filter @omnilife/web dev` can replace the web build + start steps.
+- To stop: Ctrl+C in each terminal and confirm the ports are released with `lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P`.
 
 ### 3.5 Sign in and use
 
 1. Open `http://localhost:3000/`; unauthenticated visits redirect to `/login?redirect=%2F`.
-2. Sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD`.
+2. Sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` (the default database currently has user `admin`; its password is the `ADMIN_PASSWORD` used during the initial bootstrap).
 3. After signing in you land on the personal workspace home showing your username and "个人空间"; use "退出登录" (log out) to sign out.
 4. After logout, visiting `/` again returns to the login page; multiple concurrent sessions for the same account are allowed.
 
@@ -102,7 +111,7 @@ Session rules: absolute expiry 7 days, idle timeout 24 hours, sliding renewal th
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `DATABASE_URL` | Yes | — | PostgreSQL connection string (`postgresql://...`) |
+| `DATABASE_URL` | Yes | — | PostgreSQL connection string (`postgresql://...`); the default local database is described in §3.2 |
 | `APP_ORIGIN` | Yes | — | Public origin of the web app, `http(s)://host[:port]` only, no path, query or hash |
 | `ADMIN_USERNAME` | First start on empty DB | — | Initial admin username (1–64 chars, non-empty after trim, no control chars) |
 | `ADMIN_PASSWORD` | First start on empty DB | — | Initial admin password (8–128 chars, not all whitespace); changing it later has no effect |
@@ -143,16 +152,18 @@ Errors share the shape `{ "code": "...", "message": "..." }`:
 
 | HTTP | code | When |
 | --- | --- | --- |
-| 400 | `VALIDATION_ERROR` | Missing/invalid/oversized fields, malformed JSON, payload too large, etc. |
+| 400 | `VALIDATION_ERROR` | Missing/invalid/oversized fields, malformed JSON, payload too large, etc. (framework-level 400/413/415/431 are normalized to 400 `VALIDATION_ERROR`) |
 | 401 | `INVALID_CREDENTIALS` | Wrong username or password (does not reveal whether the account exists) |
 | 401 | `UNAUTHENTICATED` | Not signed in, or session invalid, expired or logged out |
 | 403 | `FORBIDDEN_ORIGIN` | `Origin` of a state-changing request differs from `APP_ORIGIN` |
+| 404 | `NOT_FOUND` | Unknown route |
+| 405 | `METHOD_NOT_ALLOWED` | Route exists but the method is not allowed (e.g. GET on `/api/auth/login`) |
 | 429 | `TOO_MANY_ATTEMPTS` | Too many failed logins from the same source; includes `Retry-After` (seconds) |
 | 500 | `INTERNAL_ERROR` | Unexpected failure |
 
 Security behaviour:
 
-- Failed logins are counted per source IP (default window 15 minutes, max 10): failures 1–10 return 401, later requests in the window return 429 with `Retry-After`; a successful login clears the counter; accounts are counted uniformly (no account enumeration); counters live in single-instance memory and reset on restart.
+- Failed logins are counted per source IP (default window 15 minutes, max 10): the window starts at the first login attempt from that source (slot reservation; without concurrency this is the first failure); failures 1–10 return 401, later requests in the window return 429 with `Retry-After` without checking credentials; a successful login clears the counter; accounts are counted uniformly (no account enumeration); counters live in single-instance memory and reset on restart.
 - State-changing requests (`POST/PUT/PATCH/DELETE`) that carry an `Origin` header must match `APP_ORIGIN` after normalization, otherwise 403; requests without `Origin` (non-browser clients) are allowed.
 - Passwords are stored as argon2id hashes; the session token only lives in the cookie and the database stores just its SHA-256 hash; logs and responses never include passwords, tokens or full cookies.
 
@@ -174,7 +185,9 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
   - `pnpm --filter @omnilife/api test:integration`
   - `pnpm --filter @omnilife/web test:unit`
   - `pnpm --filter @omnilife/web test:e2e` (builds both apps and starts real API / web servers on random ports)
-- Test database: defaults to `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`. Create it in the container from step 3.2 with `docker exec omnilife-pg psql -U postgres -c "CREATE DATABASE omnilife_test;"`, or pass an explicit `TEST_DATABASE_URL=...`.
+- Current suite size: API unit 60 (12 files), Web unit 5 (1 file), integration 14 (`auth` 10 + `startup` 4), and one E2E suite (login journey J-001 plus Origin checks through the proxy).
+- Test database: defaults to `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`. Integration tests **recreate the schema**, so never point `TEST_DATABASE_URL` at the default `omnilife` database. Create a separate database locally or on the default instance and pass it via `TEST_DATABASE_URL=...`.
+- E2E note: `test:e2e` rebuilds the web app against a random API port and overwrites `apps/web/.next`; before starting the app normally again, run `pnpm --filter @omnilife/web build` (see pitfall #9 in the [pitfall ledger](docs/台账/踩坑台账.md)).
 - Typecheck: `pnpm typecheck`; lint is not wired up yet (gate reports it as an explicit SKIP).
 - Gate reports are written to `.ai-eng/reports/` (gitignored).
 - Optional Git hooks: `node scripts/install-hooks.mjs` installs pre-commit (Markdown addition approval) and pre-push (quick gate).
@@ -183,12 +196,14 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 
 | Symptom | Cause and fix |
 | --- | --- |
+| Startup or migration fails with `Can't reach database server at ...:5432` | The default database is unreachable: check that Tailscale is online, the PostgreSQL instance on nucboxg3 is running, and port 5432 is reachable; test the DBX connection "wangjunyan-nucboxg3 - PostgreSQL" and verify the host/port in `DATABASE_URL` in `apps/api/.env` |
 | Startup fails with `DATABASE_URL 缺失或格式非法` | `apps/api/.env` is missing or not in the package directory; start via `pnpm --filter @omnilife/api start` (working directory is `apps/api`) and verify the connection-string format |
 | Output `.env not found. Continuing without it.` | Normal hint from `--env-file-if-exists` when no `.env` exists; if a missing-variable error follows, create and fill `apps/api/.env` |
-| Login always returns 401 | Check username and password; changing `ADMIN_USERNAME` / `ADMIN_PASSWORD` after the first bootstrap does not overwrite the existing credentials |
+| Login always returns 401 | Check username and password; the default database is already initialized, so changing `ADMIN_USERNAME` / `ADMIN_PASSWORD` does not overwrite existing credentials |
 | 403 `FORBIDDEN_ORIGIN` on login or actions | The origin in the browser (scheme + host + port) differs from `APP_ORIGIN`; `localhost` and `127.0.0.1` are different origins; behind a proxy configure the actual external origin |
 | 429 after several failed logins | Login rate limit reached; wait the number of seconds given in `Retry-After`; restarting the API resets the in-memory counter |
 | Login succeeds but the home page bounces back to login | For local http, `COOKIE_SECURE=false` is missing; or `API_INTERNAL_URL` is wrong, the API is down, or the address changed after the last build |
+| Login through the web app returns 500 and logs `Failed to proxy http://127.0.0.1:<random port>/api/auth/login ECONNREFUSED` | An E2E run just overwrote the web build with a temporary test port; run `pnpm --filter @omnilife/web build` and restart the web app (pitfall #9 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
 | After login you always land on `/` instead of the requested page | `APP_ORIGIN` is missing or mismatched so the `redirect` check rejects the target; only same-site relative paths are accepted (`//`, absolute URLs, backslashes and control characters are rejected) |
 | Changing `API_INTERNAL_URL` has no effect | The rewrite target is fixed at `next build` time; rebuild with `pnpm --filter @omnilife/web build` |
 | Port already in use | Set `API_PORT` for the API; use `PORT=3100` or `next start -p 3100` for the web app; inspect with `lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P` |
@@ -213,6 +228,8 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 
 - [README (Chinese)](README.md) | [English README](README.en.md) | [中文使用手册](HELP.md)
 - [Technical status](docs/现状/技术现状.md)
+- [Decision ledger](docs/台账/决策台账.md) (D-020 local config files, D-021 default database)
+- [Pitfall ledger](docs/台账/踩坑台账.md)
 - [Account & personal workspace requirement and design (REQ-20261227-account-workspace)](docs/交付/REQ-20261227-account-workspace.md)
 - [Local startup configuration externalization (CR-20261228-env-config)](docs/交付/CR-20261228-env-config.md)
 - [AGENTS.md](AGENTS.md) (development and AI-agent conventions, Chinese)
