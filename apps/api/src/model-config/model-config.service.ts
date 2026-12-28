@@ -52,7 +52,8 @@ export class ModelConfigService {
 
     const existing = await this.prisma.modelConfig.findUnique({ where: { workspaceId } });
     let apiKey: string;
-    if (payload.apiKey === undefined || payload.apiKey === null) {
+    // 仅「未传 apiKey」视为保留旧 Key；显式 null 按非法输入处理（400）
+    if (payload.apiKey === undefined) {
       if (!existing) throw validationError();
       apiKey = this.decryptOrThrow(existing);
     } else {

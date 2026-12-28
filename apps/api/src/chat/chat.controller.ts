@@ -11,6 +11,8 @@ interface StreamResponseLike {
   write(chunk: string): boolean;
   end(): void;
   readonly writableEnded?: boolean;
+  readonly destroyed?: boolean;
+  readonly writable?: boolean;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
@@ -56,6 +58,9 @@ export class ChatController {
     const controller = new AbortController();
     let started = false;
 
+    // 客户端断开后 writableEnded 在 end() 前仍可能为 false，需同时看 destroyed/writable 再写；
+    // 但 close 事件本身意味着连接已断开：只要不是我们正常 end 的（writableEnded=false）就中止上游
+    const isOpen = (): boolean => !res.writableEnded && !res.destroyed && res.writable !== false;
     const abortIfOpen = (): void => {
       if (!res.writableEnded) controller.abort();
     };
@@ -63,12 +68,16 @@ export class ChatController {
     res.on('error', abortIfOpen);
 
     const write = (event: string, data: unknown): void => {
-      if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      if (isOpen()) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
     try {
       await this.chat.streamReply(workspaceId, id, body, controller.signal, {
         start: () => {
+          if (!isOpen()) {
+            controller.abort();
+            return;
+          }
           started = true;
           res.status(200);
           res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -82,7 +91,7 @@ export class ChatController {
         error: (payload) => write('error', payload),
       });
     } finally {
-      if (started && !res.writableEnded) res.end();
+      if (started && isOpen()) res.end();
     }
   }
 }

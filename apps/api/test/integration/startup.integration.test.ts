@@ -64,7 +64,8 @@ test('进程级启动失败：缺少或非法 MODEL_KEY_ENCRYPTION_KEY 时非零
   assert.equal(invalid.output.includes(invalidValue), false, '启动输出不得回显 MODEL_KEY_ENCRYPTION_KEY 取值');
 });
 
-test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {  await resetDatabase();
+test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {
+  await resetDatabase();
 
   const secret = `startup-secret-${Date.now()}`;
   // 同上：空串阻止 Prisma 自动加载 apps/api/.env 中的 ADMIN_USERNAME

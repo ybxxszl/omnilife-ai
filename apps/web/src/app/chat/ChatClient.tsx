@@ -79,12 +79,21 @@ export function ChatClient({
   const [renameValue, setRenameValue] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
+  const sendingRef = useRef(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'nearest' });
   }, [messages, streaming]);
+
+  // 组件卸载（如客户端导航离开 /chat）时中止在途生成，避免服务端继续生成后回调已卸载组件
+  useEffect(
+    () => () => {
+      abortRef.current?.abort();
+    },
+    [],
+  );
 
   const loadDetail = useCallback(async (id: string): Promise<void> => {
     try {
@@ -248,11 +257,13 @@ export function ChatClient({
 
   async function sendMessage(): Promise<void> {
     const content = input.trim();
-    if (streaming || !activeId || content.length === 0) return;
+    // sendingRef 同步加锁：避免 streaming 状态尚未渲染时极快双击发出两次请求
+    if (sendingRef.current || streaming || !activeId || content.length === 0) return;
     if (content.length > 8000) {
       setError(ERROR_TEXT.VALIDATION_ERROR);
       return;
     }
+    sendingRef.current = true;
 
     setError(null);
     setInput('');
@@ -290,6 +301,8 @@ export function ChatClient({
         if (data.code === 'MODEL_NOT_CONFIGURED' || data.code === 'MODEL_CONFIG_UNREADABLE') {
           setHasModelConfig(false);
         }
+        // 消息未被接受：恢复输入内容，避免用户重打
+        setInput(content);
         await loadDetail(conversationId);
         return;
       }
@@ -326,6 +339,10 @@ export function ChatClient({
       if (gotError) {
         // 服务端已保存已生成部分：拉取详情同步真实消息（空占位被移除）
         await loadDetail(conversationId);
+      } else if (!gotDone) {
+        // 流在未收到 done/error 的情况下结束（代理或网络截断）：以服务端实际落库为准
+        setError('连接中断，已同步当前回复');
+        await syncAfterAbort(conversationId, accumulated);
       }
     } catch (caught) {
       const name = (caught as { name?: string } | null)?.name;
@@ -337,6 +354,7 @@ export function ChatClient({
         await loadDetail(conversationId);
       }
     } finally {
+      sendingRef.current = false;
       setStreaming(false);
       abortRef.current = null;
       if (gotDone) inputRef.current?.focus();

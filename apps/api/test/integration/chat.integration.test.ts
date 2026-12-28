@@ -296,6 +296,8 @@ test('场景 1 + 2 + 3：模型配置保存/掩码/加密入库/保留旧 Key/�
       { baseUrl: 'not-a-url', apiKey: API_KEY, model: 'm' },
       { baseUrl: 'https://api.example.com', apiKey: 'sk-bad key secret', model: 'm' },
       { baseUrl: 'https://api.example.com', apiKey: 'sk-bad\nkey-secret', model: 'm' },
+      { baseUrl: 'https://api.example.com', apiKey: null, model: 'm' },
+      { baseUrl: 'https://api.example.com', apiKey: 12345, model: 'm' },
       { baseUrl: 'https://api.example.com', apiKey: 'k'.repeat(513), model: 'm' },
       { baseUrl: 'https://api.example.com', apiKey: API_KEY, model: '' },
       { baseUrl: 'https://api.example.com', apiKey: API_KEY, model: 'm'.repeat(129) },
@@ -456,6 +458,17 @@ test('场景 4：会话创建/列表排序/详情/重命名/删除与输入校�
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { conversation: first, messages: [] });
 
+    // 给 first 写入消息，供后续验证删除会话时级联删除消息
+    const firstOwner = await ctx.prisma.conversation.findUnique({ where: { id: first.id } });
+    assert.ok(firstOwner);
+    await ctx.prisma.message.createMany({
+      data: [
+        { conversationId: first.id, workspaceId: firstOwner.workspaceId, role: 'user', content: '将被级联删除的用户消息' },
+        { conversationId: first.id, workspaceId: firstOwner.workspaceId, role: 'assistant', content: '将被级联删除的回复' },
+      ],
+    });
+    assert.equal(await ctx.prisma.message.count({ where: { conversationId: first.id } }), 2);
+
     // 重命名 first → 排到最前
     await new Promise((resolve) => setTimeout(resolve, 5));
     res = await request(ctx, 'PATCH', `/conversations/${first.id}`, { cookie, body: { title: '改过的标题' } });
@@ -476,9 +489,11 @@ test('场景 4：会话创建/列表排序/详情/重命名/删除与输入校�
     assert.equal(res.status, 404);
     assert.equal(((await res.json()) as { code: string }).code, 'NOT_FOUND');
 
-    // 删除
+    // 删除：硬删除且级联删除消息
     res = await request(ctx, 'DELETE', `/conversations/${first.id}`, { cookie });
     assert.equal(res.status, 204);
+    assert.equal(await ctx.prisma.conversation.count({ where: { id: first.id } }), 0);
+    assert.equal(await ctx.prisma.message.count({ where: { conversationId: first.id } }), 0);
     res = await request(ctx, 'GET', `/conversations/${first.id}`, { cookie });
     assert.equal(res.status, 404);
     res = await request(ctx, 'DELETE', `/conversations/${first.id}`, { cookie });
@@ -507,6 +522,7 @@ test('场景 5：流式回复成功——SSE 事件、消息落库顺序、标�
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') ?? '', /^text\/event-stream/);
     assert.equal(res.headers.get('cache-control'), 'no-cache');
+    assert.equal(res.headers.get('x-accel-buffering'), 'no');
     const events = await readAll(res);
     const deltas = events.filter((item) => item.event === 'delta');
     const doneEvents = events.filter((item) => item.event === 'done');
@@ -781,6 +797,9 @@ test('场景 7（并发）：同一会话进行中再发 → 409 GENERATION_IN_P
     });
     assert.equal(conflict.status, 409);
     assert.equal(((await conflict.json()) as { code: string }).code, 'GENERATION_IN_PROGRESS');
+    // 冲突请求未落库：convA 此刻只有进行中那次请求的用户消息
+    const convAMessages = await ctx.prisma.message.findMany({ where: { conversationId: convA } });
+    assert.deepEqual(convAMessages.map((message) => message.content), ['会话 A']);
 
     // 不同会话并行 → 成功
     const resB = await request(ctx, 'POST', `/conversations/${convB}/messages`, { cookie, body: { content: '会话 B' } });

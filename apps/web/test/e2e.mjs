@@ -355,6 +355,14 @@ async function main() {
   assert.ok(detailHtml.includes('流式回复'));
   assert.equal(detailHtml.includes(MODEL_API_KEY), false);
 
+  // /chat?c=<不存在的 id>：不崩溃且不打开任何会话
+  res = await fetch(`${webOrigin}/chat?c=00000000-0000-0000-0000-000000000000`, {
+    headers: { cookie },
+    redirect: 'manual',
+  });
+  assert.equal(res.status, 200);
+  assert.ok((await res.text()).includes('还没有打开的会话'));
+
   // 模型配置页 SSR：显示掩码，不回显明文 Key
   res = await fetch(`${webOrigin}/model`, { headers: { cookie }, redirect: 'manual' });
   assert.equal(res.status, 200);
