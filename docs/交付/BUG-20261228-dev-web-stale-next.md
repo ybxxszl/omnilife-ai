@@ -1,6 +1,6 @@
 # BUG-20261228-dev-web-stale-next next dev 复用生产构建 .next 报模块缺失
 
-状态：reviewed
+状态：done
 类型：BUG
 日期：2026-12-28
 流程级别：B 级（预期明确的缺陷：本地一键启动脚本在存在生产构建产物时启动报错）
