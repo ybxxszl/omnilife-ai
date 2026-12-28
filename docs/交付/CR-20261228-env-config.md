@@ -1,6 +1,6 @@
 # CR-20261228-env-config 本地启动配置外置
 
-状态：reviewed
+状态：done
 类型：CR
 日期：2026-12-28
 流程级别：B 级（局部常规变更：本地启动配置方式调整，不改业务逻辑、接口与数据模型）
@@ -84,4 +84,4 @@
   - 忽略规则：`git check-ignore -v` 命中 `.env`、`.env.local`、`.env.production`、`.env.test`（`.env.*` 规则），`.env.example` 未被忽略（`!.env.example`）；`git status --short` 不显示真实 env 文件。
   - 发现与修复：本地存在 `apps/api/.env` 时，原「缺变量」进程级集成用例读到 `.env` 后启动成功并超时（`@prisma/client` 导入自动加载 `.env`）；已将 `startup.integration.test.ts` 中相关键改为显式空串阻止注入，并新增 start 脚本机制用例，集成 14/14 通过；记入踩坑台账 #7。门禁复跑另暴露场景 2 并发初始化用例偶发失败（假设 `admin` 必然先建成，实际另一并发调用可能先插入导致后续固定凭据 401），改为按实际入库账号与对应密码断言；记入踩坑台账 #8（已解决）。
 - 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：`node scripts/gate.mjs` 全量 **PASS**（`gate-20261228T075828150Z.json`，9 阶段通过、lint 按配置显式 SKIP）；API 单元 60、Web 单元 5、集成 14、E2E 通过。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：待补。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：`2e57047`（实现、独立审查修复与批次记录）；收尾提交（批次置 `done`、索引回填）提交信息同样含 `CR-20261228-env-config`。

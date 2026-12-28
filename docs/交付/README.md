@@ -23,4 +23,4 @@
 | 编号 | 标题 | 类型 | 状态 | 日期 | 交付记录 |
 | --- | --- | --- | --- | --- | --- |
 | REQ-20261227-account-workspace | 账号与个人空间（第一阶段域一） | REQ | done | 2026-12-27 | [REQ-20261227-account-workspace.md](REQ-20261227-account-workspace.md) |
-| CR-20261228-env-config | 本地启动配置外置（包内 .env 模板与加载方式） | CR | reviewed | 2026-12-28 | [CR-20261228-env-config.md](CR-20261228-env-config.md) |
+| CR-20261228-env-config | 本地启动配置外置（包内 .env 模板与加载方式） | CR | done | 2026-12-28 | [CR-20261228-env-config.md](CR-20261228-env-config.md) |
