@@ -5,14 +5,16 @@
 
 ## 1. 项目与当前能力
 
-OmniLife AI 是单用户自托管的个人 AI 中枢（第一阶段范围见[技术现状](docs/现状/技术现状.md)）。当前已实现**域一「账号与个人空间」**：
+OmniLife AI 是单用户自托管的个人 AI 中枢（第一阶段范围见[技术现状](docs/现状/技术现状.md)）。当前已实现**域一「账号与个人空间」**与**域二「AI 对话中心」**：
 
 - 空库首次启动自动初始化管理员，登录 / 登出与会话管理（DB 会话表 + HttpOnly Cookie）
 - 全局默认拒绝鉴权 + 公开白名单（登录、登出、健康检查）
 - 登录失败节流、统一错误响应、Origin / CSRF 校验
 - Web 登录页 `/login` 与个人空间首页 `/`
+- 模型配置 `/model`：每个个人空间一份 OpenAI 兼容服务配置（Base URL、API Key、模型名），API Key 以 AES-256-GCM 加密入库、界面只显示掩码，支持「测试连接」
+- 对话中心 `/chat`：会话创建 / 列表 / 重命名 / 删除，消息 SSE 流式回复（`delta`/`done`/`error`），历史消息落库；数据按个人空间隔离
 
-域二「AI 对话中心」尚未立项，当前没有对话与模型配置功能。本地开发默认使用 nucboxg3 上的 PostgreSQL 实例（见 §3.2）。
+本地开发默认使用 nucboxg3 上的 PostgreSQL 实例（见 §3.2）。
 
 ## 2. 环境要求
 
@@ -62,6 +64,7 @@ cp apps/web/.env.example apps/web/.env.local
   - `DATABASE_URL`：默认库用 `postgresql://ai:<密码>@<nucboxg3 Tailscale 地址>:5432/omnilife`（实际值见本机既有 `.env`）；自备库填自己的连接串
   - `APP_ORIGIN`：外部访问 Web 的站点源，如 `http://localhost:3000`
   - `ADMIN_USERNAME`、`ADMIN_PASSWORD`：仅**空库首次启动**需要（密码 8–128 字符，非全空白）；默认库已初始化，改这两项不会覆盖已有账号
+  - `MODEL_KEY_ENCRYPTION_KEY`：必填，模型配置 API Key 的加密主密钥（base64 编码的 32 字节，用 `openssl rand -base64 32` 生成）；缺失或非法时 API 拒绝启动；更换后已保存的 API Key 无法解密，需到 `/model` 重新填写
   - 本地 http 调试：`COOKIE_SECURE=false`（默认 `true`）
 - `apps/web/.env.local`：
   - `APP_ORIGIN` 与 API 完全一致，且必须等于浏览器地址栏的源（协议 + 主机 + 端口；`localhost` 与 `127.0.0.1` 视为不同源）
@@ -114,6 +117,8 @@ pnpm --filter @omnilife/web start
 2. 输入 `ADMIN_USERNAME` 与 `ADMIN_PASSWORD` 登录（默认库当前账号为 `admin`，密码为首次初始化 `ADMIN_PASSWORD` 设定的值）。
 3. 登录成功后进入个人空间首页，显示当前用户名与「个人空间」，可点击「退出登录」。
 4. 退出后再次访问 `/` 会回到登录页；同一账号允许并发多个会话。
+5. 首次使用对话前先打开 `/model` 保存模型配置（任意 OpenAI 兼容服务的 Base URL、API Key 与模型名），可点击「测试连接」验证连通性；API Key 保存后只显示掩码（如 `••••1234`），留空保存表示沿用旧 Key。
+6. 打开 `/chat` 使用对话中心：新建会话、发送消息（Enter 发送、Shift+Enter 换行）、查看流式回复、停止生成、重命名或删除会话（删除不可恢复）；会话列表按最近更新排序。
 
 会话规则：绝对过期 7 天、空闲超时 24 小时，活跃访问按 5 分钟节流滑动续期；Cookie 名为 `omnilife_session`，`HttpOnly`、`SameSite=Lax`、`Path=/`，生产 HTTPS 默认带 `Secure`，本地 http 需 `COOKIE_SECURE=false`。
 
@@ -125,6 +130,7 @@ pnpm --filter @omnilife/web start
 | --- | --- | --- | --- |
 | `DATABASE_URL` | 是 | — | PostgreSQL 连接串（`postgresql://...`）；本地默认库见 §3.2 |
 | `APP_ORIGIN` | 是 | — | 外部访问 Web 的站点源，仅 `http(s)://host[:port]`，不含路径、查询或 hash |
+| `MODEL_KEY_ENCRYPTION_KEY` | 是 | — | 模型配置 API Key 的 AES-256-GCM 主密钥：base64 编码的 32 字节（`openssl rand -base64 32`）；缺失/非法拒绝启动，不回显取值 |
 | `ADMIN_USERNAME` | 空库首次启动 | — | 初始管理员用户名（1–64 字符，去首尾空白后非空，无控制字符） |
 | `ADMIN_PASSWORD` | 空库首次启动 | — | 初始管理员密码（8–128 字符，非全空白）；初始化后修改不生效 |
 | `API_PORT` | 否 | `3001` | API 监听端口（正整数） |
@@ -159,25 +165,41 @@ pnpm --filter @omnilife/web start
 | `GET /api/auth/me` | 需登录 | 返回 `{ user, workspace }` |
 | `GET /api/workspace/summary` | 需登录（占位） | 返回 `{ workspace }`，仅用于路由级鉴权验证，不承载业务 |
 | `GET /api/health` | 公开 | 返回 `{ "status": "ok" }` |
+| `GET /api/model-config` | 需登录 | 返回 `{ config: null }` 或 `{ config: { baseUrl, model, apiKeyMasked, updatedAt } }`（不含明文 Key） |
+| `PUT /api/model-config` | 需登录 | 请求体 `{ baseUrl, apiKey?, model }`；`apiKey` 缺省且已有配置时保留旧 Key，首次配置缺省为 400 |
+| `DELETE /api/model-config` | 需登录 | 204，幂等；只删配置，不影响已有会话与消息 |
+| `POST /api/model-config/test` | 需登录 | 以已保存配置发一条最小非流式请求；返回 `{ ok: true, latencyMs }` 或 `{ ok: false, message }` |
+| `GET /api/conversations` | 需登录 | 返回 `{ conversations }`，按 `updatedAt` 降序，仅当前空间 |
+| `POST /api/conversations` | 需登录 | 请求体 `{ title? }`（1–100 字符，缺省「新会话」）；201 返回 `{ conversation }` |
+| `GET /api/conversations/:id` | 需登录 | 返回 `{ conversation, messages }`（消息按时间升序）；不存在或非本空间 404 |
+| `PATCH /api/conversations/:id` | 需登录 | 请求体 `{ title }`；返回 `{ conversation }` |
+| `DELETE /api/conversations/:id` | 需登录 | 204，硬删除并级联删除消息；不存在或非本空间 404 |
+| `POST /api/conversations/:id/messages` | 需登录 | 请求体 `{ content }`（1–8000 字符）；成功返回 `text/event-stream`，事件 `delta`（`{ text }`）、`done`（`{ message, conversation }`）、`error`（`{ code, message }`）；建流前错误为普通 JSON 错误体 |
 
 错误响应统一为 `{ "code": "...", "message": "..." }`：
 
 | HTTP | code | 场景 |
 | --- | --- | --- |
 | 400 | `VALIDATION_ERROR` | 参数缺失、非法、超长，非法 JSON，载荷过大等（框架层 400/413/415/431 统一归为 400 `VALIDATION_ERROR`） |
+| 400 | `MODEL_NOT_CONFIGURED` | 尚未配置模型服务（发消息或测试连接时） |
+| 400 | `MODEL_CONFIG_UNREADABLE` | 已保存的 API Key 无法解密（通常因更换了 `MODEL_KEY_ENCRYPTION_KEY`），需重新填写 Key |
 | 401 | `INVALID_CREDENTIALS` | 登录账号或密码错误（不区分账号是否存在） |
 | 401 | `UNAUTHENTICATED` | 未登录，或会话无效、过期、已登出 |
 | 403 | `FORBIDDEN_ORIGIN` | 状态变更请求的 `Origin` 与 `APP_ORIGIN` 不一致 |
-| 404 | `NOT_FOUND` | 未知路由 |
+| 404 | `NOT_FOUND` | 未知路由，或会话不存在 / 不属于当前个人空间 |
 | 405 | `METHOD_NOT_ALLOWED` | 路径存在但请求方法不允许（如对 `/api/auth/login` 发 GET） |
+| 409 | `GENERATION_IN_PROGRESS` | 同一会话已有进行中的生成；不同会话可并行 |
 | 429 | `TOO_MANY_ATTEMPTS` | 同一来源登录失败超限，附 `Retry-After`（秒） |
 | 500 | `INTERNAL_ERROR` | 未预期异常 |
+
+流式回复约定：用户消息校验通过即落库；assistant 消息在流结束后一次性落库；上游失败、超时（连接/首包 30 秒、流空闲 60 秒）或客户端中止时，已生成的非空部分保存为 assistant 消息，失败以 `error` 事件返回 `UPSTREAM_ERROR`（不含 API Key 与上游原始响应体）；同一会话同时只允许一个进行中的生成。
 
 安全相关行为：
 
 - 登录节流按来源 IP 计数（默认 15 分钟窗口、10 次上限）：窗口自该来源首次登录尝试（预占名额）起算，无并发时即首次失败时刻；窗口内第 1–10 次失败返回 401，达到上限后后续请求直接返回 429 并附 `Retry-After`（不再校验账密）；成功登录清零；不区分账号是否存在；计数在单实例内存中，重启清零。
 - 状态变更请求（`POST/PUT/PATCH/DELETE`）若携带 `Origin`，规范化后必须与 `APP_ORIGIN` 完全一致，否则 403；缺失 `Origin`（非浏览器请求）放行。
 - 密码使用 argon2id 哈希存储；会话令牌只出现在 Cookie 中，DB 仅存其 SHA-256 哈希；日志与响应不输出密码、令牌或完整 Cookie。
+- 模型配置的 API Key 使用 `MODEL_KEY_ENCRYPTION_KEY` 以 AES-256-GCM 加密入库（每条随机 IV，密文带 `v1:` 前缀），接口与页面只返回掩码，明文仅在服务端请求上游时于内存解密，不写日志。
 
 ## 6. 部署提示（自托管）
 
@@ -186,6 +208,7 @@ pnpm --filter @omnilife/web start
 - 生产使用 HTTPS，保持 `COOKIE_SECURE=true`（默认），`APP_ORIGIN` 填公网 https 源（如 `https://life.example.com`）。
 - 部署在单层可信反向代理之后时，可设 `TRUST_PROXY=true`，用 `X-Forwarded-For` 最右项作为节流来源；默认 `TRUST_PROXY=false` 仅取直连 IP（经 Web rewrite 访问时来源为 Web 服务地址，节流为全局计数，单用户场景可接受）。
 - 登录节流为进程内内存计数，重启清零；多实例部署时各实例独立计数，当前设计面向单机单实例。
+- `MODEL_KEY_ENCRYPTION_KEY` 必须与数据库一起妥善备份且保持稳定：更换主密钥后已保存的模型 API Key 无法解密，需要在 `/model` 重新填写（页面会提示 `MODEL_CONFIG_UNREADABLE`）。
 - 升级代码后：`pnpm install --frozen-lockfile` → `pnpm --filter @omnilife/api exec prisma migrate deploy` → 重新构建并重启 API 与 Web。
 
 ## 7. 测试与质量检查
@@ -197,7 +220,7 @@ pnpm --filter @omnilife/web start
   - `pnpm --filter @omnilife/api test:integration`
   - `pnpm --filter @omnilife/web test:unit`
   - `pnpm --filter @omnilife/web test:e2e`（自动构建并启动真实 API / Web 到随机端口）
-- 当前用例规模：API 单元 60（12 个文件）、Web 单元 5（1 个文件）、集成 14（`auth` 10 + `startup` 4）、E2E 1 套（覆盖登录旅程 J-001 与代理下 Origin 校验）。
+- 当前用例规模：API 单元 88（17 个文件）、Web 单元 7（2 个文件）、集成 24（`auth` 10 + `chat` 9 + `startup` 5）、E2E 1 套（覆盖 J-001 登录旅程与代理下 Origin 校验、J-002 模型配置、J-003 流式对话与页面渲染）。
 - 测试库：默认 `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`。集成测试会**重建 schema**，不要把 `TEST_DATABASE_URL` 指向默认库 `omnilife`；可在本机容器另建库，或在默认实例上另建独立测试库后显式传入 `TEST_DATABASE_URL=...`。
 - E2E 注意：`test:e2e` 会以随机 API 端口重新构建 Web（覆盖 `apps/web/.next`）；跑完后恢复正常启动前，先执行 `pnpm --filter @omnilife/web build`（见[踩坑台账](docs/台账/踩坑台账.md) #9）。
 - 类型检查：`pnpm typecheck`；lint 尚未接入（门禁中显式 SKIP）。
@@ -223,13 +246,17 @@ pnpm --filter @omnilife/web start
 | `pnpm install` 提示 Prisma 引擎缺失或构建脚本被忽略 | pnpm 10 默认忽略构建脚本，仓库已在根 `package.json` 的 `pnpm.onlyBuiltDependencies` 放行；仍缺引擎时重跑安装或执行 `pnpm --filter @omnilife/api exec prisma generate`（见[踩坑台账](docs/台账/踩坑台账.md) #4） |
 | Prisma 升级后安装失败或被本机安全软件拦截 | Prisma 固定 6.12.0；升级前先评估 dotenv 相关依赖（见[踩坑台账](docs/台账/踩坑台账.md) #6） |
 | 集成测试“缺环境变量”用例在本地失败 | 本机存在 `apps/api/.env` 时 Prisma Client 导入会自动加载；仓库已适配（见[踩坑台账](docs/台账/踩坑台账.md) #7），自增类似用例时需显式传空串 |
+| 启动报 `MODEL_KEY_ENCRYPTION_KEY 缺失` 或 `必须为 base64 编码的 32 字节密钥` | 生成 `openssl rand -base64 32` 并写入 `apps/api/.env`；缺失或格式非法时 API 拒绝启动 |
+| 测试连接或发送消息提示 `模型配置无法解密`（`MODEL_CONFIG_UNREADABLE`） | 更换过 `MODEL_KEY_ENCRYPTION_KEY` 导致旧密文无法解密；打开 `/model` 重新填写 API Key 并保存 |
+| 对话返回「模型服务返回错误（HTTP 401/404）」或「无法连接模型服务」 | 核对 `/model` 中的 Base URL（通常以 `/v1` 结尾）、API Key 与模型名；先用「测试连接」确认；服务端只报状态或通用原因，不回显 Key 与上游响应体 |
+| 同一会话发送消息返回 409 `GENERATION_IN_PROGRESS` | 该会话上一条回复仍在生成；等待或点击「停止生成」后再发，或换一个会话并行 |
 
 ## 9. 目录速览
 
 | 路径 | 内容 |
 | --- | --- |
-| `apps/api` | NestJS + Prisma API：认证、会话、节流、Origin / 鉴权守卫、启动初始化、迁移 |
-| `apps/web` | Next.js 前端：`/login`、`/`、`/api/*` 同源 rewrite 到 API |
+| `apps/api` | NestJS + Prisma API：认证、会话、节流、Origin / 鉴权守卫、启动初始化、模型配置（Key 加密）、会话与消息、SSE 流式回复、迁移 |
+| `apps/web` | Next.js 前端：`/login`、`/`、`/chat`（对话中心）、`/model`（模型配置）、`/api/*` 同源 rewrite 到 API |
 | `docs/交付` | 需求与交付批次记录（REQ / BUG / CR） |
 | `docs/现状` | [技术现状](docs/现状/技术现状.md)、[旅程地图](docs/现状/旅程地图.md) |
 | `docs/规则` | [需求交付流程规范](docs/规则/需求交付流程规范.md)、[审查清单](docs/规则/审查清单.md) |
@@ -240,8 +267,9 @@ pnpm --filter @omnilife/web start
 
 - [README](README.md)｜[English README](README.en.md)｜[English Help](HELP.en.md)
 - [技术现状](docs/现状/技术现状.md)
-- [决策台账](docs/台账/决策台账.md)（D-020 本地配置外置、D-021 默认数据库）
+- [决策台账](docs/台账/决策台账.md)（D-020 本地配置外置、D-021 默认数据库、D-022 ~ D-030 AI 对话中心）
 - [踩坑台账](docs/台账/踩坑台账.md)
 - [账号与个人空间需求与设计（REQ-20261227-account-workspace）](docs/交付/REQ-20261227-account-workspace.md)
+- [AI 对话中心需求与设计（REQ-20261228-chat-hub）](docs/交付/REQ-20261228-chat-hub.md)
 - [本地启动配置外置变更记录（CR-20261228-env-config）](docs/交付/CR-20261228-env-config.md)
 - [AGENTS.md](AGENTS.md)（开发与 AI 代理约定）

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { API_ROOT, TEST_DATABASE_URL, resetDatabase } from './helpers';
+import { API_ROOT, TEST_DATABASE_URL, TEST_MODEL_KEY, resetDatabase } from './helpers';
 import { PrismaService } from '../../src/prisma.service';
 
 const MAIN_JS = path.join(API_ROOT, 'dist-test', 'src', 'main.js');
@@ -21,6 +21,7 @@ function runMain(overrides: Record<string, string | undefined> = {}): {
     DATABASE_URL: TEST_DATABASE_URL,
     APP_ORIGIN: 'http://localhost:3000',
     COOKIE_SECURE: 'false',
+    MODEL_KEY_ENCRYPTION_KEY: TEST_MODEL_KEY,
   };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete env[key];
@@ -50,8 +51,20 @@ test('进程级启动失败：缺少 DATABASE_URL 或 APP_ORIGIN 时非零退出
   assert.match(noOrigin.output, /APP_ORIGIN/);
 });
 
-test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {
-  await resetDatabase();
+test('进程级启动失败：缺少或非法 MODEL_KEY_ENCRYPTION_KEY 时非零退出并指明变量，不回显取值', () => {
+  // 同上：空串阻止 Prisma 自动加载 apps/api/.env 中的 MODEL_KEY_ENCRYPTION_KEY
+  const missing = runMain({ MODEL_KEY_ENCRYPTION_KEY: '' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.output, /MODEL_KEY_ENCRYPTION_KEY/);
+
+  const invalidValue = Buffer.alloc(16, 9).toString('base64');
+  const invalid = runMain({ MODEL_KEY_ENCRYPTION_KEY: invalidValue });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.output, /MODEL_KEY_ENCRYPTION_KEY/);
+  assert.equal(invalid.output.includes(invalidValue), false, '启动输出不得回显 MODEL_KEY_ENCRYPTION_KEY 取值');
+});
+
+test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {  await resetDatabase();
 
   const secret = `startup-secret-${Date.now()}`;
   // 同上：空串阻止 Prisma 自动加载 apps/api/.env 中的 ADMIN_USERNAME
@@ -104,6 +117,7 @@ test('start 脚本约定读取包内 .env，且 --env-file-if-exists 机制可�
       'DATABASE_URL=postgresql://user:super-db-password@127.0.0.1:1/omnilife_test',
       'APP_ORIGIN=http://localhost:3000',
       'COOKIE_SECURE=false',
+      `MODEL_KEY_ENCRYPTION_KEY=${TEST_MODEL_KEY}`,
       'ADMIN_USERNAME=admin',
       'ADMIN_PASSWORD=startup-mech-1234',
       '',

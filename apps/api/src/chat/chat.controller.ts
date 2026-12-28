@@ -1,0 +1,88 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, Res } from '@nestjs/common';
+
+import { requireWorkspace } from '../auth/require-workspace';
+import { AppRequest } from '../types';
+import { ChatService } from './chat.service';
+
+interface StreamResponseLike {
+  status(code: number): unknown;
+  setHeader(name: string, value: string): unknown;
+  flushHeaders?(): void;
+  write(chunk: string): boolean;
+  end(): void;
+  readonly writableEnded?: boolean;
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+@Controller()
+export class ChatController {
+  constructor(private readonly chat: ChatService) {}
+
+  @Get('conversations')
+  list(@Req() req: AppRequest): Promise<unknown> {
+    return this.chat.listConversations(requireWorkspace(req).id);
+  }
+
+  @Post('conversations')
+  create(@Req() req: AppRequest, @Body() body: unknown): Promise<unknown> {
+    return this.chat.createConversation(requireWorkspace(req).id, body);
+  }
+
+  @Get('conversations/:id')
+  detail(@Req() req: AppRequest, @Param('id') id: string): Promise<unknown> {
+    return this.chat.getConversation(requireWorkspace(req).id, id);
+  }
+
+  @Patch('conversations/:id')
+  rename(@Req() req: AppRequest, @Param('id') id: string, @Body() body: unknown): Promise<unknown> {
+    return this.chat.renameConversation(requireWorkspace(req).id, id, body);
+  }
+
+  @Delete('conversations/:id')
+  @HttpCode(204)
+  async remove(@Req() req: AppRequest, @Param('id') id: string): Promise<void> {
+    await this.chat.deleteConversation(requireWorkspace(req).id, id);
+  }
+
+  /** 发送消息：SSE 流式返回（D-023）；建流前的校验/状态错误仍走普通 JSON 错误体。 */
+  @Post('conversations/:id/messages')
+  async sendMessage(
+    @Req() req: AppRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Res() res: StreamResponseLike,
+  ): Promise<void> {
+    const workspaceId = requireWorkspace(req).id;
+    const controller = new AbortController();
+    let started = false;
+
+    const abortIfOpen = (): void => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', abortIfOpen);
+    res.on('error', abortIfOpen);
+
+    const write = (event: string, data: unknown): void => {
+      if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      await this.chat.streamReply(workspaceId, id, body, controller.signal, {
+        start: () => {
+          started = true;
+          res.status(200);
+          res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.setHeader('Connection', 'keep-alive');
+          res.flushHeaders?.();
+        },
+        delta: (text) => write('delta', { text }),
+        done: (payload) => write('done', payload),
+        error: (payload) => write('error', payload),
+      });
+    } finally {
+      if (started && !res.writableEnded) res.end();
+    }
+  }
+}

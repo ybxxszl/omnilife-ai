@@ -2,6 +2,7 @@
 // 需要可用的 PostgreSQL：通过 TEST_DATABASE_URL 指定（默认 postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test）。
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
@@ -16,6 +17,53 @@ const dbUrl =
 
 const ADMIN_USERNAME = 'admin';
 const ADMIN_PASSWORD = 'e2e-init-pass-1234';
+const MODEL_KEY_ENCRYPTION_KEY = Buffer.alloc(32, 5).toString('base64');
+const MODEL_API_KEY = 'sk-e2e-model-secret-5566';
+const STREAM_DELTAS = ['流式', '回复'];
+
+/** 本地 OpenAI 兼容替身上游：流式请求返回固定 delta，非流式（测试连接）返回最小 JSON。 */
+async function startFakeUpstream() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      let body = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = null;
+      }
+      requests.push({ url: req.url, method: req.method, headers: req.headers, body });
+      if (body && body.stream === true) {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+        for (const text of STREAM_DELTAS) {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+        }
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'e2e-fake', choices: [{ message: { role: 'assistant', content: 'p' } }] }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    requests,
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+let fakeUpstream = null;
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -127,6 +175,7 @@ async function main() {
       TRUST_PROXY: 'false',
       LOGIN_RATE_LIMIT_MAX: '10',
       LOGIN_RATE_LIMIT_WINDOW_SEC: '900',
+      MODEL_KEY_ENCRYPTION_KEY,
     },
   });
   await waitFor(`${apiOrigin}/api/health`, 20_000, 'API');
@@ -214,6 +263,9 @@ async function main() {
   assert.ok(homeHtml.includes('退出登录'));
   assert.equal(homeHtml.includes(ADMIN_PASSWORD), false);
   assert.equal(homeHtml.includes(token), false);
+  // 首页提供域二入口（对话中心 / 模型配置）
+  assert.ok(homeHtml.includes('href="/chat"') && homeHtml.includes('对话中心'));
+  assert.ok(homeHtml.includes('href="/model"') && homeHtml.includes('模型配置'));
 
   // 4.1 已登录访问 /login → 重定向回首页
   res = await fetch(`${webOrigin}/login`, { headers: { cookie }, redirect: 'manual' });
@@ -228,6 +280,97 @@ async function main() {
   res = await fetch(`${webOrigin}/api/health`);
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { status: 'ok' });
+
+  // 5.1 域二（J-002 / J-003）：模型配置 → 测试连接 → 创建会话 → 经 rewrite 流式回复 → 页面可见
+  fakeUpstream = await startFakeUpstream();
+  res = await fetch(`${webOrigin}/model`, { headers: { cookie }, redirect: 'manual' });
+  assert.equal(res.status, 200);
+  const modelHtml = await res.text();
+  assert.ok(modelHtml.includes('模型配置') && modelHtml.includes('name="baseUrl"') && modelHtml.includes('name="apiKey"'));
+  assert.equal(modelHtml.includes(MODEL_API_KEY), false);
+
+  res = await fetch(`${webOrigin}/chat`, { headers: { cookie }, redirect: 'manual' });
+  assert.equal(res.status, 200);
+  const chatHtml = await res.text();
+  assert.ok(chatHtml.includes('新建会话') && chatHtml.includes('对话中心'));
+
+  res = await fetch(`${webOrigin}/api/model-config`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ baseUrl: `${fakeUpstream.baseUrl}/`, apiKey: MODEL_API_KEY, model: 'e2e-model' }),
+  });
+  assert.equal(res.status, 200);
+  const modelConfigText = await res.text();
+  assert.equal(modelConfigText.includes(MODEL_API_KEY), false, '保存响应不得回显 API Key');
+  const modelConfig = JSON.parse(modelConfigText).config;
+  assert.equal(modelConfig.baseUrl, fakeUpstream.baseUrl);
+  assert.equal(modelConfig.apiKeyMasked, '••••5566');
+
+  res = await fetch(`${webOrigin}/api/model-config/test`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ok, true);
+  const testRequest = fakeUpstream.requests.at(-1);
+  assert.equal(testRequest.headers.authorization, `Bearer ${MODEL_API_KEY}`);
+  assert.equal(testRequest.body.stream, false);
+  assert.equal(testRequest.body.max_tokens, 1);
+
+  res = await fetch(`${webOrigin}/api/conversations`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({}),
+  });
+  assert.equal(res.status, 201);
+  const conversation = (await res.json()).conversation;
+  assert.equal(conversation.title, '新会话');
+
+  // 经同源 rewrite 的流式消息：SSE 事件透传
+  res = await fetch(`${webOrigin}/api/conversations/${conversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '你好，E2E 对话' }),
+  });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') ?? '', /^text\/event-stream/);
+  const sseText = await res.text();
+  assert.ok(sseText.includes('event: delta'), '应经 rewrite 收到 delta 事件');
+  assert.ok(sseText.includes('event: done'), '应经 rewrite 收到 done 事件');
+  assert.ok(sseText.includes('流式') && sseText.includes('回复'));
+  assert.equal(sseText.includes(MODEL_API_KEY), false);
+  const streamRequest = fakeUpstream.requests.at(-1);
+  assert.equal(streamRequest.body.model, 'e2e-model');
+  assert.equal(streamRequest.body.stream, true);
+  assert.deepEqual(streamRequest.body.messages, [{ role: 'user', content: '你好，E2E 对话' }]);
+
+  // 会话详情页 SSR：标题自动生成 + 消息可见 + 页面不含模型 Key
+  res = await fetch(`${webOrigin}/chat?c=${encodeURIComponent(conversation.id)}`, {
+    headers: { cookie },
+    redirect: 'manual',
+  });
+  assert.equal(res.status, 200);
+  const detailHtml = await res.text();
+  assert.ok(detailHtml.includes('你好，E2E 对话'));
+  assert.ok(detailHtml.includes('流式回复'));
+  assert.equal(detailHtml.includes(MODEL_API_KEY), false);
+
+  // 模型配置页 SSR：显示掩码，不回显明文 Key
+  res = await fetch(`${webOrigin}/model`, { headers: { cookie }, redirect: 'manual' });
+  assert.equal(res.status, 200);
+  const modelHtmlAfter = await res.text();
+  assert.ok(modelHtmlAfter.includes('••••5566'));
+  assert.ok(modelHtmlAfter.includes('e2e-model'));
+  assert.equal(modelHtmlAfter.includes(MODEL_API_KEY), false);
+
+  // 未登录访问 /chat、/model 重定向到登录页
+  for (const target of ['/chat', '/model']) {
+    res = await fetch(`${webOrigin}${target}`, { redirect: 'manual' });
+    assert.ok([302, 303, 307, 308].includes(res.status), `未登录 ${target} 应重定向，实际 ${res.status}`);
+    const loc = res.headers.get('location') ?? '';
+    assert.ok(loc.startsWith('/login?redirect='), `${target} 跳转地址异常：${loc}`);
+    assert.equal(decodeURIComponent(loc.split('redirect=')[1]), target);
+  }
 
   // 6. 跨站 Origin 被拒（403）
   res = await fetch(`${webOrigin}/api/auth/login`, {
@@ -267,11 +410,13 @@ async function main() {
   assert.equal(apiOutput.includes(ADMIN_PASSWORD), false, 'API 日志不得包含管理员密码');
   assert.equal(apiOutput.includes(wrongPassword), false, 'API 日志不得包含登录请求密码');
   assert.equal(apiOutput.includes(token), false, 'API 日志不得包含会话令牌');
+  assert.equal(apiOutput.includes(MODEL_API_KEY), false, 'API 日志不得包含模型 API Key');
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.equal(webOutput.includes(wrongPassword), false, 'Web 日志不得包含登录请求密码');
   assert.equal(webOutput.includes(token), false, 'Web 日志不得包含会话令牌');
+  assert.equal(webOutput.includes(MODEL_API_KEY), false, 'Web 日志不得包含模型 API Key');
 
-  console.log('E2E 通过：J-001 登录旅程（未登录跳转 → 登录 → 首页 → 登出）与代理下 Origin 校验均符合预期');
+  console.log('E2E 通过：J-001 登录旅程与代理下 Origin 校验、J-002 模型配置、J-003 流式对话与页面渲染均符合预期');
 }
 
 try {
@@ -281,4 +426,5 @@ try {
   process.exitCode = 1;
 } finally {
   killChildren();
+  fakeUpstream?.close();
 }

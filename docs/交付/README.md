@@ -24,4 +24,4 @@
 | --- | --- | --- | --- | --- | --- |
 | REQ-20261227-account-workspace | 账号与个人空间（第一阶段域一） | REQ | done | 2026-12-27 | [REQ-20261227-account-workspace.md](REQ-20261227-account-workspace.md) |
 | CR-20261228-env-config | 本地启动配置外置（包内 .env 模板与加载方式） | CR | done | 2026-12-28 | [CR-20261228-env-config.md](CR-20261228-env-config.md) |
-| REQ-20261228-chat-hub | 第一阶段域二「AI 对话中心」（模型配置、会话与消息、流式回复） | REQ | draft | 2026-12-28 | [REQ-20261228-chat-hub.md](REQ-20261228-chat-hub.md) |
+| REQ-20261228-chat-hub | 第一阶段域二「AI 对话中心」（模型配置、会话与消息、流式回复） | REQ | in-dev | 2026-12-28 | [REQ-20261228-chat-hub.md](REQ-20261228-chat-hub.md) |

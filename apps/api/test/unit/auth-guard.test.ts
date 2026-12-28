@@ -14,6 +14,7 @@ const config = loadConfig({
   DATABASE_URL: 'postgresql://x:x@localhost:5432/x',
   APP_ORIGIN: 'http://localhost:3000',
   COOKIE_SECURE: 'false',
+  MODEL_KEY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
 });
 
 const workspace = { id: 'personal', name: '个人空间', createdAt: new Date() };

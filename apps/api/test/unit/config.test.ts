@@ -3,9 +3,12 @@ import { test } from 'node:test';
 
 import { ConfigError, loadConfig, parseAppOrigin } from '../../src/config';
 
+const TEST_MODEL_KEY = Buffer.alloc(32, 7).toString('base64');
+
 const baseEnv = {
   DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test',
   APP_ORIGIN: 'http://localhost:3000',
+  MODEL_KEY_ENCRYPTION_KEY: TEST_MODEL_KEY,
 } as NodeJS.ProcessEnv;
 
 test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 10 次/900 秒', () => {
@@ -16,6 +19,27 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.loginRateLimitMax, 10);
   assert.equal(config.loginRateLimitWindowSec, 900);
   assert.equal(config.appOrigin, 'http://localhost:3000');
+  assert.equal(config.modelKeyEncryptionKey.length, 32);
+});
+
+test('MODEL_KEY_ENCRYPTION_KEY 缺失、非 base64 或解码后不是 32 字节时启动失败且不回显取值', () => {
+  assert.throws(() => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: undefined }), /MODEL_KEY_ENCRYPTION_KEY/);
+  assert.throws(() => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: '' }), /MODEL_KEY_ENCRYPTION_KEY/);
+
+  const notBase64 = 'not-base64-key-@@@-secret-value-zzz';
+  assert.throws(
+    () => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: notBase64 }),
+    (error: unknown) => error instanceof ConfigError && /MODEL_KEY_ENCRYPTION_KEY/.test(error.message) && !error.message.includes(notBase64),
+  );
+
+  const shortKey = Buffer.alloc(16, 1).toString('base64');
+  assert.throws(
+    () => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: shortKey }),
+    (error: unknown) => error instanceof ConfigError && /MODEL_KEY_ENCRYPTION_KEY/.test(error.message) && !error.message.includes(shortKey),
+  );
+
+  const longKey = Buffer.alloc(48, 2).toString('base64');
+  assert.throws(() => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: longKey }), /MODEL_KEY_ENCRYPTION_KEY/);
 });
 
 test('APP_ORIGIN 规范化为 URL.origin（去尾斜杠、小写）', () => {

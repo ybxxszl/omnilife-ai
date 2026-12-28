@@ -11,5 +11,5 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["src/lib/redirect.ts", "test/*.ts"]
+  "include": ["src/lib/redirect.ts", "src/lib/sse.ts", "test/*.ts"]
 }

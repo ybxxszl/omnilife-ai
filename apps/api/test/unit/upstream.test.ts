@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  ChatAbortedError,
+  UpstreamError,
+  chatCompletionsUrl,
+  streamChatCompletion,
+  testChatCompletion,
+} from '../../src/chat/upstream';
+
+const encoder = new TextEncoder();
+
+async function collect(gen: AsyncGenerator<string>): Promise<string[]> {
+  const out: string[] = [];
+  for await (const value of gen) out.push(value);
+  return out;
+}
+
+function sseResponse(
+  chunks: string[],
+  init: { status?: number; contentType?: string } = {},
+): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: init.status ?? 200,
+    headers: { 'content-type': init.contentType ?? 'text/event-stream; charset=utf-8' },
+  });
+}
+
+const BASE = {
+  baseUrl: 'https://api.example.com/v1',
+  apiKey: 'sk-secret-key',
+  model: 'test-model',
+};
+
+test('chatCompletionsUrl 拼接在 baseUrl 后', () => {
+  assert.equal(chatCompletionsUrl('https://api.example.com/v1'), 'https://api.example.com/v1/chat/completions');
+});
+
+test('流式生成：请求形状正确（Bearer Key、model、全量 messages、stream:true），逐段产出并忽略 role-only / 空内容 / 末尾 [DONE]', async () => {
+  let capturedUrl = '';
+  let capturedInit: RequestInit | undefined;
+  const chunks = [
+    'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"你"}}]}\n\ndata: {"choices":[{"del',
+    'ta":{"content":"好"}}]}\n\n: keep-alive\n\n',
+    'data: {"choices":[{"delta":{"content":""},"finish_reason":"stop"}]}\n\n',
+    'data: {"choices":[]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    capturedUrl = String(input);
+    capturedInit = init;
+    return sseResponse(chunks);
+  };
+
+  const messages = [
+    { role: 'user' as const, content: '第一问' },
+    { role: 'assistant' as const, content: '第一答' },
+    { role: 'user' as const, content: '第二问' },
+  ];
+  const deltas = await collect(
+    streamChatCompletion({ ...BASE, messages, fetchImpl }),
+  );
+  assert.deepEqual(deltas, ['你', '好']);
+
+  assert.equal(capturedUrl, 'https://api.example.com/v1/chat/completions');
+  assert.equal(capturedInit?.method, 'POST');
+  const headers = capturedInit?.headers as Record<string, string>;
+  assert.equal(headers.authorization, 'Bearer sk-secret-key');
+  assert.equal(headers['content-type'], 'application/json');
+  const body = JSON.parse(String(capturedInit?.body)) as { model: string; messages: { role: string; content: string }[]; stream: boolean };
+  assert.equal(body.model, 'test-model');
+  assert.equal(body.stream, true);
+  assert.deepEqual(body.messages, messages);
+  assert.deepEqual(Object.keys(body).sort(), ['messages', 'model', 'stream']);
+  assert.equal(body.messages.every((message) => message.role === 'user' || message.role === 'assistant'), true);
+});
+
+test('上游返回非 2xx：抛出 UpstreamError 且只含 HTTP 状态，不回显 Key 或上游响应体', async () => {
+  const fetchImpl: typeof fetch = async () =>
+    new Response('{"error":"invalid api key sk-secret-key leaked-body"}', {
+      status: 401,
+      headers: { 'content-type': 'application/json' },
+    });
+  await assert.rejects(
+    collect(streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl })),
+    (error: unknown) => {
+      assert.ok(error instanceof UpstreamError);
+      assert.equal(error.message, '模型服务返回错误（HTTP 401）');
+      assert.equal(error.message.includes('sk-secret-key'), false);
+      assert.equal(error.message.includes('leaked-body'), false);
+      return true;
+    },
+  );
+});
+
+test('上游未返回 text/event-stream：抛出 UpstreamError', async () => {
+  const fetchImpl: typeof fetch = async () =>
+    new Response('{"choices":[{"message":{"content":"hi"}}]}', {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  await assert.rejects(
+    collect(streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl })),
+    /未返回流式响应/,
+  );
+});
+
+test('流内错误事件或非法 JSON：抛出 UpstreamError', async () => {
+  const errorEvent: typeof fetch = async () => sseResponse(['event: error\ndata: {"message":"boom"}\n\n']);
+  await assert.rejects(
+    collect(streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl: errorEvent })),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务返回错误',
+  );
+
+  const errorPayload: typeof fetch = async () => sseResponse(['data: {"error":{"message":"bad"}}\n\n']);
+  await assert.rejects(
+    collect(streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl: errorPayload })),
+    (error: unknown) => error instanceof UpstreamError && !error.message.includes('bad'),
+  );
+
+  const invalidJson: typeof fetch = async () => sseResponse(['data: {not-json}\n\n']);
+  await assert.rejects(
+    collect(streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl: invalidJson })),
+    /无法解析/,
+  );
+});
+
+test('流未以 [DONE] 结束但干净关闭：已产出内容正常结束', async () => {
+  const fetchImpl: typeof fetch = async () =>
+    sseResponse(['data: {"choices":[{"delta":{"content":"部分"}}]}\n\n']);
+  const deltas = await collect(
+    streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl }),
+  );
+  assert.deepEqual(deltas, ['部分']);
+});
+
+test('客户端中止：抛出 ChatAbortedError（不算上游错误）', async () => {
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const signal = init?.signal;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"第一段"}}]}\n\n'));
+        signal?.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true });
+      },
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const controller = new AbortController();
+  const gen = streamChatCompletion({
+    ...BASE,
+    messages: [{ role: 'user', content: 'hi' }],
+    signal: controller.signal,
+    fetchImpl,
+  });
+  assert.equal((await gen.next()).value, '第一段');
+  const pending = gen.next();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  controller.abort();
+  await assert.rejects(pending, ChatAbortedError);
+});
+
+test('首包超时：抛出 UpstreamError（响应超时）', async () => {
+  const fetchImpl: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  await assert.rejects(
+    collect(
+      streamChatCompletion({
+        ...BASE,
+        messages: [{ role: 'user', content: 'hi' }],
+        firstByteTimeoutMs: 20,
+        fetchImpl,
+      }),
+    ),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务响应超时',
+  );
+});
+
+test('流空闲超时：抛出 UpstreamError（响应超时），已产出的内容已返回', async () => {
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const signal = init?.signal;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"开头"}}]}\n\n'));
+        signal?.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true });
+      },
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const gen = streamChatCompletion({
+    ...BASE,
+    messages: [{ role: 'user', content: 'hi' }],
+    idleTimeoutMs: 20,
+    fetchImpl,
+  });
+  const received: string[] = [];
+  await assert.rejects(
+    (async () => {
+      for await (const delta of gen) received.push(delta);
+    })(),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务响应超时',
+  );
+  assert.deepEqual(received, ['开头']);
+});
+
+test('连接失败（非中止非超时）：抛出 UpstreamError（无法连接模型服务）', async () => {
+  const fetchImpl: typeof fetch = async () => {
+    throw new Error('ECONNREFUSED 127.0.0.1:1');
+  };
+  await assert.rejects(
+    collect(streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl })),
+    (error: unknown) =>
+      error instanceof UpstreamError &&
+      error.message === '无法连接模型服务' &&
+      !error.message.includes('ECONNREFUSED'),
+  );
+});
+
+test('测试连接：最小非流式请求；成功返回 latencyMs，非 2xx/网络失败/超时返回 ok:false 摘要', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const okFetch: typeof fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const ok = await testChatCompletion({ ...BASE, fetchImpl: okFetch });
+  assert.equal(ok.ok, true);
+  assert.equal(typeof (ok as { latencyMs?: number }).latencyMs, 'number');
+  const capturedBody = bodies[0];
+  assert.equal(capturedBody.stream, false);
+  assert.equal(capturedBody.max_tokens, 1);
+  assert.equal(capturedBody.model, 'test-model');
+  assert.equal(JSON.stringify(capturedBody).includes('sk-secret-key'), false);
+
+  const failFetch: typeof fetch = async () => new Response('sk-secret-key nope', { status: 500 });
+  const failed = await testChatCompletion({ ...BASE, fetchImpl: failFetch });
+  assert.deepEqual(failed, { ok: false, message: '模型服务返回错误（HTTP 500）' });
+
+  const networkFetch: typeof fetch = async () => {
+    throw new Error('network down');
+  };
+  assert.deepEqual(await testChatCompletion({ ...BASE, fetchImpl: networkFetch }), {
+    ok: false,
+    message: '无法连接模型服务',
+  });
+
+  const timeoutFetch: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  assert.deepEqual(await testChatCompletion({ ...BASE, timeoutMs: 20, fetchImpl: timeoutFetch }), {
+    ok: false,
+    message: '模型服务响应超时',
+  });
+});

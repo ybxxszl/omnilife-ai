@@ -18,7 +18,7 @@ Your all-in-one personal AI hub for life and work.
 
 1. 数据库：本地开发默认使用 nucboxg3 上的 PostgreSQL 实例（库 `omnilife`、角色 `ai`，经 Tailscale 访问，连接串只写在 `apps/api/.env`，详见[使用手册 §3.2](HELP.md)）；如需自备实例，启动 PostgreSQL 16+ 并首次建库：`CREATE DATABASE omnilife;`。
 2. 准备本地配置（真实 env 文件已被 `.gitignore` 忽略，请勿提交）：
-   - `cp apps/api/.env.example apps/api/.env`，填写 `ADMIN_PASSWORD`（8–128 字符）；本地 http 保持 `COOKIE_SECURE=false`。
+   - `cp apps/api/.env.example apps/api/.env`，填写 `ADMIN_PASSWORD`（8–128 字符），并用 `openssl rand -base64 32` 生成 `MODEL_KEY_ENCRYPTION_KEY` 填入（模型 API Key 加密主密钥，必填）；本地 http 保持 `COOKIE_SECURE=false`。
    - `cp apps/web/.env.example apps/web/.env.local`，保持 `APP_ORIGIN` 与 API 一致且与浏览器访问地址的源完全相同。
 3. 迁移：`pnpm --filter @omnilife/api exec prisma migrate deploy`（Prisma 读取 `apps/api/.env`）。
 4. 启动 API：`pnpm --filter @omnilife/api build && pnpm --filter @omnilife/api start`（读取 `apps/api/.env`，默认端口 3001）。

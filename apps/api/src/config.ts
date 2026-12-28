@@ -6,6 +6,8 @@ export interface AppConfig {
   trustProxy: boolean;
   loginRateLimitMax: number;
   loginRateLimitWindowSec: number;
+  /** 模型配置 API Key 加密主密钥（AES-256-GCM，base64 编码的 32 字节，D-024）。 */
+  modelKeyEncryptionKey: Buffer;
   adminUsername?: string;
   adminPassword?: string;
 }
@@ -60,6 +62,27 @@ export function parseAppOrigin(raw: string): string {
   return url.origin;
 }
 
+const MODEL_KEY_BYTES = 32;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** 解析模型配置加密主密钥：必填，base64 编码的 32 字节（D-024）；错误信息只提变量名，不回显取值。 */
+export function parseModelKeyEncryptionKey(raw: string | undefined): Buffer {
+  if (!raw) {
+    throw new ConfigError(
+      'MODEL_KEY_ENCRYPTION_KEY 缺失：必须配置为 base64 编码的 32 字节密钥（可用 openssl rand -base64 32 生成）',
+    );
+  }
+  const value = raw.trim();
+  if (!BASE64_PATTERN.test(value)) {
+    throw new ConfigError('MODEL_KEY_ENCRYPTION_KEY 必须为 base64 编码的 32 字节密钥');
+  }
+  const key = Buffer.from(value, 'base64');
+  if (key.length !== MODEL_KEY_BYTES) {
+    throw new ConfigError('MODEL_KEY_ENCRYPTION_KEY 必须为 base64 编码的 32 字节密钥');
+  }
+  return key;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl || !/^postgres(ql)?:\/\//.test(databaseUrl)) {
@@ -79,6 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       'LOGIN_RATE_LIMIT_WINDOW_SEC',
       env.LOGIN_RATE_LIMIT_WINDOW_SEC ?? DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SEC,
     ),
+    modelKeyEncryptionKey: parseModelKeyEncryptionKey(env.MODEL_KEY_ENCRYPTION_KEY),
     adminUsername: env.ADMIN_USERNAME,
     adminPassword: env.ADMIN_PASSWORD,
   };

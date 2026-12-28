@@ -46,6 +46,9 @@ export interface TestContext {
   close(): Promise<void>;
 }
 
+/** 测试用模型 Key 加密主密钥（32 字节全 7 的 base64；与生产无关）。 */
+export const TEST_MODEL_KEY = Buffer.alloc(32, 7).toString('base64');
+
 const DEFAULT_ENV: Record<string, string> = {
   APP_ORIGIN: 'http://localhost:3000',
   ADMIN_USERNAME: 'admin',
@@ -54,6 +57,7 @@ const DEFAULT_ENV: Record<string, string> = {
   TRUST_PROXY: 'false',
   LOGIN_RATE_LIMIT_MAX: '10',
   LOGIN_RATE_LIMIT_WINDOW_SEC: '900',
+  MODEL_KEY_ENCRYPTION_KEY: TEST_MODEL_KEY,
 };
 
 export async function startTestApp(

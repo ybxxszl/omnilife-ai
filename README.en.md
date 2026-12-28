@@ -18,7 +18,7 @@ Prerequisites: Node >= 22.9 (`--env-file-if-exists` is used by the API start scr
 
 1. Database: local development uses the PostgreSQL instance on nucboxg3 by default (database `omnilife`, role `ai`, reached over Tailscale; the connection string lives only in `apps/api/.env` — see [HELP.en.md](HELP.en.md), §3.2). To use your own instance instead, start PostgreSQL 16+ and create the database once: `CREATE DATABASE omnilife;`.
 2. Prepare local config (real env files are gitignored — never commit them):
-   - `cp apps/api/.env.example apps/api/.env`, then set `ADMIN_PASSWORD` (8–128 chars); keep `COOKIE_SECURE=false` for local http.
+   - `cp apps/api/.env.example apps/api/.env`, then set `ADMIN_PASSWORD` (8–128 chars) and generate `MODEL_KEY_ENCRYPTION_KEY` with `openssl rand -base64 32` (required master key for encrypting the model API key); keep `COOKIE_SECURE=false` for local http.
    - `cp apps/web/.env.example apps/web/.env.local`, keep `APP_ORIGIN` identical to the API one and to the origin you open in the browser.
 3. Migrate: `pnpm --filter @omnilife/api exec prisma migrate deploy` (Prisma reads `apps/api/.env`).
 4. Start API: `pnpm --filter @omnilife/api build && pnpm --filter @omnilife/api start` (reads `apps/api/.env`, default port 3001).

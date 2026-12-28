@@ -9,7 +9,11 @@ import { AuthService } from './auth/auth.service';
 import { OriginGuard } from './auth/origin.guard';
 import { PasswordHasher } from './auth/password';
 import { LoginRateLimiter } from './auth/rate-limiter';
+import { ChatController } from './chat/chat.controller';
+import { ChatService } from './chat/chat.service';
 import { HealthController } from './health.controller';
+import { ModelConfigController } from './model-config/model-config.controller';
+import { ModelConfigService } from './model-config/model-config.service';
 import { PrismaService } from './prisma.service';
 import { APP_CONFIG, DUMMY_HASH, LOGIN_RATE_LIMITER, PASSWORD_HASHER } from './tokens';
 import { WorkspaceController } from './workspace.controller';
@@ -26,7 +30,13 @@ export class AppModule {
   static forRoot(deps: AppModuleDeps): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, WorkspaceController],
+      controllers: [
+        HealthController,
+        AuthController,
+        WorkspaceController,
+        ModelConfigController,
+        ChatController,
+      ],
       providers: [
         { provide: APP_CONFIG, useValue: deps.config },
         { provide: PrismaService, useValue: deps.prisma },
@@ -41,6 +51,8 @@ export class AppModule {
             ),
         },
         AuthService,
+        ModelConfigService,
+        ChatService,
         OriginGuard,
         AuthGuard,
         // 顺序：先 Origin/CSRF 校验，再鉴权（默认拒绝）

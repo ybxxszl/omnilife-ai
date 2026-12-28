@@ -1,5 +1,6 @@
-// OmniLife AI 第一阶段域一数据模型（REQ-20261227-account-workspace）
+// OmniLife AI 数据模型
 // 约定：全库最多 1 个 Workspace（主键固定 "personal"）+ 1 个 User；域二业务表必须含必填 workspaceId 外键（D-017）。
+// 域二「AI 对话中心」：ModelConfig（每空间一份，API Key 加密存储）、Conversation、Message（REQ-20261228-chat-hub）。
 
 generator client {
   provider = "prisma-client-js"
@@ -11,10 +12,13 @@ datasource db {
 }
 
 model Workspace {
-  id        String   @id
-  name      String   @default("个人空间")
-  createdAt DateTime @default(now())
-  user      User?
+  id            String         @id
+  name          String         @default("个人空间")
+  createdAt     DateTime       @default(now())
+  user          User?
+  modelConfig   ModelConfig?
+  conversations Conversation[]
+  messages      Message[]
 }
 
 model User {
@@ -39,4 +43,50 @@ model AuthSession {
   user User @relation(fields: [userId], references: [id])
 
   @@index([userId])
+}
+
+enum MessageRole {
+  user
+  assistant
+}
+
+model ModelConfig {
+  id           String    @id @default(uuid())
+  workspaceId  String    @unique
+  baseUrl      String
+  apiKeyCipher String
+  apiKeyMasked String
+  model        String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+model Conversation {
+  id          String    @id @default(uuid())
+  workspaceId String
+  title       String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  messages  Message[]
+
+  @@index([workspaceId, updatedAt])
+}
+
+model Message {
+  id             String      @id @default(uuid())
+  conversationId String
+  workspaceId    String
+  role           MessageRole
+  content        String
+  createdAt      DateTime    @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@index([workspaceId])
 }
