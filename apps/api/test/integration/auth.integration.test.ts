@@ -96,6 +96,8 @@ test('场景 2：初始化校验、并发仅生效一次、已初始化后环境
   const prisma = new PrismaService();
   await prisma.$connect();
   const hasher = createPasswordHasher();
+  let createdUsername = 'admin';
+  let createdPassword = 'init-pass-1234';
   try {
     await assert.rejects(
       ensureAdminInitialized(prisma, { adminPassword: 'init-pass-1234' }, hasher),
@@ -128,6 +130,11 @@ test('场景 2：初始化校验、并发仅生效一次、已初始化后环境
     assert.equal(await prisma.workspace.count(), 1);
     assert.equal(await prisma.user.count(), 1);
 
+    // 并发胜者不确定：按实际入库账号与对应密码继续后续“已初始化后”断言
+    const created = await prisma.user.findFirstOrThrow({ select: { username: true } });
+    createdUsername = created.username;
+    createdPassword = created.username === 'admin' ? 'init-pass-1234' : 'other-pass-1234';
+
     // 已初始化后再次调用：不覆盖已存在密码
     const again = await ensureAdminInitialized(
       prisma,
@@ -140,19 +147,19 @@ test('场景 2：初始化校验、并发仅生效一次、已初始化后环境
   }
 
   // 已初始化后启动（环境变量带不同密码）：正常启动、旧密码可登录、新密码无效
-  const ctx = await startTestApp({ ADMIN_PASSWORD: 'changed-pass-9999' });
+  const ctx = await startTestApp({ ADMIN_USERNAME: createdUsername, ADMIN_PASSWORD: 'changed-pass-9999' });
   try {
-    const login = await loginAsAdmin(ctx);
+    const login = await loginAsAdmin(ctx, { username: createdUsername, password: createdPassword });
     assert.equal(login.res.status, 200);
 
     const wrong = await request(ctx, 'POST', '/auth/login', {
-      body: { username: 'admin', password: 'changed-pass-9999' },
+      body: { username: createdUsername, password: 'changed-pass-9999' },
     });
     assert.equal(wrong.status, 401);
 
     // 重新启动（换掉环境变量）后已有会话仍有效
     await ctx.close();
-    const second = await startTestApp({ ADMIN_PASSWORD: 'another-pass-8888' });
+    const second = await startTestApp({ ADMIN_USERNAME: createdUsername, ADMIN_PASSWORD: 'another-pass-8888' });
     try {
       const me = await request(second, 'GET', '/auth/me', { cookie: cookiePair(login.setCookie) });
       assert.equal(me.status, 200);

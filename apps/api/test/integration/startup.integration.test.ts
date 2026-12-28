@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -38,11 +40,12 @@ function runMain(overrides: Record<string, string | undefined> = {}): {
 }
 
 test('进程级启动失败：缺少 DATABASE_URL 或 APP_ORIGIN 时非零退出并指明变量', () => {
-  const noDatabase = runMain({ DATABASE_URL: undefined });
+  // 传空串而非删除变量：@prisma/client 导入时会自动把 apps/api/.env 注入缺失键，空串可阻止注入并触发“缺失”分支
+  const noDatabase = runMain({ DATABASE_URL: '' });
   assert.equal(noDatabase.status, 1);
   assert.match(noDatabase.output, /DATABASE_URL/);
 
-  const noOrigin = runMain({ APP_ORIGIN: undefined });
+  const noOrigin = runMain({ APP_ORIGIN: '' });
   assert.equal(noOrigin.status, 1);
   assert.match(noOrigin.output, /APP_ORIGIN/);
 });
@@ -51,7 +54,8 @@ test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出�
   await resetDatabase();
 
   const secret = `startup-secret-${Date.now()}`;
-  const noUsername = runMain({ ADMIN_PASSWORD: secret });
+  // 同上：空串阻止 Prisma 自动加载 apps/api/.env 中的 ADMIN_USERNAME
+  const noUsername = runMain({ ADMIN_USERNAME: '', ADMIN_PASSWORD: secret });
   assert.equal(noUsername.status, 1);
   assert.match(noUsername.output, /ADMIN_USERNAME/);
   assert.equal(noUsername.output.includes(secret), false, '启动输出不得回显 ADMIN_PASSWORD');
@@ -81,4 +85,42 @@ test('进程级启动失败：数据库不可达时非零退出且不泄露连�
   assert.equal(result.status, 1);
   assert.match(result.output, /数据库连接失败/);
   assert.equal(result.output.includes('super-db-password'), false, '启动输出不得泄露数据库密码');
+});
+
+test('start 脚本约定读取包内 .env，且 --env-file-if-exists 机制可用', () => {
+  const pkg = JSON.parse(readFileSync(path.join(API_ROOT, 'package.json'), 'utf8')) as {
+    scripts?: Record<string, string>;
+  };
+  const startScript = pkg.scripts?.start ?? '';
+  assert.match(startScript, /(^|\s)--env-file-if-exists=\.env(\s|$)/, 'start 脚本应读取包内 .env');
+  assert.match(startScript, /dist\/main\.js\s*$/, 'start 脚本应启动 dist/main.js');
+
+  // 机制验证：临时 env 文件里的 DATABASE_URL 生效并进入数据库连接失败分支（不依赖本机 apps/api/.env）
+  const dir = mkdtempSync(path.join(tmpdir(), 'omnilife-startup-'));
+  const envFile = path.join(dir, '.env');
+  writeFileSync(
+    envFile,
+    [
+      'DATABASE_URL=postgresql://user:super-db-password@127.0.0.1:1/omnilife_test',
+      'APP_ORIGIN=http://localhost:3000',
+      'COOKIE_SECURE=false',
+      'ADMIN_USERNAME=admin',
+      'ADMIN_PASSWORD=startup-mech-1234',
+      '',
+    ].join('\n'),
+  );
+  try {
+    const result = spawnSync(process.execPath, [`--env-file-if-exists=${envFile}`, MAIN_JS], {
+      cwd: API_ROOT,
+      env: { PATH: process.env.PATH, HOME: process.env.HOME },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    assert.equal(result.status, 1);
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    assert.match(output, /数据库连接失败/);
+    assert.equal(output.includes('super-db-password'), false, '启动输出不得泄露数据库密码');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -11,6 +11,21 @@ Your all-in-one personal AI hub for life and work.
 - Install git hooks: `node scripts/install-hooks.mjs`.
 - Entry point for AI agents and new team members: [AGENTS.md](AGENTS.md) (Claude Code reads `CLAUDE.md`, which contains only the `@AGENTS.md` import; this file is the single source).
 
+## Local run
+
+Prerequisites: Node >= 22.9 (`--env-file-if-exists` is used by the API start script), pnpm 10, a reachable PostgreSQL 16.
+
+1. Start PostgreSQL 16 (skip if a local instance is ready) and create the database once: `CREATE DATABASE omnilife;`.
+2. Prepare local config (real env files are gitignored — never commit them):
+   - `cp apps/api/.env.example apps/api/.env`, then set `ADMIN_PASSWORD` (8–128 chars); keep `COOKIE_SECURE=false` for local http.
+   - `cp apps/web/.env.example apps/web/.env.local`, keep `APP_ORIGIN` identical to the API one and to the origin you open in the browser.
+3. Migrate: `pnpm --filter @omnilife/api exec prisma migrate deploy` (Prisma reads `apps/api/.env`).
+4. Start API: `pnpm --filter @omnilife/api build && pnpm --filter @omnilife/api start` (reads `apps/api/.env`, default port 3001).
+5. Start Web: `pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start` (reads `apps/web/.env.local`, default port 3000; the rewrite target is fixed at build time, so rebuild after changing `API_INTERNAL_URL`).
+6. Open `http://localhost:3000` and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
+
+Notes: explicitly passed environment variables take precedence over `.env`; optional variables (`API_PORT`, `TRUST_PROXY`, `LOGIN_RATE_LIMIT_*`, etc.) are documented in `apps/api/.env.example`; the full env contract is in [REQ-20261227-account-workspace §3](docs/交付/REQ-20261227-account-workspace.md) (Chinese).
+
 ## Engineering system
 
 This project was initialized with the AI engineering baseline `ai-eng-baseline@0.7.0`, including:

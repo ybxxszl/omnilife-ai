@@ -11,6 +11,21 @@ Your all-in-one personal AI hub for life and work.
 - 安装 git 钩子：`node scripts/install-hooks.mjs`。
 - AI 代理与新成员入口：[AGENTS.md](AGENTS.md)（Claude Code 读取的 `CLAUDE.md` 只有一行 `@AGENTS.md` 导入，正文只有这一份）。
 
+## 本地运行
+
+前置：Node ≥ 22.9（API 启动使用 `--env-file-if-exists`）、pnpm 10、可用的 PostgreSQL 16。
+
+1. 启动 PostgreSQL 16（本地已有实例可跳过），首次建库：`CREATE DATABASE omnilife;`。
+2. 准备本地配置（真实 env 文件已被 `.gitignore` 忽略，请勿提交）：
+   - `cp apps/api/.env.example apps/api/.env`，填写 `ADMIN_PASSWORD`（8–128 字符）；本地 http 保持 `COOKIE_SECURE=false`。
+   - `cp apps/web/.env.example apps/web/.env.local`，保持 `APP_ORIGIN` 与 API 一致且与浏览器访问地址的源完全相同。
+3. 迁移：`pnpm --filter @omnilife/api exec prisma migrate deploy`（Prisma 读取 `apps/api/.env`）。
+4. 启动 API：`pnpm --filter @omnilife/api build && pnpm --filter @omnilife/api start`（读取 `apps/api/.env`，默认端口 3001）。
+5. 启动 Web：`pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start`（读取 `apps/web/.env.local`，默认端口 3000；rewrite 目标随构建固化，改 `API_INTERNAL_URL` 后需重新 build）。
+6. 浏览器打开 `http://localhost:3000`，用 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录。
+
+补充：命令行显式传入的同名环境变量优先于 `.env`；`API_PORT`、`TRUST_PROXY`、`LOGIN_RATE_LIMIT_*` 等可选变量及说明见 `apps/api/.env.example`，环境变量完整契约见 [REQ-20261227-account-workspace §3](docs/交付/REQ-20261227-account-workspace.md)。
+
 ## 工程体系
 
 本项目采用 AI 工程基线 `ai-eng-baseline@0.7.0` 初始化，包含：
