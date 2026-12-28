@@ -15,86 +15,71 @@ export default async function HomePage() {
   const initial = me.user.username.trim().charAt(0) || '?';
 
   return (
-    <main className="app-shell">
-      <header className="app-header">
-        <div className="brand-lockup">
-          <BrandMark size={34} />
-          <span className="brand-name">
-            OmniLife <em>AI</em>
+    <main className="home">
+      <nav className="home-nav">
+        <div className="brand">
+          <BrandMark size={26} />
+          <span>
+            OmniLife <i>AI</i>
           </span>
         </div>
-
-        <div className="app-header__right">
-          <div className="user-chip">
-            <span className="avatar" aria-hidden="true">
-              {initial}
-            </span>
-            <span className="user-chip__name">{me.user.username}</span>
-          </div>
+        <div className="right">
+          <span className="who">
+            你好，<b>{me.user.username}</b>
+          </span>
           <LogoutButton />
         </div>
-      </header>
+      </nav>
 
-      <div className="app-main">
-        <section className="dash-head rise">
-          <p className="eyebrow">Overview</p>
-          <h1 className="dash-title">欢迎回来，{me.user.username}</h1>
-          <p className="dash-sub">这是你的个人空间概览 —— 一切从这里开始。</p>
+      <div className="home-main">
+        <section className="home-head">
+          <p className="overline">Overview — 个人空间概览</p>
+          <h1>
+            欢迎回来，<em>{me.user.username}</em>。
+          </h1>
+          <p className="sub">今天也由一个安静的空间开始。</p>
         </section>
 
-        <div className="dash-grid">
-          <article className="card card--hero rise rise-1">
-            <div className="orbit" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </div>
-
-            <p className="card-kicker">个人空间</p>
-            <h2 className="workspace-name">{me.workspace.name}</h2>
-            <p className="card-desc">你的数据、偏好与能力都归属于这个空间。</p>
-
-            <div className="card-foot">
-              <span className="pill">
-                <span className="pill-dot" aria-hidden="true" />
-                当前空间
-              </span>
-              <span className="id-tag" title={me.workspace.id}>
-                ID · {me.workspace.id}
-              </span>
+        <div className="home-grid">
+          <article className="entry">
+            <p className="idx">
+              <b>01</b> 个人空间
+            </p>
+            <h2>{me.workspace.name}</h2>
+            <p className="desc">你的数据、偏好与能力都归属于这个空间，不必担心它们流向别处。</p>
+            <div className="tags">
+              <span className="tag">● 当前空间</span>
+              <span className="id">ID · {me.workspace.id}</span>
             </div>
           </article>
 
-          <article className="card rise rise-2">
-            <div className="account-head">
-              <span className="avatar avatar--lg" aria-hidden="true">
+          <article className="entry">
+            <p className="idx">
+              <b>02</b> 账号
+            </p>
+            <div className="who-row">
+              <span className="avatar" aria-hidden="true">
                 {initial}
               </span>
-              <div>
-                <p className="card-kicker">账号</p>
-                <h2 className="account-name">{me.user.username}</h2>
-              </div>
+              <b>{me.user.username}</b>
             </div>
-
-            <dl className="info-list">
-              <div className="info-row">
+            <dl>
+              <div>
                 <dt>登录方式</dt>
                 <dd>密码登录</dd>
               </div>
-              <div className="info-row">
+              <div>
                 <dt>会话状态</dt>
-                <dd>
-                  <span className="status-dot" aria-hidden="true" />
-                  已登录
-                </dd>
+                <dd className="ok">已登录</dd>
               </div>
             </dl>
           </article>
         </div>
       </div>
 
-      <footer className="app-footer">
-        <p>OmniLife AI · 生活与工作的全能个人 AI 中枢</p>
+      <footer className="home-foot">
+        <span>OmniLife AI — 生活与工作的全能个人 AI 中枢</span>
+        <span>EST. 2026</span>
       </footer>
     </main>
   );

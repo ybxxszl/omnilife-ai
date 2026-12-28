@@ -24,54 +24,42 @@ export default async function LoginPage(props: {
   const target = sanitizeRedirect(rawRedirect, appOrigin);
 
   return (
-    <main className="auth-shell">
-      <section className="auth-brand" aria-label="OmniLife AI">
-        <div className="brand-lockup">
-          <BrandMark size={42} />
-          <span className="brand-name">
-            OmniLife <em>AI</em>
+    <main className="login">
+      <section className="login-brand" aria-label="OmniLife AI">
+        <div className="topline">
+          <BrandMark size={26} />
+          <span>
+            OmniLife <i>AI</i>
           </span>
+          <span className="no">NO. 01 — 2026</span>
         </div>
 
-        <div className="auth-brand__mid">
-          <p className="eyebrow">Personal AI Hub</p>
-          <p className="auth-headline">
-            生活与工作，
+        <div>
+          <p className="kicker">A quiet home for your days</p>
+          <h1>
+            把生活与工作，
             <br />
-            收进同一个空间。
-          </p>
-          <p className="auth-copy">
-            OmniLife AI 是你的全能个人 AI 中枢 —— 把每一天的琐碎与重要，安放在一个由你掌控的空间里。
-          </p>
+            收进<em>同一个</em>空间。
+          </h1>
+          <p className="lede">不喧哗、不追踪、不替你决定。只把你每天的琐碎与重要，安静地放在一处。</p>
         </div>
 
-        <p className="auth-meta">单用户 · 自托管 · 数据由你掌控</p>
-
-        <div className="orbit auth-orbit" aria-hidden="true">
-          <span />
-          <span />
-          <span />
+        <div className="foot">
+          <span>单用户</span>
+          <span>自托管</span>
+          <span>数据由你掌控</span>
         </div>
       </section>
 
-      <section className="auth-panel">
-        <div className="auth-card rise">
-          <div className="auth-card__mobile-brand">
-            <BrandMark size={34} />
-            <span className="brand-name">
-              OmniLife <em>AI</em>
-            </span>
-          </div>
-
-          <p className="eyebrow">Welcome back</p>
-          <h1 className="auth-title">欢迎回来</h1>
-          <p className="auth-sub">使用管理员账号登录，进入你的个人空间。</p>
-
+      <div className="login-form-wrap">
+        <div className="form">
+          <p className="eyebrow">Sign in</p>
+          <h2 className="title">欢迎回来</h2>
+          <p className="hint">使用管理员账号继续</p>
           <LoginForm target={target} />
+          <p className="fine">会话保持 7 天 · Cookie 仅用于登录</p>
         </div>
-
-        <p className="auth-footnote">© {new Date().getFullYear()} OmniLife AI</p>
-      </section>
+      </div>
     </main>
   );
 }

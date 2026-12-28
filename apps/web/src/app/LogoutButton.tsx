@@ -15,7 +15,7 @@ export function LogoutButton() {
   }
 
   return (
-    <button type="button" className="btn btn--ghost" onClick={logout} disabled={busy} aria-busy={busy}>
+    <button type="button" className="logout" onClick={logout} disabled={busy} aria-busy={busy}>
       {busy ? '退出中…' : '退出登录'}
     </button>
   );

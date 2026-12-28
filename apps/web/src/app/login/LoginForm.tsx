@@ -104,7 +104,7 @@ export function LoginForm({ target }: { target: string }) {
         </div>
       ) : null}
 
-      <button type="submit" className="btn btn--primary" disabled={submitting} aria-busy={submitting}>
+      <button type="submit" className="submit" disabled={submitting} aria-busy={submitting}>
         {submitting ? (
           <>
             <span className="spinner" aria-hidden="true" />
@@ -113,15 +113,7 @@ export function LoginForm({ target }: { target: string }) {
         ) : (
           <>
             登录
-            <svg className="btn__arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M3 8h9.5M8.5 4l3.8 4-3.8 4"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
+            <span aria-hidden="true">→</span>
           </>
         )}
       </button>
