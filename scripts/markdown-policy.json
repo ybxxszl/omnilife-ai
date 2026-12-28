@@ -164,6 +164,11 @@
       "path": ".workbuddy/memory/2026-12-28.md",
       "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
       "approval": "APPROVAL-USER-20261228-WORKBUDDY"
+    },
+    {
+      "path": "docs/交付/BUG-20261228-dev-web-stale-next.md",
+      "purpose": "域二交付后缺陷修复记录：next dev 与生产构建共用 .next 导致模块缺失（本地开发脚本守卫）",
+      "approval": "APPROVAL-USER-20261228-DEVWEB"
     }
   ]
 }
