@@ -21,6 +21,7 @@
 ## 质量门禁
 
 - 全量门禁：`node scripts/gate.mjs`；快速门禁：`node scripts/gate.mjs --quick`；阶段命令见 `ai-eng.config.json` 的 `gate.stages`。
+- 默认不跑全量门禁：日常验证只执行快速门禁 `node scripts/gate.mjs --quick`；全量门禁（含集成测试与 E2E，需 PostgreSQL 测试库）仅在用户明确说明时运行。未运行的全量阶段按上一条如实写“未运行”，推送后由 CI（`.github/workflows/ci.yml`）执行全量门禁。
 - 任何角色、任何批次都不豁免门禁；未执行的检查必须如实写“未运行”，不得推定通过。
 - 过时口径与时效检查 `scripts/check-doc-policy.mjs` 与 Markdown 新增审批 `scripts/check-md-approval.mjs` 是硬门禁：新增 Markdown 必须先在 `scripts/markdown-policy.json` 登记，并先单独把登记合入主干（或在主干单独提交该登记），再在分支/PR 新增文件。
 - 踩坑台账 `scripts/check-pitfalls.mjs` 是硬门禁：台账条目必须编号连续不复用、字段齐全、状态与所在分区一致。
