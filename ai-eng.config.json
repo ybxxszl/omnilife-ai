@@ -105,6 +105,8 @@
       "roots": [
         "README.md",
         "README.en.md",
+        "HELP.md",
+        "HELP.en.md",
         "AGENTS.md",
         "CLAUDE.md",
         ".claude/agents",

@@ -6,6 +6,7 @@ Your all-in-one personal AI hub for life and work.
 
 ## Getting started
 
+- User guide: [HELP.en.md](HELP.en.md) (Chinese: [HELP.md](HELP.md)), covering environment, configuration, startup, testing and troubleshooting.
 - Dependencies and commands: see `package.json` and `ai-eng.config.json`.
 - Local verification: `node scripts/gate.mjs --quick` (quick) / `node scripts/gate.mjs` (full).
 - Install git hooks: `node scripts/install-hooks.mjs`.

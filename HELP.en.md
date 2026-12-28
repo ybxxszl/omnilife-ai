@@ -1,0 +1,218 @@
+# OmniLife AI User Guide
+
+> A practical handbook for users and local developers: prerequisites, configuration, startup, daily use, testing and troubleshooting.
+> Chinese version: [HELP.md](HELP.md) | Project overview: [README.en.md](README.en.md) | Contributor and AI-agent conventions: [AGENTS.md](AGENTS.md) (Chinese)
+
+## 1. What this is / Current capabilities
+
+OmniLife AI is a single-user, self-hosted personal AI hub (Stage 1 scope: [technical status](docs/现状/技术现状.md), Chinese). The implemented **domain 1 "Account & Personal Workspace"** provides:
+
+- Automatic admin bootstrap on an empty database, login / logout and session management (DB session table + HttpOnly cookie)
+- Default-deny authentication guard with a public allowlist (login, logout, health)
+- Login failure rate limiting, unified error responses, Origin / CSRF checks
+- Web login page `/login` and personal workspace home `/`
+
+Domain 2 "AI Chat Center" has not been started yet; there are no chat or model configuration features.
+
+## 2. Requirements
+
+| Component | Requirement | Notes |
+| --- | --- | --- |
+| Node.js | >= 22.9 | The API `start` script uses `node --env-file-if-exists` (declared via root `package.json` `engines`) |
+| pnpm | 10 | Root `package.json` sets `packageManager` to `pnpm@10.0.0` |
+| PostgreSQL | 16 | A local instance or a Docker container |
+| Docker (optional) | — | Only for quickly running a local database; no Dockerfile / compose file yet |
+
+## 3. First-time setup (local)
+
+### 3.1 Install dependencies
+
+From the repository root:
+
+```bash
+pnpm install --frozen-lockfile
+```
+
+### 3.2 Prepare the database
+
+Start PostgreSQL 16 with Docker and create the database:
+
+```bash
+docker run -d --name omnilife-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16-alpine
+docker exec omnilife-pg psql -U postgres -c "CREATE DATABASE omnilife;"
+```
+
+With an existing local PostgreSQL, just run `CREATE DATABASE omnilife;` and adjust `DATABASE_URL` below.
+
+### 3.3 Prepare local configuration
+
+```bash
+cp apps/api/.env.example apps/api/.env
+cp apps/web/.env.example apps/web/.env.local
+```
+
+- `apps/api/.env`:
+  - Required: `DATABASE_URL`, `APP_ORIGIN` (public origin of the web app, e.g. `http://localhost:3000`)
+  - Required on first start with an empty database: `ADMIN_USERNAME`, `ADMIN_PASSWORD` (8–128 characters, not all whitespace)
+  - For local http development: `COOKIE_SECURE=false` (default `true`)
+- `apps/web/.env.local`:
+  - `APP_ORIGIN` must exactly match the API value and the origin in the browser address bar (scheme + host + port; `localhost` and `127.0.0.1` are different origins)
+  - `API_INTERNAL_URL` points to the API (default `http://127.0.0.1:3001`)
+- Real `.env` / `.env.local` files are gitignored — **never commit them**. Field documentation lives in [apps/api/.env.example](apps/api/.env.example) and [apps/web/.env.example](apps/web/.env.example).
+
+### 3.4 Migrate, build and start
+
+```bash
+# 1. Apply database migrations (Prisma reads apps/api/.env)
+pnpm --filter @omnilife/api exec prisma migrate deploy
+
+# 2. Build and start the API (default port 3001, reads apps/api/.env)
+pnpm --filter @omnilife/api build
+pnpm --filter @omnilife/api start
+
+# 3. In another terminal: build and start the web app (default port 3000, reads apps/web/.env.local)
+pnpm --filter @omnilife/web build
+pnpm --filter @omnilife/web start
+```
+
+- On success the API logs `OmniLife API 已启动：端口 3001` (API started on port 3001). The first start on an empty database also logs `管理员初始化完成：已创建个人空间与管理员账号`.
+- Health check:
+
+  ```bash
+  curl http://127.0.0.1:3001/api/health   # {"status":"ok"}
+  ```
+
+- Build before start; the API has no hot reload, so rebuild after code changes.
+- The web app's `/api/*` rewrite target is fixed at build time: after changing `API_INTERNAL_URL`, run `pnpm --filter @omnilife/web build` again before starting.
+- Changing ports: set `API_PORT` for the API (in `apps/api/.env` or via the command line); for the web app use `PORT=3100 pnpm --filter @omnilife/web start` or `next start -p 3100` — do not put `PORT` into `apps/web/.env.local`.
+- For frontend development, `pnpm --filter @omnilife/web dev` can replace the web build + start steps.
+
+### 3.5 Sign in and use
+
+1. Open `http://localhost:3000/`; unauthenticated visits redirect to `/login?redirect=%2F`.
+2. Sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD`.
+3. After signing in you land on the personal workspace home showing your username and "个人空间"; use "退出登录" (log out) to sign out.
+4. After logout, visiting `/` again returns to the login page; multiple concurrent sessions for the same account are allowed.
+
+Session rules: absolute expiry 7 days, idle timeout 24 hours, sliding renewal throttled to one DB write per 5 minutes of activity; cookie name `omnilife_session` with `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` by default for production HTTPS (set `COOKIE_SECURE=false` for local http).
+
+## 4. Configuration reference
+
+### 4.1 API environment variables (`apps/api/.env`)
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Yes | — | PostgreSQL connection string (`postgresql://...`) |
+| `APP_ORIGIN` | Yes | — | Public origin of the web app, `http(s)://host[:port]` only, no path, query or hash |
+| `ADMIN_USERNAME` | First start on empty DB | — | Initial admin username (1–64 chars, non-empty after trim, no control chars) |
+| `ADMIN_PASSWORD` | First start on empty DB | — | Initial admin password (8–128 chars, not all whitespace); changing it later has no effect |
+| `API_PORT` | No | `3001` | API listen port (positive integer) |
+| `COOKIE_SECURE` | No | `true` | `true` / `false`; whether the session cookie carries `Secure`; set `false` only for local http development |
+| `TRUST_PROXY` | No | `false` | `true` / `false`; when `true`, uses the rightmost `X-Forwarded-For` entry as client IP (single trusted proxy only) |
+| `LOGIN_RATE_LIMIT_MAX` | No | `10` | Maximum failed logins per rate-limit window |
+| `LOGIN_RATE_LIMIT_WINDOW_SEC` | No | `900` | Rate-limit window length in seconds |
+
+### 4.2 Web environment variables (`apps/web/.env.local`)
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `APP_ORIGIN` | Yes (runtime) | — | Same value as the API's `APP_ORIGIN`; used to validate post-login redirect targets; missing or mismatched values make redirects fall back to `/` |
+| `API_INTERNAL_URL` | No | `http://127.0.0.1:3001` | API address for server-side requests and the `/api/*` rewrite; the rewrite is fixed at build time, so rebuild after changes |
+
+`PORT` is set by the start command or process environment (default 3000) and should not be placed in `.env.local`.
+
+### 4.3 Precedence and notes
+
+- Environment variables passed explicitly on the command line or process take precedence over same-named entries in `.env`.
+- The API starts with `--env-file-if-exists=.env`: when no `.env` exists it prints `.env not found. Continuing without it.` and then fails with the usual missing-variable error and exit code 1.
+- `prisma migrate deploy` reads `apps/api/.env`; any process that imports `@prisma/client` also loads that file automatically (keep this in mind when tracing configuration sources; see pitfall #7 in the [pitfall ledger](docs/台账/踩坑台账.md), Chinese).
+
+## 5. API and error conventions (current version)
+
+Public endpoints (no login required): `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/health`; all other endpoints require authentication.
+
+| Method and path | Auth | Description |
+| --- | --- | --- |
+| `POST /api/auth/login` | Public | Body `{ username, password }`; 200 on success and sets the session cookie |
+| `POST /api/auth/logout` | Public (idempotent) | 204 and clears the cookie; repeated calls also return 204 |
+| `GET /api/auth/me` | Required | Returns `{ user, workspace }` |
+| `GET /api/workspace/summary` | Required (placeholder) | Returns `{ workspace }`; only for route-level auth verification, carries no business logic |
+| `GET /api/health` | Public | Returns `{ "status": "ok" }` |
+
+Errors share the shape `{ "code": "...", "message": "..." }`:
+
+| HTTP | code | When |
+| --- | --- | --- |
+| 400 | `VALIDATION_ERROR` | Missing/invalid/oversized fields, malformed JSON, payload too large, etc. |
+| 401 | `INVALID_CREDENTIALS` | Wrong username or password (does not reveal whether the account exists) |
+| 401 | `UNAUTHENTICATED` | Not signed in, or session invalid, expired or logged out |
+| 403 | `FORBIDDEN_ORIGIN` | `Origin` of a state-changing request differs from `APP_ORIGIN` |
+| 429 | `TOO_MANY_ATTEMPTS` | Too many failed logins from the same source; includes `Retry-After` (seconds) |
+| 500 | `INTERNAL_ERROR` | Unexpected failure |
+
+Security behaviour:
+
+- Failed logins are counted per source IP (default window 15 minutes, max 10): failures 1–10 return 401, later requests in the window return 429 with `Retry-After`; a successful login clears the counter; accounts are counted uniformly (no account enumeration); counters live in single-instance memory and reset on restart.
+- State-changing requests (`POST/PUT/PATCH/DELETE`) that carry an `Origin` header must match `APP_ORIGIN` after normalization, otherwise 403; requests without `Origin` (non-browser clients) are allowed.
+- Passwords are stored as argon2id hashes; the session token only lives in the cookie and the database stores just its SHA-256 hash; logs and responses never include passwords, tokens or full cookies.
+
+## 6. Deployment notes (self-hosted)
+
+The repository does not ship a Dockerfile or compose file yet (planned for a deployment batch); deploy manually following these rules:
+
+- Use HTTPS in production, keep `COOKIE_SECURE=true` (default), and set `APP_ORIGIN` to the public https origin (e.g. `https://life.example.com`).
+- Behind a single trusted reverse proxy you may set `TRUST_PROXY=true` to use the rightmost `X-Forwarded-For` entry for rate-limiting; with the default `TRUST_PROXY=false` only the direct peer IP is used (through the web rewrite its source is the web server, making the rate limit global across clients — acceptable for a single-user setup).
+- Login rate limiting is in-process memory; it resets on restart and is independent per instance. The current design targets a single instance.
+- To upgrade: `pnpm install --frozen-lockfile` → `pnpm --filter @omnilife/api exec prisma migrate deploy` → rebuild and restart API and web.
+
+## 7. Testing and quality gates
+
+- Quick gate (no database needed): `node scripts/gate.mjs --quick` (doc checks, typecheck, unit tests)
+- Full gate (needs the PostgreSQL test database): `node scripts/gate.mjs`
+- Individual commands:
+  - `pnpm --filter @omnilife/api test:unit`
+  - `pnpm --filter @omnilife/api test:integration`
+  - `pnpm --filter @omnilife/web test:unit`
+  - `pnpm --filter @omnilife/web test:e2e` (builds both apps and starts real API / web servers on random ports)
+- Test database: defaults to `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`. Create it in the container from step 3.2 with `docker exec omnilife-pg psql -U postgres -c "CREATE DATABASE omnilife_test;"`, or pass an explicit `TEST_DATABASE_URL=...`.
+- Typecheck: `pnpm typecheck`; lint is not wired up yet (gate reports it as an explicit SKIP).
+- Gate reports are written to `.ai-eng/reports/` (gitignored).
+- Optional Git hooks: `node scripts/install-hooks.mjs` installs pre-commit (Markdown addition approval) and pre-push (quick gate).
+
+## 8. Troubleshooting
+
+| Symptom | Cause and fix |
+| --- | --- |
+| Startup fails with `DATABASE_URL 缺失或格式非法` | `apps/api/.env` is missing or not in the package directory; start via `pnpm --filter @omnilife/api start` (working directory is `apps/api`) and verify the connection-string format |
+| Output `.env not found. Continuing without it.` | Normal hint from `--env-file-if-exists` when no `.env` exists; if a missing-variable error follows, create and fill `apps/api/.env` |
+| Login always returns 401 | Check username and password; changing `ADMIN_USERNAME` / `ADMIN_PASSWORD` after the first bootstrap does not overwrite the existing credentials |
+| 403 `FORBIDDEN_ORIGIN` on login or actions | The origin in the browser (scheme + host + port) differs from `APP_ORIGIN`; `localhost` and `127.0.0.1` are different origins; behind a proxy configure the actual external origin |
+| 429 after several failed logins | Login rate limit reached; wait the number of seconds given in `Retry-After`; restarting the API resets the in-memory counter |
+| Login succeeds but the home page bounces back to login | For local http, `COOKIE_SECURE=false` is missing; or `API_INTERNAL_URL` is wrong, the API is down, or the address changed after the last build |
+| After login you always land on `/` instead of the requested page | `APP_ORIGIN` is missing or mismatched so the `redirect` check rejects the target; only same-site relative paths are accepted (`//`, absolute URLs, backslashes and control characters are rejected) |
+| Changing `API_INTERNAL_URL` has no effect | The rewrite target is fixed at `next build` time; rebuild with `pnpm --filter @omnilife/web build` |
+| Port already in use | Set `API_PORT` for the API; use `PORT=3100` or `next start -p 3100` for the web app; inspect with `lsof -iTCP:3000 -iTCP:3001 -sTCP:LISTEN -n -P` |
+| `node: bad option: --env-file-if-exists` | Node is older than 22.9; upgrade Node |
+| `pnpm install` warns about missing Prisma engines or ignored build scripts | pnpm 10 ignores dependency build scripts by default; the repo allowlists them via `pnpm.onlyBuiltDependencies` in the root `package.json`. If engines are still missing, reinstall or run `pnpm --filter @omnilife/api exec prisma generate` (pitfall #4 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
+| Prisma upgrade breaks install or gets blocked by local security software | Prisma is pinned to 6.12.0; evaluate dotenv-related dependencies before upgrading (pitfall #6 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
+| The "missing environment variable" integration test fails locally | When `apps/api/.env` exists, Prisma Client loads it automatically on import; the repo adapts to this (pitfall #7 in the [pitfall ledger](docs/台账/踩坑台账.md)). Pass explicit empty strings in similar new tests |
+
+## 9. Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `apps/api` | NestJS + Prisma API: auth, sessions, rate limiting, Origin / auth guards, startup bootstrap, migrations |
+| `apps/web` | Next.js frontend: `/login`, `/`, and the same-origin `/api/*` rewrite to the API |
+| `docs/交付` | Requirement and delivery batch records (REQ / BUG / CR) |
+| `docs/现状` | [Technical status](docs/现状/技术现状.md), [journey map](docs/现状/旅程地图.md) |
+| `docs/规则` | [Delivery process](docs/规则/需求交付流程规范.md), [review checklist](docs/规则/审查清单.md) |
+| `docs/台账` | [Decision ledger](docs/台账/决策台账.md), [glossary](docs/台账/术语表.md), [pitfall ledger](docs/台账/踩坑台账.md) |
+| `scripts` | Gate `gate.mjs`, doc / approval / trace / pitfall check scripts, Git hooks |
+
+## 10. Related documents
+
+- [README (Chinese)](README.md) | [English README](README.en.md) | [中文使用手册](HELP.md)
+- [Technical status](docs/现状/技术现状.md)
+- [Account & personal workspace requirement and design (REQ-20261227-account-workspace)](docs/交付/REQ-20261227-account-workspace.md)
+- [Local startup configuration externalization (CR-20261228-env-config)](docs/交付/CR-20261228-env-config.md)
+- [AGENTS.md](AGENTS.md) (development and AI-agent conventions, Chinese)

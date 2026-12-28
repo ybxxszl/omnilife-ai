@@ -6,6 +6,7 @@ Your all-in-one personal AI hub for life and work.
 
 ## 快速开始
 
+- 使用手册：[HELP.md](HELP.md)（环境、配置、启动、测试与排障）；English: [HELP.en.md](HELP.en.md)。
 - 依赖与命令：见 `package.json` 与 `ai-eng.config.json`。
 - 本地校验：`node scripts/gate.mjs --quick`（快速）/ `node scripts/gate.mjs`（全量）。
 - 安装 git 钩子：`node scripts/install-hooks.mjs`。
