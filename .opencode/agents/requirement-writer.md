@@ -6,7 +6,7 @@ permissions:
     resource: "*"
     effect: deny
   - action: edit
-    resource: "docs/需求/**"
+    resource: "docs/交付/**"
     effect: allow
   - action: shell
     resource: "*"
@@ -28,8 +28,8 @@ permissions:
 
 ## 开工前必读
 
-- docs/现状/技术现状.md 中与任务相关的域；[术语表](../../docs/治理/术语表.md)与相关[决策台账](../../docs/治理/决策台账.md)条目。
-- [需求交付流程规范](../../docs/规则约束/需求交付流程规范.md)与[模板](../../docs/需求/_template.md)。
+- docs/现状/技术现状.md 中与任务相关的域；[术语表](../../docs/台账/术语表.md)与相关[决策台账](../../docs/台账/决策台账.md)条目。
+- [需求交付流程规范](../../docs/规则/需求交付流程规范.md)与[模板](../../docs/交付/_template.md)。
 - 涉及既有功能时对照代码、数据模型与测试确认“现状是什么”，但**现状不等于正确规则**。
 
 ## 怎么判定级建议

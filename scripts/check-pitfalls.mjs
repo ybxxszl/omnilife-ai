@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * 问题与规避台账检查
+ * 踩坑台账检查
  *
- * 校验 docs/治理/问题与规避.md（路径来自 ai-eng.config.json 的 paths.issues）：
+ * 校验 docs/台账/踩坑台账.md（路径来自 ai-eng.config.json 的 paths.issues）：
  * - 条目编号从 1 起连续、无重复、不复用；
  * - 每条字段齐全（环境 / 现象 / 原因 / 解法 / 已并入 / 状态）且非占位；
  * - 状态取值合法，且与所在分区一致（第一区「仍在生效」只能写规避中/未解决，第二区「已解决」只能写已解决）；
  * - 速查表引用的条目存在，且第一区每个条目都在速查表里出现（开工前只读速查即可规避）。
  *
- * 用法：node scripts/check-issues.mjs [--root <dir>]
+ * 用法：node scripts/check-pitfalls.mjs [--root <dir>]
  * 退出码：0=通过；1=台账不合规或缺失；2=参数/配置错误。
  */
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_ISSUES = 'docs/治理/问题与规避.md';
+const DEFAULT_ISSUES = 'docs/台账/踩坑台账.md';
 const REQUIRED_FIELDS = ['环境', '现象', '原因', '解法', '已并入', '状态'];
 const STATUS_VALUES = ['规避中', '未解决', '已解决'];
 const ACTIVE_STATUSES = ['规避中', '未解决'];
@@ -173,7 +173,7 @@ export function runCheck({ root, config: providedConfig = null }) {
       entries: 0,
       active: 0,
       resolved: 0,
-      violations: [{ line: 0, id: null, reason: `缺少问题与规避台账：${rel}（可执行 ai-eng upgrade / adopt 获取模板，并按 Markdown 审批流程提交）` }],
+      violations: [{ line: 0, id: null, reason: `缺少踩坑台账：${rel}（可执行 ai-eng upgrade / adopt 获取模板，并按 Markdown 审批流程提交）` }],
     };
   }
   const parsed = parseIssues(readFileSync(abs, 'utf8'));
@@ -215,21 +215,21 @@ function main() {
     process.exit(2);
   }
   if (options.help) {
-    console.log('用法：node scripts/check-issues.mjs [--root <dir>]');
+    console.log('用法：node scripts/check-pitfalls.mjs [--root <dir>]');
     return;
   }
   let result;
   try {
     result = runCheck(options);
   } catch (err) {
-    console.error(`问题与规避台账检查失败：${err.message}`);
+    console.error(`踩坑台账检查失败：${err.message}`);
     process.exit(2);
   }
   if (result.violations.length === 0) {
-    console.log(`问题与规避台账检查通过：共 ${result.entries} 条（仍在生效 ${result.active}，已解决 ${result.resolved}）。`);
+    console.log(`踩坑台账检查通过：共 ${result.entries} 条（仍在生效 ${result.active}，已解决 ${result.resolved}）。`);
     return;
   }
-  console.error(`问题与规避台账检查未通过（${result.file}）：发现 ${result.violations.length} 处问题：`);
+  console.error(`踩坑台账检查未通过（${result.file}）：发现 ${result.violations.length} 处问题：`);
   for (const v of result.violations) {
     const where = v.line > 0 ? `${v.file}:${v.line}` : result.file;
     const id = v.id != null ? ` #${v.id}` : '';

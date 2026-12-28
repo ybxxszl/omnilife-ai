@@ -3,7 +3,7 @@ description: "实现者：按已确认需求实现代码与测试并做定向自
 mode: subagent
 permissions:
   - action: edit
-    resource: "docs/需求/**"
+    resource: "docs/交付/**"
     effect: deny
   - action: edit
     resource: ".ai-eng/**"
@@ -38,7 +38,7 @@ permissions:
 ## 开工前必读（按任务取用，不整篇加载）
 
 - docs/现状/技术现状.md 中与任务相关的域；`AGENTS.md` 的硬约定与门禁命令。
-- 任务对应批次的验收场景、待确认问题答复与[决策台账](../../docs/治理/决策台账.md)。
+- 任务对应批次的验收场景、待确认问题答复与[决策台账](../../docs/台账/决策台账.md)。
 - 涉及公共件时先读其定义与全部直接调用方。
 
 ## 硬规矩

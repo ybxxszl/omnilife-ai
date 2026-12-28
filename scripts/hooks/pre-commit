@@ -1,2 +1,2 @@
 #!/bin/sh
-exec node scripts/check-markdown.mjs
+exec node scripts/check-md-approval.mjs

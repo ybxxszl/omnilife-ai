@@ -10,13 +10,14 @@
     "test:unit": "pnpm -r --if-present test:unit",
     "test:integration": "pnpm -r --if-present test:integration",
     "test:e2e": "pnpm -r --if-present test:e2e",
-    "check:claims": "node scripts/check-stale-claims.mjs",
+    "check:doc-policy": "node scripts/check-doc-policy.mjs",
     "check:docs": "node scripts/check-doc-links.mjs",
-    "check:markdown": "node scripts/check-markdown.mjs",
-    "check:trace": "node scripts/check-trace.mjs",
+    "check:md-approval": "node scripts/check-md-approval.mjs",
+    "check:req-trace": "node scripts/check-req-trace.mjs",
     "gate": "node scripts/gate.mjs",
     "gate:quick": "node scripts/gate.mjs --quick",
-    "hooks:install": "node scripts/install-hooks.mjs"
+    "hooks:install": "node scripts/install-hooks.mjs",
+    "check:pitfalls": "node scripts/check-pitfalls.mjs"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

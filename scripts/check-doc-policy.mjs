@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * 过时口径检查
+ * 文档口径与时效检查
  *
  * 扫描面向当前维护者与 AI 代理的现行文档、配置和提示词，命中已被推翻的旧口径即失败。
  * 历史决策台账、需求/设计文档中的历史记录不在扫描范围；过时口径的清单由
- * scripts/stale-claims-policy.json 维护，不散写在脚本里。
+ * scripts/doc-policy.json 维护，不散写在脚本里。
  *
- * 用法：node scripts/check-stale-claims.mjs [--root <dir>] [--policy <file>]
+ * 用法：node scripts/check-doc-policy.mjs [--root <dir>] [--policy <file>]
  * 退出码：0=无命中；1=有命中；2=策略/参数错误。
  */
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_POLICY = path.join(SCRIPT_DIR, 'stale-claims-policy.json');
+const DEFAULT_POLICY = path.join(SCRIPT_DIR, 'doc-policy.json');
 // 时效扫描默认口径：文档/条目中写 `核对日期：YYYY-MM-DD`，超过 maxAgeDays 天视为待复核
 const DEFAULT_FRESHNESS_PATTERN = '核对日期[：:]\\s*(\\d{4}-\\d{2}-\\d{2})';
 
@@ -214,32 +214,32 @@ function main() {
     process.exit(2);
   }
   if (options.help) {
-    console.log('用法：node scripts/check-stale-claims.mjs [--root <dir>] [--policy <file>]');
+    console.log('用法：node scripts/check-doc-policy.mjs [--root <dir>] [--policy <file>]');
     return;
   }
   let result;
   try {
     result = runCheck(options);
   } catch (err) {
-    console.error(`过时口径检查失败：${err.message}`);
+    console.error(`文档口径与时效检查失败：${err.message}`);
     process.exit(2);
   }
   for (const target of result.missing) console.warn(`[跳过] 策略目标不存在：${target}`);
   if (result.missingRequired.length > 0) {
-    console.error(`过时口径检查未通过：策略目标不存在（${result.missingRequired.join('、')}）。请修正 scripts/stale-claims-policy.json 的目标路径，或在确认可选后标记 optional: true。`);
+    console.error(`文档口径与时效检查未通过：策略目标不存在（${result.missingRequired.join('、')}）。请修正 scripts/doc-policy.json 的目标路径，或在确认可选后标记 optional: true。`);
     process.exit(1);
   }
   const { files, violations } = result;
   if (violations.length === 0) {
-    console.log(`过时口径检查通过：扫描 ${files.length} 个文件，0 处命中。`);
+    console.log(`文档口径与时效检查通过：扫描 ${files.length} 个文件，0 处命中。`);
     return;
   }
-  console.error(`过时口径检查未通过：扫描 ${files.length} 个文件，命中 ${violations.length} 处过时口径：`);
+  console.error(`文档口径与时效检查未通过：扫描 ${files.length} 个文件，命中 ${violations.length} 处过时口径：`);
   for (const v of violations) {
     console.error(`  ${v.file}:${v.line} [${v.patternId}] ${v.text}`);
     if (v.hint) console.error(`    → ${v.hint}`);
   }
-  console.error('请同步修正上述现行文档/配置，或在 scripts/stale-claims-policy.json 中说明豁免依据。');
+  console.error('请同步修正上述现行文档/配置，或在 scripts/doc-policy.json 中说明豁免依据。');
   process.exit(1);
 }
 

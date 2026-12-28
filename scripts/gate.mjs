@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-// git 空树对象哈希（固定值）：与 check-markdown.mjs 约定，没有更早基线时用作全量新增比对基准
+// git 空树对象哈希（固定值）：与 check-md-approval.mjs 约定，没有更早基线时用作全量新增比对基准
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 export function selectStages(config, quick) {
@@ -66,7 +66,7 @@ function shellQuote(value) {
 // 把配置里的策略路径与基线传给检查脚本（脚本本身仍可独立运行，缺省用脚本旁默认策略）
 export function augmentStageCommand(stage, { root, config, log = () => {} }) {
   let command = stage.run;
-  if (/\bcheck-markdown\.mjs\b/.test(command)) {
+  if (/\bcheck-md-approval\.mjs\b/.test(command)) {
     if (!/--policy\b/.test(command)) {
       command += ` --policy ${shellQuote(config.checks?.markdownPolicy?.policy ?? 'scripts/markdown-policy.json')}`;
     }
@@ -79,8 +79,8 @@ export function augmentStageCommand(stage, { root, config, log = () => {} }) {
       else log('[gate] 未找到可用的 Markdown 对比基线，按暂存区检查');
     }
   }
-  if (/\bcheck-stale-claims\.mjs\b/.test(command) && !/--policy\b/.test(command)) {
-    command += ` --policy ${shellQuote(config.checks?.staleClaims?.policy ?? 'scripts/stale-claims-policy.json')}`;
+  if (/\bcheck-doc-policy\.mjs\b/.test(command) && !/--policy\b/.test(command)) {
+    command += ` --policy ${shellQuote(config.checks?.staleClaims?.policy ?? 'scripts/doc-policy.json')}`;
   }
   return command;
 }

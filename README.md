@@ -13,10 +13,10 @@ Your all-in-one personal AI hub for life and work.
 
 ## 工程体系
 
-本项目采用 AI 工程基线 `ai-eng-baseline@0.6.0` 初始化，包含：
+本项目采用 AI 工程基线 `ai-eng-baseline@0.7.0` 初始化，包含：
 
-- 交付流程与角色分工（[需求交付流程规范](docs/规则约束/需求交付流程规范.md)、`.claude/agents`（Claude Code）与 `.opencode/agents`（OpenCode））
-- 机器检查：过时口径与文档时效、Markdown 新增审批、问题与规避台账、文档引用、门禁执行与运行记录、done 批次抽检与度量
-- 文档骨架：需求批次、技术现状、决策台账、术语表、旅程地图、问题与规避
+- 交付流程与角色分工（[需求交付流程规范](docs/规则/需求交付流程规范.md)、`.claude/agents`（Claude Code）与 `.opencode/agents`（OpenCode））
+- 机器检查：过时口径与文档时效、Markdown 新增审批、踩坑台账、文档引用、门禁执行与运行记录、done 批次抽检与度量
+- 文档骨架：需求批次、技术现状、决策台账、术语表、旅程地图、踩坑台账
 
 接入、升级与本地定制见基线仓库的《接入指南》与《升级与版本治理》。

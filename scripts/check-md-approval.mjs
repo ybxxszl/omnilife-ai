@@ -10,8 +10,8 @@
  * 例外：`paths.managed`（默认 `.ai-eng/`）下的机器生成 Markdown（如抽检证据包）不属于文档审批范围。
  *
  * 用法：
- *   node scripts/check-markdown.mjs                检查暂存区新增（pre-commit）
- *   node scripts/check-markdown.mjs --base <ref>   检查相对分支/提交的新增（CI / 交付前）
+ *   node scripts/check-md-approval.mjs                检查暂存区新增（pre-commit）
+ *   node scripts/check-md-approval.mjs --base <ref>   检查相对分支/提交的新增（CI / 交付前）
  *   可选 --root <dir> 指定仓库根（默认脚本上级目录）
  * 退出码：0=通过；1=有未获批新增；2=参数或策略错误。
  */
@@ -76,7 +76,7 @@ export function runCheck({ root, base, policyPath = DEFAULT_POLICY }) {
     range = [EMPTY_TREE];
     approvalRef = 'HEAD';
   } else if (base.startsWith('-')) {
-    throw new Error('用法：node scripts/check-markdown.mjs [--base <目标分支或提交>]');
+    throw new Error('用法：node scripts/check-md-approval.mjs [--base <目标分支或提交>]');
   } else {
     try {
       const mergeBase = git(root, 'merge-base', base, 'HEAD').trim();
@@ -148,7 +148,7 @@ function main() {
     process.exit(2);
   }
   if (options.help) {
-    console.log('用法：node scripts/check-markdown.mjs [--base <目标分支或提交>] [--root <dir>]');
+    console.log('用法：node scripts/check-md-approval.mjs [--base <目标分支或提交>] [--root <dir>]');
     return;
   }
   let result;

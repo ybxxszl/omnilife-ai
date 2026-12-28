@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "baselineVersion": "0.6.0",
+  "baselineVersion": "0.7.0",
   "project": {
     "name": "OmniLife AI",
     "description": "Your all-in-one personal AI hub for life and work.",
@@ -13,12 +13,12 @@
   },
   "paths": {
     "docsRoot": "docs",
-    "requirements": "docs/需求",
+    "requirements": "docs/交付",
     "journeyMap": "docs/现状/旅程地图.md",
     "techStatus": "docs/现状/技术现状.md",
-    "decisionLedger": "docs/治理/决策台账.md",
-    "glossary": "docs/治理/术语表.md",
-    "issues": "docs/治理/问题与规避.md",
+    "decisionLedger": "docs/台账/决策台账.md",
+    "glossary": "docs/台账/术语表.md",
+    "issues": "docs/台账/踩坑台账.md",
     "agents": ".claude/agents",
     "reports": ".ai-eng/reports",
     "managed": ".ai-eng"
@@ -34,21 +34,21 @@
   "gate": {
     "stages": [
       {
-        "id": "stale-claims",
-        "name": "过时口径检查",
-        "run": "node scripts/check-stale-claims.mjs",
+        "id": "doc-policy",
+        "name": "文档口径与时效检查",
+        "run": "node scripts/check-doc-policy.mjs",
         "quick": true
       },
       {
-        "id": "markdown-policy",
+        "id": "md-approval",
         "name": "Markdown 新增审批检查",
-        "run": "node scripts/check-markdown.mjs",
+        "run": "node scripts/check-md-approval.mjs",
         "quick": true
       },
       {
-        "id": "trace",
+        "id": "req-trace",
         "name": "REQ 追溯检查",
-        "run": "node scripts/check-trace.mjs",
+        "run": "node scripts/check-req-trace.mjs",
         "quick": true
       },
       {
@@ -58,9 +58,9 @@
         "quick": true
       },
       {
-        "id": "issues",
-        "name": "问题与规避台账检查",
-        "run": "node scripts/check-issues.mjs",
+        "id": "pitfalls",
+        "name": "踩坑台账检查",
+        "run": "node scripts/check-pitfalls.mjs",
         "quick": true
       },
       {
@@ -95,7 +95,7 @@
   },
   "checks": {
     "staleClaims": {
-      "policy": "scripts/stale-claims-policy.json"
+      "policy": "scripts/doc-policy.json"
     },
     "markdownPolicy": {
       "policy": "scripts/markdown-policy.json",
@@ -110,12 +110,12 @@
         ".claude/agents",
         ".opencode/agents",
         "docs",
-        "docs/需求",
+        "docs/交付",
         "docs/现状/技术现状.md",
         "docs/现状/旅程地图.md",
-        "docs/治理/决策台账.md",
-        "docs/治理/术语表.md",
-        "docs/治理/问题与规避.md"
+        "docs/台账/决策台账.md",
+        "docs/台账/术语表.md",
+        "docs/台账/踩坑台账.md"
       ],
       "ignore": [
         ".git",

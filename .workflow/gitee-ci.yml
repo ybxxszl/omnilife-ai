@@ -39,5 +39,5 @@ stages:
             export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test"
             BASE_BRANCH="${GITEE_BRANCH:-main}"
             git fetch origin "$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH" || true
-            node scripts/check-markdown.mjs --base "origin/$BASE_BRANCH"
+            node scripts/check-md-approval.mjs --base "origin/$BASE_BRANCH"
             node scripts/gate.mjs

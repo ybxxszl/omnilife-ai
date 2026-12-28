@@ -42,6 +42,6 @@ jobs:
         run: |
           BASE="${{ github.base_ref || github.ref_name }}"
           git fetch origin "$BASE:refs/remotes/origin/$BASE" || true
-          node scripts/check-markdown.mjs --base "origin/$BASE"
+          node scripts/check-md-approval.mjs --base "origin/$BASE"
       - name: 全量门禁
         run: node scripts/gate.mjs

@@ -5,7 +5,7 @@
  * 批次状态写成无法识别的值时视为缺口，避免批次静默脱离追溯。
  * 目的：避免“文档标记 done 但找不到对应提交”的追溯缺口。
  *
- * 用法：node scripts/check-trace.mjs [--root <dir>] [--states done,reviewed]
+ * 用法：node scripts/check-req-trace.mjs [--root <dir>] [--states done,reviewed]
  * 退出码：0=通过；1=存在追溯缺口；2=参数或环境错误。
  */
 import { execFileSync } from 'node:child_process';
@@ -73,7 +73,7 @@ function git(root, args) {
 
 function loadConfigFile(root) {
   const file = path.join(root, 'ai-eng.config.json');
-  if (!existsSync(file)) return { paths: { requirements: 'docs/需求' }, checks: {} };
+  if (!existsSync(file)) return { paths: { requirements: 'docs/交付' }, checks: {} };
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
@@ -105,7 +105,7 @@ export function listBatches(root, requirementsDir) {
 
 export function runCheck({ root, states = ['done'] }) {
   const config = loadConfigFile(root);
-  const requirementsDir = config.paths?.requirements ?? 'docs/需求';
+  const requirementsDir = config.paths?.requirements ?? 'docs/交付';
   let isGit = false;
   try {
     isGit = git(root, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
@@ -191,7 +191,7 @@ function main() {
     process.exit(2);
   }
   if (options.help) {
-    console.log('用法：node scripts/check-trace.mjs [--root <dir>] [--states done,reviewed]');
+    console.log('用法：node scripts/check-req-trace.mjs [--root <dir>] [--states done,reviewed]');
     return;
   }
   let result;
