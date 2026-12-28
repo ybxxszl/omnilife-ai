@@ -134,6 +134,11 @@
       "path": "docs/交付/REQ-20261227-account-workspace.md",
       "purpose": "第一阶段域一「账号与个人空间」需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261227"
+    },
+    {
+      "path": "docs/交付/CR-20261228-env-config.md",
+      "purpose": "本地启动配置外置（包内 .env 模板与加载方式）变更请求与交付批次记录",
+      "approval": "APPROVAL-USER-20261228"
     }
   ]
 }
