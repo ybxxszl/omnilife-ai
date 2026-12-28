@@ -1,9 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Conversation, Message } from '@prisma/client';
 
-import { ErrorCodes, generationInProgress, notFound, validationError } from '../errors';
-import { ModelConfigService } from '../model-config/model-config.service';
+import { AppConfig } from '../config';
+import { ErrorCodes, generationInProgress, modelNotConfigured, notFound, validationError } from '../errors';
 import { PrismaService } from '../prisma.service';
+import { APP_CONFIG } from '../tokens';
 import {
   DEFAULT_CONVERSATION_TITLE,
   deriveConversationTitle,
@@ -59,8 +60,13 @@ export class ChatService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly modelConfig: ModelConfigService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
+
+  /** 模型服务是否已通过环境变量配置（D-031）；只返回布尔值，不暴露配置内容。 */
+  getStatus(): { modelConfigured: boolean } {
+    return { modelConfigured: this.config.modelSettings !== null };
+  }
 
   async listConversations(workspaceId: string): Promise<{ conversations: ConversationView[] }> {
     const rows = await this.prisma.conversation.findMany({
@@ -129,7 +135,8 @@ export class ChatService {
     const content = validateMessageContent(payload.content);
     if (!content) throw validationError();
 
-    const runtime = await this.modelConfig.getRuntime(workspaceId);
+    const runtime = this.config.modelSettings;
+    if (!runtime) throw modelNotConfigured();
     const conversation = await this.findOwned(workspaceId, conversationId);
     if (this.activeGenerations.has(conversation.id)) throw generationInProgress();
     this.activeGenerations.add(conversation.id);

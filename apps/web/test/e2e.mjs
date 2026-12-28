@@ -17,11 +17,11 @@ const dbUrl =
 
 const ADMIN_USERNAME = 'admin';
 const ADMIN_PASSWORD = 'e2e-init-pass-1234';
-const MODEL_KEY_ENCRYPTION_KEY = Buffer.alloc(32, 5).toString('base64');
 const MODEL_API_KEY = 'sk-e2e-model-secret-5566';
+const MODEL_NAME = 'e2e-model';
 const STREAM_DELTAS = ['流式', '回复'];
 
-/** 本地 OpenAI 兼容替身上游：流式请求返回固定 delta，非流式（测试连接）返回最小 JSON。 */
+/** 本地 OpenAI 兼容替身上游：流式请求返回固定 delta（D-031 由 API 环境变量指向这里）。 */
 async function startFakeUpstream() {
   const requests = [];
   const server = http.createServer((req, res) => {
@@ -38,16 +38,12 @@ async function startFakeUpstream() {
         body = null;
       }
       requests.push({ url: req.url, method: req.method, headers: req.headers, body });
-      if (body && body.stream === true) {
-        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
-        for (const text of STREAM_DELTAS) {
-          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
-        }
-        res.end('data: [DONE]\n\n');
-        return;
+      assert.equal(body?.stream, true, 'E2E 替身上游只应收到流式请求');
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+      for (const text of STREAM_DELTAS) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ id: 'e2e-fake', choices: [{ message: { role: 'assistant', content: 'p' } }] }));
+      res.end('data: [DONE]\n\n');
     });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -162,23 +158,33 @@ async function main() {
     env: { ...process.env, API_INTERNAL_URL: apiOrigin, APP_ORIGIN: webOrigin },
   });
 
-  const apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
+  fakeUpstream = await startFakeUpstream();
+
+  const apiBaseEnv = {
+    ...process.env,
+    API_PORT: String(apiPort),
+    DATABASE_URL: dbUrl,
+    ADMIN_USERNAME,
+    ADMIN_PASSWORD,
+    APP_ORIGIN: webOrigin,
+    COOKIE_SECURE: 'false',
+    TRUST_PROXY: 'false',
+    LOGIN_RATE_LIMIT_MAX: '10',
+    LOGIN_RATE_LIMIT_WINDOW_SEC: '900',
+  };
+  let apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
     cwd: apiDir,
     env: {
-      ...process.env,
-      API_PORT: String(apiPort),
-      DATABASE_URL: dbUrl,
-      ADMIN_USERNAME,
-      ADMIN_PASSWORD,
-      APP_ORIGIN: webOrigin,
-      COOKIE_SECURE: 'false',
-      TRUST_PROXY: 'false',
-      LOGIN_RATE_LIMIT_MAX: '10',
-      LOGIN_RATE_LIMIT_WINDOW_SEC: '900',
-      MODEL_KEY_ENCRYPTION_KEY,
+      ...apiBaseEnv,
+      MODEL_BASE_URL: `${fakeUpstream.baseUrl}/`,
+      MODEL_API_KEY,
+      MODEL_NAME,
+      // 已移除的旧加密主密钥：残留非法值也不应影响启动
+      MODEL_KEY_ENCRYPTION_KEY: 'legacy-value-should-be-ignored',
     },
   });
   await waitFor(`${apiOrigin}/api/health`, 20_000, 'API');
+  let configuredApiOutput = '';
 
   const nextBin = path.join(webDir, 'node_modules', '.bin', 'next');
   const webService = spawnService('web', nextBin, ['start', '-p', String(webPort)], {
@@ -263,9 +269,17 @@ async function main() {
   assert.ok(homeHtml.includes('退出登录'));
   assert.equal(homeHtml.includes(ADMIN_PASSWORD), false);
   assert.equal(homeHtml.includes(token), false);
-  // 首页提供域二入口（对话中心 / 模型配置）
-  assert.ok(homeHtml.includes('href="/chat"') && homeHtml.includes('对话中心'));
-  assert.ok(homeHtml.includes('href="/model"') && homeHtml.includes('模型配置'));
+  // 首页入口：右侧悬浮按钮「打开对话中心」与抽屉触发按钮（默认关闭，不渲染抽屉），不再有模型配置入口与 /model 链接
+  assert.ok(homeHtml.includes('对话中心'));
+  assert.ok(homeHtml.includes('aria-haspopup="dialog"'));
+  assert.ok(homeHtml.includes('class="chat-fab"'), '首页应渲染右侧悬浮对话按钮');
+  assert.ok(homeHtml.includes('aria-label="打开对话中心"'), '悬浮按钮应带可读名称');
+  assert.ok(homeHtml.includes('aria-expanded="false"'), '首页抽屉默认关闭，触发按钮 aria-expanded 应为 false');
+  assert.ok(homeHtml.includes('chat-fab-label') && homeHtml.includes('chat-fab-orb'));
+  assert.equal(homeHtml.includes('href="/model"'), false, '首页不应再有 /model 链接');
+  assert.equal(homeHtml.includes('模型配置'), false, '首页不应再有模型配置入口');
+  assert.equal(homeHtml.includes('role="dialog"'), false, '首页默认不渲染抽屉');
+  assert.equal(homeHtml.includes('新建会话'), false, '首页默认不预取会话内容');
 
   // 4.1 已登录访问 /login → 重定向回首页
   res = await fetch(`${webOrigin}/login`, { headers: { cookie }, redirect: 'manual' });
@@ -281,41 +295,44 @@ async function main() {
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { status: 'ok' });
 
-  // 5.1 域二（J-002 / J-003）：模型配置 → 测试连接 → 创建会话 → 经 rewrite 流式回复 → 页面可见
-  fakeUpstream = await startFakeUpstream();
-  res = await fetch(`${webOrigin}/model`, { headers: { cookie }, redirect: 'manual' });
+  // 5.1 域二（J-002 / J-003 / J-004）：环境变量配置模型 → status → 经 rewrite 流式对话 → 抽屉 SSR → /model 移除
+  res = await fetch(`${webOrigin}/api/chat/status`, { headers: { cookie } });
   assert.equal(res.status, 200);
-  const modelHtml = await res.text();
-  assert.ok(modelHtml.includes('模型配置') && modelHtml.includes('name="baseUrl"') && modelHtml.includes('name="apiKey"'));
-  assert.equal(modelHtml.includes(MODEL_API_KEY), false);
+  const statusText = await res.text();
+  assert.deepEqual(JSON.parse(statusText), { modelConfigured: true });
+  assert.equal(statusText.includes(MODEL_API_KEY), false);
+  assert.equal(statusText.includes(MODEL_NAME), false);
+  assert.equal(statusText.includes(fakeUpstream.baseUrl), false);
 
+  // 旧模型配置接口已移除（经 rewrite 返回 404）
+  for (const [method, endpoint] of [
+    ['GET', '/api/model-config'],
+    ['PUT', '/api/model-config'],
+    ['DELETE', '/api/model-config'],
+    ['POST', '/api/model-config/test'],
+  ]) {
+    res = await fetch(`${webOrigin}${endpoint}`, {
+      method,
+      headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+      body: method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify({}),
+    });
+    assert.equal(res.status, 404, `${method} ${endpoint} 应已移除`);
+  }
+
+  // /model 页面已移除
+  res = await fetch(`${webOrigin}/model`, { headers: { cookie }, redirect: 'manual' });
+  assert.equal(res.status, 404, `/model 应返回 404，实际 ${res.status}`);
+
+  // /chat 直达：SSR 自动展开抽屉
   res = await fetch(`${webOrigin}/chat`, { headers: { cookie }, redirect: 'manual' });
   assert.equal(res.status, 200);
   const chatHtml = await res.text();
-  assert.ok(chatHtml.includes('新建会话') && chatHtml.includes('对话中心'));
-
-  res = await fetch(`${webOrigin}/api/model-config`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
-    body: JSON.stringify({ baseUrl: `${fakeUpstream.baseUrl}/`, apiKey: MODEL_API_KEY, model: 'e2e-model' }),
-  });
-  assert.equal(res.status, 200);
-  const modelConfigText = await res.text();
-  assert.equal(modelConfigText.includes(MODEL_API_KEY), false, '保存响应不得回显 API Key');
-  const modelConfig = JSON.parse(modelConfigText).config;
-  assert.equal(modelConfig.baseUrl, fakeUpstream.baseUrl);
-  assert.equal(modelConfig.apiKeyMasked, '••••5566');
-
-  res = await fetch(`${webOrigin}/api/model-config/test`, {
-    method: 'POST',
-    headers: { cookie, origin: webOrigin },
-  });
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).ok, true);
-  const testRequest = fakeUpstream.requests.at(-1);
-  assert.equal(testRequest.headers.authorization, `Bearer ${MODEL_API_KEY}`);
-  assert.equal(testRequest.body.stream, false);
-  assert.equal(testRequest.body.max_tokens, 1);
+  assert.ok(chatHtml.includes('role="dialog"') && chatHtml.includes('aria-modal="true"'));
+  assert.ok(chatHtml.includes('aria-labelledby="chat-drawer-title"'), '无会话时抽屉应由标题命名');
+  assert.ok(chatHtml.includes('aria-label="关闭对话"'), '抽屉关闭按钮应有可读名称');
+  assert.ok(chatHtml.includes('class="drawer-backdrop" aria-hidden="true"'), '遮罩应 aria-hidden');
+  assert.match(chatHtml, /<button[^>]*class="chat-fab"[^>]*\bhidden\b/, '抽屉展开时悬浮按钮应隐藏');
+  assert.ok(chatHtml.includes('对话中心') && chatHtml.includes('新建会话'));
 
   res = await fetch(`${webOrigin}/api/conversations`, {
     method: 'POST',
@@ -326,7 +343,7 @@ async function main() {
   const conversation = (await res.json()).conversation;
   assert.equal(conversation.title, '新会话');
 
-  // 经同源 rewrite 的流式消息：SSE 事件透传
+  // 经同源 rewrite 的流式消息：SSE 事件透传，上游按 env 的 baseUrl / Key / 模型名调用
   res = await fetch(`${webOrigin}/api/conversations/${conversation.id}/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
@@ -340,45 +357,83 @@ async function main() {
   assert.ok(sseText.includes('流式') && sseText.includes('回复'));
   assert.equal(sseText.includes(MODEL_API_KEY), false);
   const streamRequest = fakeUpstream.requests.at(-1);
-  assert.equal(streamRequest.body.model, 'e2e-model');
+  assert.equal(streamRequest.url, '/v1/chat/completions');
+  assert.equal(streamRequest.headers.authorization, `Bearer ${MODEL_API_KEY}`);
+  assert.equal(streamRequest.body.model, MODEL_NAME);
   assert.equal(streamRequest.body.stream, true);
   assert.deepEqual(streamRequest.body.messages, [{ role: 'user', content: '你好，E2E 对话' }]);
 
-  // 会话详情页 SSR：标题自动生成 + 消息可见 + 页面不含模型 Key
+  // 会话直达 SSR（/chat?c=）：抽屉自动展开，标题自动生成 + 消息可见 + 页面不含模型 Key
   res = await fetch(`${webOrigin}/chat?c=${encodeURIComponent(conversation.id)}`, {
     headers: { cookie },
     redirect: 'manual',
   });
   assert.equal(res.status, 200);
   const detailHtml = await res.text();
+  assert.ok(detailHtml.includes('role="dialog"') && detailHtml.includes('aria-modal="true"'));
+  assert.ok(detailHtml.includes('aria-labelledby="chat-drawer-conv-title"'), '有会话时抽屉应由会话标题命名');
+  assert.ok(detailHtml.includes('id="chat-drawer-conv-title"'), '抽屉标题应指向当前会话标题元素');
+  assert.ok(detailHtml.includes('aria-label="关闭对话"'));
   assert.ok(detailHtml.includes('你好，E2E 对话'));
   assert.ok(detailHtml.includes('流式回复'));
+  assert.equal(detailHtml.includes('href="/model"'), false);
   assert.equal(detailHtml.includes(MODEL_API_KEY), false);
 
-  // /chat?c=<不存在的 id>：不崩溃且不打开任何会话
+  // /chat?c=<不存在或他空间的 id>：统一回退到最近会话（不崩溃、不泄露）
   res = await fetch(`${webOrigin}/chat?c=00000000-0000-0000-0000-000000000000`, {
     headers: { cookie },
     redirect: 'manual',
   });
   assert.equal(res.status, 200);
-  assert.ok((await res.text()).includes('还没有打开的会话'));
+  const fallbackHtml = await res.text();
+  assert.ok(fallbackHtml.includes('你好，E2E 对话'), '无效 c 应回退到最近会话');
+  assert.equal(fallbackHtml.includes('还没有打开的会话'), false);
 
-  // 模型配置页 SSR：显示掩码，不回显明文 Key
-  res = await fetch(`${webOrigin}/model`, { headers: { cookie }, redirect: 'manual' });
+  // 未登录访问 /chat 重定向到登录页（保持 /chat 回跳）
+  res = await fetch(`${webOrigin}/chat?c=x`, { redirect: 'manual' });
+  assert.ok([302, 303, 307, 308].includes(res.status), `未登录 /chat 应重定向，实际 ${res.status}`);
+  const chatLoc = res.headers.get('location') ?? '';
+  assert.ok(chatLoc.startsWith('/login?redirect='), `/chat 跳转地址异常：${chatLoc}`);
+  assert.equal(decodeURIComponent(chatLoc.split('redirect=')[1]), '/chat');
+
+  // 5.2 未配置模型（同端口切换为 MODEL_* 空串的 API）：status false、发送 400、/chat 显示提示并禁用输入
+  configuredApiOutput = apiService.getOutput();
+  apiService.kill('SIGTERM');
+  await new Promise((resolve) => apiService.once('exit', () => resolve()));
+  apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
+    cwd: apiDir,
+    env: {
+      ...apiBaseEnv,
+      // 空串覆盖本机 .env 可能存在的 MODEL_*（踩坑台账 #7）
+      MODEL_BASE_URL: '',
+      MODEL_API_KEY: '',
+      MODEL_NAME: '',
+    },
+  });
+  await waitFor(`${apiOrigin}/api/health`, 20_000, '无模型 API');
+
+  res = await fetch(`${webOrigin}/api/chat/status`, { headers: { cookie } });
   assert.equal(res.status, 200);
-  const modelHtmlAfter = await res.text();
-  assert.ok(modelHtmlAfter.includes('••••5566'));
-  assert.ok(modelHtmlAfter.includes('e2e-model'));
-  assert.equal(modelHtmlAfter.includes(MODEL_API_KEY), false);
+  assert.deepEqual(await res.json(), { modelConfigured: false });
 
-  // 未登录访问 /chat、/model 重定向到登录页
-  for (const target of ['/chat', '/model']) {
-    res = await fetch(`${webOrigin}${target}`, { redirect: 'manual' });
-    assert.ok([302, 303, 307, 308].includes(res.status), `未登录 ${target} 应重定向，实际 ${res.status}`);
-    const loc = res.headers.get('location') ?? '';
-    assert.ok(loc.startsWith('/login?redirect='), `${target} 跳转地址异常：${loc}`);
-    assert.equal(decodeURIComponent(loc.split('redirect=')[1]), target);
-  }
+  res = await fetch(`${webOrigin}/api/conversations/${conversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '未配置时发送' }),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, 'MODEL_NOT_CONFIGURED');
+
+  res = await fetch(`${webOrigin}/chat?c=${encodeURIComponent(conversation.id)}`, {
+    headers: { cookie },
+    redirect: 'manual',
+  });
+  assert.equal(res.status, 200);
+  const unconfiguredHtml = await res.text();
+  assert.ok(unconfiguredHtml.includes('模型服务尚未配置'), '未配置时应显示提示');
+  assert.ok(unconfiguredHtml.includes('MODEL_BASE_URL') && unconfiguredHtml.includes('MODEL_API_KEY'));
+  assert.match(unconfiguredHtml, /<textarea[^>]*disabled/, '未配置时输入框应禁用');
+  assert.equal(unconfiguredHtml.includes(MODEL_API_KEY), false);
 
   // 6. 跨站 Origin 被拒（403）
   res = await fetch(`${webOrigin}/api/auth/login`, {
@@ -409,7 +464,7 @@ async function main() {
   res = await fetch(`${webOrigin}/api/auth/logout`, { method: 'GET', redirect: 'manual' });
   assert.ok(res.status === 404 || res.status === 405, `GET 登出应 404/405，实际 ${res.status}`);
 
-  // 9. 运行日志不包含管理员密码、错误登录密码与会话令牌
+  // 9. 运行日志不包含管理员密码、错误登录密码、会话令牌与模型 API Key
   // 先确认确实采集到了服务输出（否则「日志不含敏感值」的断言没有意义）
   const apiOutput = apiService.getOutput();
   const webOutput = webService.getOutput();
@@ -419,12 +474,13 @@ async function main() {
   assert.equal(apiOutput.includes(wrongPassword), false, 'API 日志不得包含登录请求密码');
   assert.equal(apiOutput.includes(token), false, 'API 日志不得包含会话令牌');
   assert.equal(apiOutput.includes(MODEL_API_KEY), false, 'API 日志不得包含模型 API Key');
+  assert.equal(configuredApiOutput.includes(MODEL_API_KEY), false, '带模型配置的 API 日志不得包含模型 API Key');
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.equal(webOutput.includes(wrongPassword), false, 'Web 日志不得包含登录请求密码');
   assert.equal(webOutput.includes(token), false, 'Web 日志不得包含会话令牌');
   assert.equal(webOutput.includes(MODEL_API_KEY), false, 'Web 日志不得包含模型 API Key');
 
-  console.log('E2E 通过：J-001 登录旅程与代理下 Origin 校验、J-002 模型配置、J-003 流式对话与页面渲染均符合预期');
+  console.log('E2E 通过：J-001 登录旅程与代理下 Origin 校验、J-002 环境变量模型配置、J-003/J-004 对话抽屉与流式回复均符合预期');
 }
 
 try {

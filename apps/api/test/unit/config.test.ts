@@ -3,12 +3,15 @@ import { test } from 'node:test';
 
 import { ConfigError, loadConfig, parseAppOrigin } from '../../src/config';
 
-const TEST_MODEL_KEY = Buffer.alloc(32, 7).toString('base64');
-
 const baseEnv = {
   DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test',
   APP_ORIGIN: 'http://localhost:3000',
-  MODEL_KEY_ENCRYPTION_KEY: TEST_MODEL_KEY,
+} as NodeJS.ProcessEnv;
+
+const MODEL_ENV = {
+  MODEL_BASE_URL: ' https://api.example.com/v1/ ',
+  MODEL_API_KEY: 'sk-config-secret',
+  MODEL_NAME: ' gpt-4o-mini ',
 } as NodeJS.ProcessEnv;
 
 test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 10 次/900 秒', () => {
@@ -19,27 +22,50 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.loginRateLimitMax, 10);
   assert.equal(config.loginRateLimitWindowSec, 900);
   assert.equal(config.appOrigin, 'http://localhost:3000');
-  assert.equal(config.modelKeyEncryptionKey.length, 32);
+  assert.equal(config.modelSettings, null);
 });
 
-test('MODEL_KEY_ENCRYPTION_KEY 缺失、非 base64 或解码后不是 32 字节时启动失败且不回显取值', () => {
-  assert.throws(() => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: undefined }), /MODEL_KEY_ENCRYPTION_KEY/);
-  assert.throws(() => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: '' }), /MODEL_KEY_ENCRYPTION_KEY/);
+test('MODEL_* 三项齐全时解析为 modelSettings 并规范化；全空视为未配置；旧主密钥键被忽略', () => {
+  const configured = loadConfig({ ...baseEnv, ...MODEL_ENV });
+  assert.deepEqual(configured.modelSettings, {
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-config-secret',
+    model: 'gpt-4o-mini',
+  });
+  // 全空（缺失或空串/空白）视为未配置
+  assert.equal(loadConfig({ ...baseEnv, MODEL_BASE_URL: '', MODEL_API_KEY: '   ', MODEL_NAME: undefined }).modelSettings, null);
+  // 已移除的加密主密钥不影响启动（缺失、非法、旧合法值均可）
+  assert.equal(loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: 'not-base64-@@@', ...MODEL_ENV }).modelSettings?.model, 'gpt-4o-mini');
+});
 
-  const notBase64 = 'not-base64-key-@@@-secret-value-zzz';
+test('MODEL_* 部分缺失或格式非法时启动失败：只提变量名、不回显取值、按顺序报第一个问题', () => {
+  const onlyBase = { ...baseEnv, MODEL_BASE_URL: 'https://api.example.com/v1', MODEL_API_KEY: 'sk-partial-secret-1' };
   assert.throws(
-    () => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: notBase64 }),
-    (error: unknown) => error instanceof ConfigError && /MODEL_KEY_ENCRYPTION_KEY/.test(error.message) && !error.message.includes(notBase64),
+    () => loadConfig(onlyBase),
+    (error: unknown) => error instanceof ConfigError && /MODEL_NAME 缺失/.test(error.message) && !error.message.includes('sk-partial-secret-1'),
   );
-
-  const shortKey = Buffer.alloc(16, 1).toString('base64');
+  assert.throws(() => loadConfig({ ...baseEnv, MODEL_API_KEY: 'sk-x' }), /MODEL_BASE_URL 缺失/);
+  assert.throws(() => loadConfig({ ...baseEnv, MODEL_BASE_URL: 'https://a.example', MODEL_NAME: 'm' }), /MODEL_API_KEY 缺失/);
+  // 缺失优先于格式非法
   assert.throws(
-    () => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: shortKey }),
-    (error: unknown) => error instanceof ConfigError && /MODEL_KEY_ENCRYPTION_KEY/.test(error.message) && !error.message.includes(shortKey),
+    () => loadConfig({ ...baseEnv, MODEL_BASE_URL: 'ftp://bad.example', MODEL_API_KEY: 'sk-x' }),
+    /MODEL_NAME 缺失/,
   );
-
-  const longKey = Buffer.alloc(48, 2).toString('base64');
-  assert.throws(() => loadConfig({ ...baseEnv, MODEL_KEY_ENCRYPTION_KEY: longKey }), /MODEL_KEY_ENCRYPTION_KEY/);
+  const badKey = 'sk-bad key secret';
+  assert.throws(
+    () => loadConfig({ ...baseEnv, ...MODEL_ENV, MODEL_API_KEY: badKey }),
+    (error: unknown) => error instanceof ConfigError && /MODEL_API_KEY/.test(error.message) && !error.message.includes(badKey),
+  );
+  const badBase = 'https://user:pass@api.example.com/v1?x=secret';
+  assert.throws(
+    () => loadConfig({ ...baseEnv, ...MODEL_ENV, MODEL_BASE_URL: badBase }),
+    (error: unknown) => error instanceof ConfigError && /MODEL_BASE_URL/.test(error.message) && !error.message.includes('pass'),
+  );
+  const badModel = 'model\u0007secret';
+  assert.throws(
+    () => loadConfig({ ...baseEnv, ...MODEL_ENV, MODEL_NAME: badModel }),
+    (error: unknown) => error instanceof ConfigError && /MODEL_NAME/.test(error.message) && !error.message.includes('secret'),
+  );
 });
 
 test('APP_ORIGIN 规范化为 URL.origin（去尾斜杠、小写）', () => {

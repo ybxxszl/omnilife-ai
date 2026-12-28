@@ -1,14 +1,41 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import net from 'node:net';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { API_ROOT, TEST_DATABASE_URL, TEST_MODEL_KEY, resetDatabase } from './helpers';
+import { API_ROOT, TEST_DATABASE_URL, resetDatabase } from './helpers';
 import { PrismaService } from '../../src/prisma.service';
 
 const MAIN_JS = path.join(API_ROOT, 'dist-test', 'src', 'main.js');
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address !== null ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitHealth(port: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (res.ok) return true;
+    } catch {
+      /* 尚未就绪 */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
 
 function runMain(overrides: Record<string, string | undefined> = {}): {
   status: number | null;
@@ -21,7 +48,10 @@ function runMain(overrides: Record<string, string | undefined> = {}): {
     DATABASE_URL: TEST_DATABASE_URL,
     APP_ORIGIN: 'http://localhost:3000',
     COOKIE_SECURE: 'false',
-    MODEL_KEY_ENCRYPTION_KEY: TEST_MODEL_KEY,
+    // 空串阻止 Prisma 导入时自动注入 apps/api/.env 的 MODEL_*（踩坑台账 #7），保证「未配置模型」分支确定
+    MODEL_BASE_URL: '',
+    MODEL_API_KEY: '',
+    MODEL_NAME: '',
   };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete env[key];
@@ -51,17 +81,70 @@ test('进程级启动失败：缺少 DATABASE_URL 或 APP_ORIGIN 时非零退出
   assert.match(noOrigin.output, /APP_ORIGIN/);
 });
 
-test('进程级启动失败：缺少或非法 MODEL_KEY_ENCRYPTION_KEY 时非零退出并指明变量，不回显取值', () => {
-  // 同上：空串阻止 Prisma 自动加载 apps/api/.env 中的 MODEL_KEY_ENCRYPTION_KEY
-  const missing = runMain({ MODEL_KEY_ENCRYPTION_KEY: '' });
-  assert.equal(missing.status, 1);
-  assert.match(missing.output, /MODEL_KEY_ENCRYPTION_KEY/);
+test('进程级启动：MODEL_* 全空可正常启动并等待 /api/health 通过；非法 MODEL_KEY_ENCRYPTION_KEY 残留不影响启动', async () => {
+  await resetDatabase();
+  const port = await freePort();
+  const child = spawn(process.execPath, [MAIN_JS], {
+    cwd: API_ROOT,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      DATABASE_URL: TEST_DATABASE_URL,
+      APP_ORIGIN: 'http://localhost:3000',
+      COOKIE_SECURE: 'false',
+      API_PORT: String(port),
+      ADMIN_USERNAME: 'admin',
+      ADMIN_PASSWORD: 'init-pass-1234',
+      MODEL_BASE_URL: '',
+      MODEL_API_KEY: '',
+      MODEL_NAME: '',
+      // 旧主密钥键不再读取：非法残留不应阻止启动
+      MODEL_KEY_ENCRYPTION_KEY: 'not-base64-key-@@@-legacy',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
+  child.stdout?.on('data', (chunk: string) => (output += chunk));
+  child.stderr?.on('data', (chunk: string) => (output += chunk));
+  try {
+    const healthy = await waitHealth(port, 15_000);
+    assert.equal(healthy, true, `API 未在超时内就绪：${output}`);
+    assert.match(output, /管理员初始化完成/);
+    assert.equal(output.includes('MODEL_NOT_CONFIGURED'), false);
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  }
+});
 
-  const invalidValue = Buffer.alloc(16, 9).toString('base64');
-  const invalid = runMain({ MODEL_KEY_ENCRYPTION_KEY: invalidValue });
+test('进程级启动失败：MODEL_* 部分缺失或格式非法时非零退出并指明变量，不回显取值', () => {
+  const partialValue = 'sk-startup-partial-secret-1';
+  const partial = runMain({ MODEL_BASE_URL: 'https://api.example.com/v1', MODEL_API_KEY: partialValue });
+  assert.equal(partial.status, 1);
+  assert.match(partial.output, /MODEL_NAME 缺失/);
+  assert.equal(partial.output.includes(partialValue), false, '启动输出不得回显 MODEL_API_KEY 取值');
+
+  const badValue = 'sk-bad key startup-secret-2';
+  const invalid = runMain({
+    MODEL_BASE_URL: 'https://api.example.com/v1',
+    MODEL_API_KEY: badValue,
+    MODEL_NAME: 'fake-model',
+  });
   assert.equal(invalid.status, 1);
-  assert.match(invalid.output, /MODEL_KEY_ENCRYPTION_KEY/);
-  assert.equal(invalid.output.includes(invalidValue), false, '启动输出不得回显 MODEL_KEY_ENCRYPTION_KEY 取值');
+  assert.match(invalid.output, /MODEL_API_KEY 格式非法/);
+  assert.equal(invalid.output.includes(badValue), false, '启动输出不得回显 MODEL_API_KEY 取值');
+
+  const badBase = 'https://user:pass-startup@api.example.com/v1?secret=3';
+  const invalidBase = runMain({
+    MODEL_BASE_URL: badBase,
+    MODEL_API_KEY: 'sk-x',
+    MODEL_NAME: 'fake-model',
+  });
+  assert.equal(invalidBase.status, 1);
+  assert.match(invalidBase.output, /MODEL_BASE_URL 格式非法/);
+  assert.equal(invalidBase.output.includes('pass-startup'), false, '启动输出不得回显 MODEL_BASE_URL 取值');
 });
 
 test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {
@@ -118,7 +201,6 @@ test('start 脚本约定读取包内 .env，且 --env-file-if-exists 机制可�
       'DATABASE_URL=postgresql://user:super-db-password@127.0.0.1:1/omnilife_test',
       'APP_ORIGIN=http://localhost:3000',
       'COOKIE_SECURE=false',
-      `MODEL_KEY_ENCRYPTION_KEY=${TEST_MODEL_KEY}`,
       'ADMIN_USERNAME=admin',
       'ADMIN_PASSWORD=startup-mech-1234',
       '',

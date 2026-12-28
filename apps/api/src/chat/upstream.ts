@@ -1,9 +1,8 @@
 import { SseEvent, SseParser } from './sse-parser';
 
 /**
- * OpenAI 兼容上游客户端（D-005 / D-023 / D-028 / D-029）：
+ * OpenAI 兼容上游客户端（D-005 / D-023 / D-028；配置来自环境变量 D-031）：
  * - 流式对话：POST {baseUrl}/chat/completions，stream: true，解析 SSE 的 choices[0].delta.content；
- * - 测试连接：POST {baseUrl}/chat/completions，stream: false，max_tokens: 1 的最小请求。
  * 错误信息只含 HTTP 状态或通用描述，不回显 API Key 与上游原始响应体。
  */
 
@@ -16,8 +15,6 @@ export interface UpstreamMessage {
 
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 30_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
-export const TEST_CONNECTION_TIMEOUT_MS = 30_000;
-
 export class UpstreamError extends Error {
   constructor(message: string) {
     super(message);
@@ -170,51 +167,5 @@ export async function* streamChatCompletion(options: StreamChatOptions): AsyncGe
   } finally {
     if (timer) clearTimeout(timer);
     options.signal?.removeEventListener('abort', onUserAbort);
-  }
-}
-
-export interface TestConnectionOptions {
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-  timeoutMs?: number;
-  fetchImpl?: typeof fetch;
-}
-
-export type TestConnectionResult = { ok: true; latencyMs: number } | { ok: false; message: string };
-
-/** 测试连接（D-029）：最小非流式请求，返回成功耗时或失败摘要（不含 Key 与上游原始响应体）。 */
-export async function testChatCompletion(options: TestConnectionOptions): Promise<TestConnectionResult> {
-  const timeoutMs = options.timeoutMs ?? TEST_CONNECTION_TIMEOUT_MS;
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  const startedAt = Date.now();
-  try {
-    const res = await fetchImpl(chatCompletionsUrl(options.baseUrl), {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${options.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: options.model,
-        messages: [{ role: 'user', content: 'ping' }],
-        max_tokens: 1,
-        stream: false,
-      }),
-      signal: controller.signal,
-    });
-    await res.body?.cancel().catch(() => undefined);
-    if (!res.ok) return { ok: false, message: `模型服务返回错误（HTTP ${res.status}）` };
-    return { ok: true, latencyMs: Date.now() - startedAt };
-  } catch {
-    return { ok: false, message: timedOut ? '模型服务响应超时' : '无法连接模型服务' };
-  } finally {
-    clearTimeout(timer);
   }
 }

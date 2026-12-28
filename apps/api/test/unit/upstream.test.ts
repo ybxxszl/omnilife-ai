@@ -6,7 +6,6 @@ import {
   UpstreamError,
   chatCompletionsUrl,
   streamChatCompletion,
-  testChatCompletion,
 } from '../../src/chat/upstream';
 
 const encoder = new TextEncoder();
@@ -223,41 +222,4 @@ test('连接失败（非中止非超时）：抛出 UpstreamError（无法连接
       error.message === '无法连接模型服务' &&
       !error.message.includes('ECONNREFUSED'),
   );
-});
-
-test('测试连接：最小非流式请求；成功返回 latencyMs，非 2xx/网络失败/超时返回 ok:false 摘要', async () => {
-  const bodies: Record<string, unknown>[] = [];
-  const okFetch: typeof fetch = async (_input, init) => {
-    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
-  };
-  const ok = await testChatCompletion({ ...BASE, fetchImpl: okFetch });
-  assert.equal(ok.ok, true);
-  assert.equal(typeof (ok as { latencyMs?: number }).latencyMs, 'number');
-  const capturedBody = bodies[0];
-  assert.equal(capturedBody.stream, false);
-  assert.equal(capturedBody.max_tokens, 1);
-  assert.equal(capturedBody.model, 'test-model');
-  assert.equal(JSON.stringify(capturedBody).includes('sk-secret-key'), false);
-
-  const failFetch: typeof fetch = async () => new Response('sk-secret-key nope', { status: 500 });
-  const failed = await testChatCompletion({ ...BASE, fetchImpl: failFetch });
-  assert.deepEqual(failed, { ok: false, message: '模型服务返回错误（HTTP 500）' });
-
-  const networkFetch: typeof fetch = async () => {
-    throw new Error('network down');
-  };
-  assert.deepEqual(await testChatCompletion({ ...BASE, fetchImpl: networkFetch }), {
-    ok: false,
-    message: '无法连接模型服务',
-  });
-
-  const timeoutFetch: typeof fetch = (_input, init) =>
-    new Promise<Response>((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-    });
-  assert.deepEqual(await testChatCompletion({ ...BASE, timeoutMs: 20, fetchImpl: timeoutFetch }), {
-    ok: false,
-    message: '模型服务响应超时',
-  });
 });

@@ -20,6 +20,12 @@ interface StreamResponseLike {
 export class ChatController {
   constructor(private readonly chat: ChatService) {}
 
+  /** 模型服务是否已配置（D-031）：仅返回布尔值，需登录。 */
+  @Get('chat/status')
+  status(): { modelConfigured: boolean } {
+    return this.chat.getStatus();
+  }
+
   @Get('conversations')
   list(@Req() req: AppRequest): Promise<unknown> {
     return this.chat.listConversations(requireWorkspace(req).id);

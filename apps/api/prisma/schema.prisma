@@ -1,6 +1,6 @@
 // OmniLife AI 数据模型
 // 约定：全库最多 1 个 Workspace（主键固定 "personal"）+ 1 个 User；域二业务表必须含必填 workspaceId 外键（D-017）。
-// 域二「AI 对话中心」：ModelConfig（每空间一份，API Key 加密存储）、Conversation、Message（REQ-20261228-chat-hub）。
+// 域二「AI 对话中心」：Conversation、Message（REQ-20261228-chat-hub）；模型服务配置来自环境变量（D-031，不入库）。
 
 generator client {
   provider = "prisma-client-js"
@@ -16,7 +16,6 @@ model Workspace {
   name          String         @default("个人空间")
   createdAt     DateTime       @default(now())
   user          User?
-  modelConfig   ModelConfig?
   conversations Conversation[]
   messages      Message[]
 }
@@ -48,19 +47,6 @@ model AuthSession {
 enum MessageRole {
   user
   assistant
-}
-
-model ModelConfig {
-  id           String    @id @default(uuid())
-  workspaceId  String    @unique
-  baseUrl      String
-  apiKeyCipher String
-  apiKeyMasked String
-  model        String
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-
-  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 }
 
 model Conversation {

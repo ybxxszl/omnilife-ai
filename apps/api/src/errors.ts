@@ -9,7 +9,6 @@ export const ErrorCodes = {
   INTERNAL_ERROR: 'INTERNAL_ERROR',
   NOT_FOUND: 'NOT_FOUND',
   MODEL_NOT_CONFIGURED: 'MODEL_NOT_CONFIGURED',
-  MODEL_CONFIG_UNREADABLE: 'MODEL_CONFIG_UNREADABLE',
   GENERATION_IN_PROGRESS: 'GENERATION_IN_PROGRESS',
   UPSTREAM_ERROR: 'UPSTREAM_ERROR',
 } as const;
@@ -58,13 +57,6 @@ export function notFound(): HttpException {
 export function modelNotConfigured(): HttpException {
   return new HttpException(
     { code: ErrorCodes.MODEL_NOT_CONFIGURED, message: '尚未配置模型服务' },
-    HttpStatus.BAD_REQUEST,
-  );
-}
-
-export function modelConfigUnreadable(): HttpException {
-  return new HttpException(
-    { code: ErrorCodes.MODEL_CONFIG_UNREADABLE, message: '模型配置无法解密，请重新填写 API Key' },
     HttpStatus.BAD_REQUEST,
   );
 }

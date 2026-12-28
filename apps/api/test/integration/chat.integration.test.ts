@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 
-import { decryptApiKey } from '../../src/model-config/api-key-crypto';
 import { SseParser } from '../../src/chat/sse-parser';
 import {
   cookiePair,
@@ -32,7 +31,6 @@ interface RecordedRequest {
     model?: string;
     messages?: { role: string; content: string }[];
     stream?: boolean;
-    max_tokens?: number;
   } | null;
 }
 
@@ -73,12 +71,6 @@ async function startFakeUpstream(): Promise<FakeUpstream> {
       if (mode === 'non-stream-json') {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end('{"choices":[]}');
-        return;
-      }
-      if (body?.stream !== true) {
-        // 测试连接（非流式最小请求）
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ id: 'fake', choices: [{ message: { role: 'assistant', content: 'p' } }] }));
         return;
       }
       if (mode === 'invalid-json') {
@@ -210,212 +202,102 @@ async function waitFor<T>(
 }
 
 const API_KEY = 'sk-fake-secret-12345678';
+const MODEL_NAME = 'fake-model';
 
-async function setup(overrides: Record<string, string | undefined> = {}): Promise<{
+/** 由环境变量注入模型服务配置（D-031）：指向本地替身上游。 */
+function modelEnv(upstream: FakeUpstream, apiKey: string = API_KEY): Record<string, string> {
+  return {
+    MODEL_BASE_URL: `${upstream.baseUrl}/`,
+    MODEL_API_KEY: apiKey,
+    MODEL_NAME,
+  };
+}
+
+/** 显式空串覆盖本机 .env 的 MODEL_*（踩坑台账 #7），用于「未配置模型」场景。 */
+const EMPTY_MODEL_ENV: Record<string, string> = {
+  MODEL_BASE_URL: '',
+  MODEL_API_KEY: '',
+  MODEL_NAME: '',
+};
+
+async function setup(options: { model?: boolean; overrides?: Record<string, string | undefined> } = {}): Promise<{
   ctx: TestContext;
   cookie: string;
   upstream: FakeUpstream;
 }> {
   await resetDatabase();
   const upstream = await startFakeUpstream();
-  const ctx = await startTestApp(overrides);
+  const envOverrides: Record<string, string | undefined> = {
+    ...(options.model === false ? EMPTY_MODEL_ENV : modelEnv(upstream)),
+    ...options.overrides,
+  };
+  const ctx = await startTestApp(envOverrides);
   const login = await loginAsAdmin(ctx);
   return { ctx, cookie: cookiePair(login.setCookie), upstream };
 }
 
-async function configureModel(
-  ctx: TestContext,
-  cookie: string,
-  upstream: FakeUpstream,
-  apiKey: string = API_KEY,
-): Promise<{ baseUrl: string; model: string; apiKeyMasked: string; updatedAt: string }> {
-  const res = await request(ctx, 'PUT', '/model-config', {
-    cookie,
-    body: { baseUrl: `${upstream.baseUrl}/`, apiKey, model: 'fake-model' },
-  });
-  assert.equal(res.status, 200);
-  const body = (await res.json()) as { config: { baseUrl: string; model: string; apiKeyMasked: string; updatedAt: string } };
-  return body.config;
-}
-
-test('场景 1 + 2 + 3：模型配置保存/掩码/加密入库/保留旧 Key/校验/删除与未登录、跨站拦截', async () => {
-  const { ctx, cookie, upstream } = await setup();
+test('场景 1 + 5：未配置模型（MODEL_* 全空）——status false、旧模型配置路由移除、发送 400 不落库不调上游', async () => {
+  const { ctx, cookie, upstream } = await setup({ model: false });
   try {
-    // 未登录
-    const unauth = await request(ctx, 'GET', '/model-config');
-    assert.equal(unauth.status, 401);
-    assert.equal(((await unauth.json()) as { code: string }).code, 'UNAUTHENTICATED');
+    // status 需登录，未登录 401
+    let res = await request(ctx, 'GET', '/chat/status');
+    assert.equal(res.status, 401);
+    assert.equal(((await res.json()) as { code: string }).code, 'UNAUTHENTICATED');
 
-    // 未配置
-    let res = await request(ctx, 'GET', '/model-config', { cookie });
+    res = await request(ctx, 'GET', '/chat/status', { cookie });
     assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { config: null });
+    const statusText = await res.text();
+    assert.deepEqual(JSON.parse(statusText), { modelConfigured: false });
+    assert.equal(statusText.includes(API_KEY), false);
 
-    // 首次配置：合法保存，baseUrl 归一化去末尾斜杠，只回显掩码
-    res = await request(ctx, 'PUT', '/model-config', {
-      cookie,
-      body: { baseUrl: '  https://api.example.com/v1///  ', apiKey: `  ${API_KEY}  `, model: '  gpt-test  ' },
-    });
-    assert.equal(res.status, 200);
-    const savedText = await res.text();
-    assert.equal(savedText.includes(API_KEY), false, '响应不得回显 API Key 明文');
-    const saved = JSON.parse(savedText) as { config: { baseUrl: string; model: string; apiKeyMasked: string; updatedAt: string } };
-    assert.equal(saved.config.baseUrl, 'https://api.example.com/v1');
-    assert.equal(saved.config.model, 'gpt-test');
-    assert.equal(saved.config.apiKeyMasked, '••••5678');
-    assert.equal(Number.isNaN(Date.parse(saved.config.updatedAt)), false);
-
-    // DB 中密文非明文、格式 v1、可解回原文
-    let record = await ctx.prisma.modelConfig.findUnique({ where: { workspaceId: 'personal' } });
-    assert.ok(record);
-    assert.equal(record.apiKeyCipher.includes(API_KEY), false);
-    assert.equal(record.apiKeyCipher.startsWith('v1:'), true);
-    assert.equal(record.apiKeyMasked, '••••5678');
-    assert.equal(decryptApiKey(record.apiKeyCipher, ctx.config.modelKeyEncryptionKey), API_KEY);
-    const firstCipher = record.apiKeyCipher;
-
-    // PUT 不带 apiKey：保留旧 Key，重新加密得到不同密文
-    res = await request(ctx, 'PUT', '/model-config', {
-      cookie,
-      body: { baseUrl: upstream.baseUrl, model: 'fake-model' },
-    });
-    assert.equal(res.status, 200);
-    const updated = (await res.json()) as { config: { apiKeyMasked: string; baseUrl: string } };
-    assert.equal(updated.config.baseUrl, upstream.baseUrl);
-    assert.equal(updated.config.apiKeyMasked, '••••5678');
-    record = await ctx.prisma.modelConfig.findUnique({ where: { workspaceId: 'personal' } });
-    assert.ok(record);
-    assert.notEqual(record.apiKeyCipher, firstCipher);
-    assert.equal(decryptApiKey(record.apiKeyCipher, ctx.config.modelKeyEncryptionKey), API_KEY);
-
-    // 校验失败：400 VALIDATION_ERROR，且错误体不回显提交值
-    const invalidCases: Record<string, unknown>[] = [
-      { baseUrl: 'ftp://example.com', apiKey: API_KEY, model: 'm' },
-      { baseUrl: 'https://api.example.com/v1?x=1', apiKey: API_KEY, model: 'm' },
-      { baseUrl: 'https://user:pass@api.example.com', apiKey: API_KEY, model: 'm' },
-      { baseUrl: 'not-a-url', apiKey: API_KEY, model: 'm' },
-      { baseUrl: 'https://api.example.com', apiKey: 'sk-bad key secret', model: 'm' },
-      { baseUrl: 'https://api.example.com', apiKey: 'sk-bad\nkey-secret', model: 'm' },
-      { baseUrl: 'https://api.example.com', apiKey: null, model: 'm' },
-      { baseUrl: 'https://api.example.com', apiKey: 12345, model: 'm' },
-      { baseUrl: 'https://api.example.com', apiKey: 'k'.repeat(513), model: 'm' },
-      { baseUrl: 'https://api.example.com', apiKey: API_KEY, model: '' },
-      { baseUrl: 'https://api.example.com', apiKey: API_KEY, model: 'm'.repeat(129) },
-      { baseUrl: 'https://api.example.com', apiKey: API_KEY },
-      {},
+    // 旧模型配置接口已移除
+    const removedRoutes: [string, string, unknown?][] = [
+      ['GET', '/model-config'],
+      ['PUT', '/model-config', { baseUrl: 'https://api.example.com', apiKey: API_KEY, model: 'm' }],
+      ['DELETE', '/model-config'],
+      ['POST', '/model-config/test'],
     ];
-    for (const body of invalidCases) {
-      res = await request(ctx, 'PUT', '/model-config', { cookie, body });
-      assert.equal(res.status, 400, `应返回 400：${JSON.stringify(body).slice(0, 80)}`);
-      const errorText = await res.text();
-      assert.equal((JSON.parse(errorText) as { code: string }).code, 'VALIDATION_ERROR');
-      assert.equal(errorText.includes(API_KEY), false);
-      assert.equal(errorText.includes('sk-bad key secret'), false);
+    for (const [method, endpoint, body] of removedRoutes) {
+      res = await request(ctx, method, endpoint, { cookie, body });
+      assert.equal(res.status, 404, `${method} ${endpoint} 应不存在`);
     }
 
-    // 首次配置缺 apiKey → 400；删除后回到未配置且幂等
-    res = await request(ctx, 'DELETE', '/model-config', { cookie });
-    assert.equal(res.status, 204);
-    res = await request(ctx, 'GET', '/model-config', { cookie });
-    assert.deepEqual(await res.json(), { config: null });
-    res = await request(ctx, 'PUT', '/model-config', { cookie, body: { baseUrl: 'https://api.example.com', model: 'm' } });
-    assert.equal(res.status, 400);
-    res = await request(ctx, 'DELETE', '/model-config', { cookie });
-    assert.equal(res.status, 204);
-    assert.equal(await ctx.prisma.modelConfig.count(), 0);
+    res = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
+    assert.equal(res.status, 201);
+    const conversation = ((await res.json()) as { conversation: { id: string } }).conversation;
 
-    // 跨站 Origin 被拒
-    res = await request(ctx, 'PUT', '/model-config', {
+    // 未配置发送消息 → 400 MODEL_NOT_CONFIGURED，不落库、不调用上游
+    res = await request(ctx, 'POST', `/conversations/${conversation.id}/messages`, { cookie, body: { content: '你好' } });
+    assert.equal(res.status, 400);
+    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
+    const errorBody = (await res.json()) as { code: string; message: string };
+    assert.equal(errorBody.code, 'MODEL_NOT_CONFIGURED');
+    assert.equal(JSON.stringify(errorBody).includes(API_KEY), false);
+    assert.equal(await ctx.prisma.message.count(), 0);
+    assert.equal(upstream.state.requests.length, 0);
+
+    // 校验顺序：消息内容校验先于模型配置
+    res = await request(ctx, 'POST', `/conversations/${conversation.id}/messages`, { cookie, body: { content: '   ' } });
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { code: string }).code, 'VALIDATION_ERROR');
+
+    // 校验顺序：模型配置先于会话归属（不存在的会话在未配置时仍是 MODEL_NOT_CONFIGURED）
+    res = await request(ctx, 'POST', '/conversations/not-exist/messages', { cookie, body: { content: '你好' } });
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { code: string }).code, 'MODEL_NOT_CONFIGURED');
+    assert.equal(await ctx.prisma.message.count(), 0);
+
+    // 未登录 401、跨站 403（均不落库）
+    res = await request(ctx, 'POST', `/conversations/${conversation.id}/messages`, { body: { content: '你好' } });
+    assert.equal(res.status, 401);
+    res = await request(ctx, 'POST', `/conversations/${conversation.id}/messages`, {
       cookie,
       origin: 'http://evil.example',
-      body: { baseUrl: 'https://api.example.com', apiKey: API_KEY, model: 'm' },
+      body: { content: '你好' },
     });
     assert.equal(res.status, 403);
     assert.equal(((await res.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
-  } finally {
-    await ctx.close();
-    await upstream.close();
-  }
-});
-
-test('场景 3：更换 MODEL_KEY_ENCRYPTION_KEY 后旧密文不可解，生成/测试返回 MODEL_CONFIG_UNREADABLE，重新填 Key 可恢复', async () => {
-  const { ctx, cookie, upstream } = await setup();
-  const otherKey = Buffer.alloc(32, 11).toString('base64');
-  try {
-    await configureModel(ctx, cookie, upstream);
-  } finally {
-    await ctx.close();
-  }
-  const rotated = await startTestApp({ MODEL_KEY_ENCRYPTION_KEY: otherKey });
-  try {
-    const login = await loginAsAdmin(rotated);
-    const rotatedCookie = cookiePair(login.setCookie);
-
-    // 旧密文仍能展示掩码
-    let res = await request(rotated, 'GET', '/model-config', { cookie: rotatedCookie });
-    assert.equal(res.status, 200);
-    assert.equal(((await res.json()) as { config: { apiKeyMasked: string } }).config.apiKeyMasked, '••••5678');
-
-    res = await request(rotated, 'POST', '/model-config/test', { cookie: rotatedCookie });
-    assert.equal(res.status, 400);
-    assert.equal(((await res.json()) as { code: string }).code, 'MODEL_CONFIG_UNREADABLE');
-
-    res = await request(rotated, 'POST', '/conversations', { cookie: rotatedCookie, body: {} });
-    const conversation = ((await res.json()) as { conversation: { id: string } }).conversation;
-    res = await request(rotated, 'POST', `/conversations/${conversation.id}/messages`, {
-      cookie: rotatedCookie,
-      body: { content: '你好' },
-    });
-    assert.equal(res.status, 400);
-    const errorBody = (await res.json()) as { code: string; message: string };
-    assert.equal(errorBody.code, 'MODEL_CONFIG_UNREADABLE');
-    assert.equal(JSON.stringify(errorBody).includes(API_KEY), false);
-    assert.equal(await rotated.prisma.message.count(), 0);
-
-    // 重新提交 apiKey 后恢复
-    res = await request(rotated, 'PUT', '/model-config', {
-      cookie: rotatedCookie,
-      body: { baseUrl: upstream.baseUrl, apiKey: 'sk-new-secret-87654321', model: 'fake-model' },
-    });
-    assert.equal(res.status, 200);
-    res = await request(rotated, 'POST', '/model-config/test', { cookie: rotatedCookie });
-    assert.equal(res.status, 200);
-    const testBody = (await res.json()) as { ok: boolean; latencyMs: number };
-    assert.equal(testBody.ok, true);
-  } finally {
-    await rotated.close();
-    await upstream.close();
-  }
-});
-
-test('场景 10：测试连接使用已保存配置发非流式最小请求；未配置 400；上游失败返回 ok:false 且不回显 Key', async () => {
-  const { ctx, cookie, upstream } = await setup();
-  try {
-    let res = await request(ctx, 'POST', '/model-config/test', { cookie });
-    assert.equal(res.status, 400);
-    assert.equal(((await res.json()) as { code: string }).code, 'MODEL_NOT_CONFIGURED');
-
-    await configureModel(ctx, cookie, upstream);
-    res = await request(ctx, 'POST', '/model-config/test', { cookie });
-    assert.equal(res.status, 200);
-    const okBody = (await res.json()) as { ok: boolean; latencyMs: number };
-    assert.equal(okBody.ok, true);
-    assert.equal(typeof okBody.latencyMs, 'number');
-    const recorded = upstream.state.requests.at(-1);
-    assert.ok(recorded);
-    assert.equal(recorded.url, '/v1/chat/completions');
-    assert.equal(recorded.headers.authorization, `Bearer ${API_KEY}`);
-    assert.equal(recorded.body?.stream, false);
-    assert.equal(recorded.body?.max_tokens, 1);
-    assert.equal(recorded.body?.model, 'fake-model');
-
-    upstream.state.mode = 'http-401';
-    res = await request(ctx, 'POST', '/model-config/test', { cookie });
-    assert.equal(res.status, 200);
-    const failText = await res.text();
-    assert.deepEqual(JSON.parse(failText), { ok: false, message: '模型服务返回错误（HTTP 401）' });
-    assert.equal(failText.includes(API_KEY), false);
-    assert.equal(failText.includes('leaked-body'), false);
+    assert.equal(await ctx.prisma.message.count(), 0);
   } finally {
     await ctx.close();
     await upstream.close();
@@ -509,11 +391,26 @@ test('场景 4：会话创建/列表排序/详情/重命名/删除与输入校�
   }
 });
 
-test('场景 5：流式回复成功——SSE 事件、消息落库顺序、标题自动生成、上游请求形状与全量上下文', async () => {
+test('场景 4 + 5：已配置模型——status true（需登录）、旧接口移除、流式回复成功、消息落库顺序、标题自动生成、上游请求形状与全量上下文', async () => {
   const { ctx, cookie, upstream } = await setup();
   try {
-    await configureModel(ctx, cookie, upstream);
-    let res = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
+    let res = await request(ctx, 'GET', '/chat/status');
+    assert.equal(res.status, 401);
+    res = await request(ctx, 'GET', '/chat/status', { cookie });
+    assert.equal(res.status, 200);
+    const statusText = await res.text();
+    assert.deepEqual(JSON.parse(statusText), { modelConfigured: true });
+    assert.equal(statusText.includes(API_KEY), false);
+    assert.equal(statusText.includes(upstream.baseUrl), false);
+    assert.equal(statusText.includes(MODEL_NAME), false);
+
+    res = await request(ctx, 'PUT', '/model-config', {
+      cookie,
+      body: { baseUrl: 'https://api.example.com', apiKey: API_KEY, model: 'm' },
+    });
+    assert.equal(res.status, 404);
+
+    res = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
     const conversation = ((await res.json()) as { conversation: { id: string; title: string } }).conversation;
     assert.equal(conversation.title, '新会话');
 
@@ -603,21 +500,11 @@ test('场景 5：流式回复成功——SSE 事件、消息落库顺序、标�
   }
 });
 
-test('场景 7：前置条件与输入校验——未配置 400、非法内容 400 不落库、未登录 401、404、跨站 403、删除配置后 400', async () => {
+test('场景 7：前置条件与输入校验（已配置模型）——非法内容 400 不落库、不存在 404、未登录 401、跨站 403', async () => {
   const { ctx, cookie, upstream } = await setup();
   try {
     let res = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
     const conversation = ((await res.json()) as { conversation: { id: string } }).conversation;
-
-    // 未配置模型 → 400 MODEL_NOT_CONFIGURED，且不落库
-    res = await request(ctx, 'POST', `/conversations/${conversation.id}/messages`, { cookie, body: { content: '你好' } });
-    assert.equal(res.status, 400);
-    assert.match(res.headers.get('content-type') ?? '', /application\/json/);
-    assert.equal(((await res.json()) as { code: string }).code, 'MODEL_NOT_CONFIGURED');
-    assert.equal(await ctx.prisma.message.count(), 0);
-    assert.equal(upstream.state.requests.length, 0);
-
-    await configureModel(ctx, cookie, upstream);
 
     // 非法内容 → 400 VALIDATION_ERROR，不落库、不调用上游
     for (const body of [{}, { content: '' }, { content: '   ' }, { content: 'm'.repeat(8001) }, { content: 'a\u0000b' }, { content: 123 }]) {
@@ -644,13 +531,6 @@ test('场景 7：前置条件与输入校验——未配置 400、非法内容 4
     assert.equal(res.status, 403);
     assert.equal(((await res.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
     assert.equal(await ctx.prisma.message.count(), 0);
-
-    // 删除模型配置后发送 → 400 MODEL_NOT_CONFIGURED
-    res = await request(ctx, 'DELETE', '/model-config', { cookie });
-    assert.equal(res.status, 204);
-    res = await request(ctx, 'POST', `/conversations/${conversation.id}/messages`, { cookie, body: { content: '你好' } });
-    assert.equal(res.status, 400);
-    assert.equal(((await res.json()) as { code: string }).code, 'MODEL_NOT_CONFIGURED');
   } finally {
     await ctx.close();
     await upstream.close();
@@ -660,7 +540,6 @@ test('场景 7：前置条件与输入校验——未配置 400、非法内容 4
 test('场景 6：上游失败/非法流/空回复/中途断流/客户端中止——error 事件、已生成部分保留、锁释放', async () => {
   const { ctx, cookie, upstream } = await setup();
   try {
-    await configureModel(ctx, cookie, upstream);
     const createConversation = async (): Promise<string> => {
       const res = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
       return ((await res.json()) as { conversation: { id: string } }).conversation.id;
@@ -773,7 +652,6 @@ test('场景 6：上游失败/非法流/空回复/中途断流/客户端中止�
 test('场景 7（并发）：同一会话进行中再发 → 409 GENERATION_IN_PROGRESS 且不落库；不同会话可并行；结束后可再次发送', async () => {
   const { ctx, cookie, upstream } = await setup();
   try {
-    await configureModel(ctx, cookie, upstream);
     upstream.state.mode = 'slow';
     upstream.state.deltaTexts = ['一', '二', '三'];
     const createConversation = async (): Promise<string> => {
@@ -830,12 +708,17 @@ test('场景 7（并发）：同一会话进行中再发 → 409 GENERATION_IN_P
   }
 });
 
-test('场景 9：数据归属与越权——他空间会话/消息/模型配置不可见不可改（404），域二表 workspaceId 必填', async () => {
+test('场景 6 + 9：数据归属与越权——他空间会话/消息不可见不可改（404）、两表 workspaceId 必填、ModelConfig 表已删除', async () => {
   const { ctx, cookie, upstream } = await setup();
   try {
-    await configureModel(ctx, cookie, upstream);
     const created = await request(ctx, 'POST', '/conversations', { cookie, body: { title: '本空间会话' } });
     const own = ((await created.json()) as { conversation: { id: string } }).conversation;
+
+    // ModelConfig 表已在迁移中删除；Conversation/Message 保留
+    const modelConfigTable = await ctx.prisma.$queryRaw<{ reg: string | null }[]>`
+      SELECT to_regclass('public."ModelConfig"')::text AS reg
+    `;
+    assert.equal(modelConfigTable[0]?.reg, null);
 
     // 直接改库构造另一空间及其数据
     await ctx.prisma.workspace.create({ data: { id: 'other', name: '另一个空间' } });
@@ -844,15 +727,6 @@ test('场景 9：数据归属与越权——他空间会话/消息/模型配置�
     });
     await ctx.prisma.message.create({
       data: { conversationId: otherConversation.id, workspaceId: 'other', role: 'user', content: '别人的秘密消息' },
-    });
-    await ctx.prisma.modelConfig.create({
-      data: {
-        workspaceId: 'other',
-        baseUrl: 'https://other.example.com',
-        apiKeyCipher: 'v1:other:other:other',
-        apiKeyMasked: '••••9999',
-        model: 'other-model',
-      },
     });
 
     // 列表不出现他空间会话
@@ -885,26 +759,11 @@ test('场景 9：数据归属与越权——他空间会话/消息/模型配置�
     assert.equal(otherAfter.messages.length, 1);
     assert.equal(otherAfter.messages[0].content, '别人的秘密消息');
 
-    // 模型配置操作只作用于当前空间：删除当前配置不影响他空间
-    res = await request(ctx, 'DELETE', '/model-config', { cookie });
-    assert.equal(res.status, 204);
-    assert.equal(await ctx.prisma.modelConfig.count({ where: { workspaceId: 'personal' } }), 0);
-    const otherConfig = await ctx.prisma.modelConfig.findUnique({ where: { workspaceId: 'other' } });
-    assert.ok(otherConfig);
-    assert.equal(otherConfig.baseUrl, 'https://other.example.com');
-
-    // 重建当前配置后 GET 不会拿到他空间配置
-    await configureModel(ctx, cookie, upstream);
-    res = await request(ctx, 'GET', '/model-config', { cookie });
-    const configView = ((await res.json()) as { config: { baseUrl: string; model: string } }).config;
-    assert.equal(configView.model, 'fake-model');
-    assert.equal(configView.baseUrl, upstream.baseUrl);
-
-    // 域二三张表的 workspaceId 均 NOT NULL（D-017）
+    // 域二两张表的 workspaceId 均 NOT NULL（D-017）
     const columns = await ctx.prisma.$queryRaw<{ table_name: string; is_nullable: string }[]>`
       SELECT table_name, is_nullable
       FROM information_schema.columns
-      WHERE column_name = 'workspaceId' AND table_name IN ('ModelConfig', 'Conversation', 'Message')
+      WHERE column_name = 'workspaceId' AND table_name IN ('Conversation', 'Message')
       ORDER BY table_name
     `;
     assert.deepEqual(
@@ -912,7 +771,6 @@ test('场景 9：数据归属与越权——他空间会话/消息/模型配置�
       [
         { table: 'Conversation', nullable: 'NO' },
         { table: 'Message', nullable: 'NO' },
-        { table: 'ModelConfig', nullable: 'NO' },
       ],
     );
   } finally {

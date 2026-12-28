@@ -12,7 +12,6 @@ import { PrismaService } from '../../src/prisma.service';
 const config = loadConfig({
   DATABASE_URL: 'postgresql://x:x@localhost:5432/x',
   APP_ORIGIN: 'http://localhost:3000',
-  MODEL_KEY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
 });
 const APP_ORIGIN = config.appOrigin;
 

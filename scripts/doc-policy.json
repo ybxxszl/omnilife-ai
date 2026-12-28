@@ -29,6 +29,26 @@
       "id": "ai-eng-cli",
       "pattern": "ai-eng\\s+(audit|metrics)",
       "hint": "仓库未提供 ai-eng CLI；抽检证据包与度量汇总改用工具无关表述，或在仓库内落地对应脚本后再引用命令"
+    },
+    {
+      "id": "model-key-encryption-key",
+      "pattern": "MODEL_KEY_ENCRYPTION_KEY",
+      "hint": "模型配置已改为 API 环境变量（D-031），不再有加密主密钥；现行文档改述 MODEL_BASE_URL / MODEL_API_KEY / MODEL_NAME"
+    },
+    {
+      "id": "model-config-unreadable",
+      "pattern": "MODEL_CONFIG_UNREADABLE",
+      "hint": "模型配置不再入库，无解密失败错误码（D-031）；从现行文档移除"
+    },
+    {
+      "id": "model-config-api",
+      "pattern": "/api/model-config",
+      "hint": "模型配置接口已移除（D-031）；现行文档改为 GET /api/chat/status 与环境变量说明"
+    },
+    {
+      "id": "model-config-page",
+      "pattern": "/model(?![\\w-])",
+      "hint": "模型配置页面已移除（D-031），对话界面改为右侧抽屉；现行文档改述 /chat 与对话抽屉"
     }
   ],
   "freshness": {

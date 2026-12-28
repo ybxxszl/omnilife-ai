@@ -1,16 +1,15 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
-import { AppNav } from '@/components/AppNav';
+import { HomeView } from '@/app/HomeView';
 import {
   ChatMessage,
+  fetchChatStatus,
   fetchConversationDetail,
   fetchConversations,
   fetchMe,
-  fetchModelConfig,
   toCookieHeader,
 } from '@/lib/server-api';
-import { ChatClient } from './ChatClient';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,21 +21,23 @@ export default async function ChatPage(props: {
   const me = await fetchMe(cookieHeader);
   if (!me) redirect('/login?redirect=%2Fchat');
 
-  const [conversations, modelConfig] = await Promise.all([
-    fetchConversations(cookieHeader),
-    fetchModelConfig(cookieHeader),
-  ]);
-
   const searchParams = await props.searchParams;
   const rawId = Array.isArray(searchParams.c) ? searchParams.c[0] : searchParams.c;
+
+  const [conversations, modelConfigured] = await Promise.all([
+    fetchConversations(cookieHeader),
+    fetchChatStatus(cookieHeader),
+  ]);
+
+  // 指定会话仅在属于当前空间时打开；不存在或属于他空间（含 404）统一回退最近会话
+  const target = rawId
+    ? conversations.find((item) => item.id === rawId)?.id ?? conversations[0]?.id ?? null
+    : conversations[0]?.id ?? null;
   let activeId: string | null = null;
   let initialMessages: ChatMessage[] = [];
-
-  // 指定会话仅在属于当前空间时打开；未指定时默认打开最近更新的会话
-  const target = rawId
-    ? conversations.find((item) => item.id === rawId)?.id ?? null
-    : conversations[0]?.id ?? null;
   if (target) {
+    // 列表里存在该会话：即使详情请求失败也保留标题与空消息区，避免与侧栏列表矛盾
+    activeId = target;
     const detail = await fetchConversationDetail(cookieHeader, target);
     if (detail) {
       activeId = detail.conversation.id;
@@ -45,14 +46,15 @@ export default async function ChatPage(props: {
   }
 
   return (
-    <main className="app">
-      <AppNav username={me.user.username} active="chat" />
-      <ChatClient
-        initialConversations={conversations}
-        initialActiveId={activeId}
-        initialMessages={initialMessages}
-        modelConfigured={modelConfig !== null}
-      />
-    </main>
+    <HomeView
+      username={me.user.username}
+      workspace={me.workspace}
+      modelConfigured={modelConfigured}
+      initialOpen
+      initialLoaded
+      initialConversations={conversations}
+      initialActiveId={activeId}
+      initialMessages={initialMessages}
+    />
   );
 }

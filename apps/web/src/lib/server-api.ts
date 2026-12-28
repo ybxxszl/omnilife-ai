@@ -15,13 +15,6 @@ export interface Me {
   workspace: WorkspaceInfo;
 }
 
-export interface ModelConfigView {
-  baseUrl: string;
-  model: string;
-  apiKeyMasked: string;
-  updatedAt: string;
-}
-
 export interface ConversationSummary {
   id: string;
   title: string;
@@ -60,9 +53,10 @@ export async function fetchMe(cookieHeader: string | undefined): Promise<Me | nu
   return getJson<Me>('/api/auth/me', cookieHeader);
 }
 
-export async function fetchModelConfig(cookieHeader: string | undefined): Promise<ModelConfigView | null> {
-  const data = await getJson<{ config: ModelConfigView | null }>('/api/model-config', cookieHeader);
-  return data?.config ?? null;
+/** 模型服务是否已配置（D-031）：失败或非 2xx 返回 null（调用方按已配置渲染，不显示误导性的未配置提示）。 */
+export async function fetchChatStatus(cookieHeader: string | undefined): Promise<boolean | null> {
+  const data = await getJson<{ modelConfigured: boolean }>('/api/chat/status', cookieHeader);
+  return typeof data?.modelConfigured === 'boolean' ? data.modelConfigured : null;
 }
 
 export async function fetchConversations(cookieHeader: string | undefined): Promise<ConversationSummary[]> {

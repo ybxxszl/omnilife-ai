@@ -12,8 +12,6 @@ import { LoginRateLimiter } from './auth/rate-limiter';
 import { ChatController } from './chat/chat.controller';
 import { ChatService } from './chat/chat.service';
 import { HealthController } from './health.controller';
-import { ModelConfigController } from './model-config/model-config.controller';
-import { ModelConfigService } from './model-config/model-config.service';
 import { PrismaService } from './prisma.service';
 import { APP_CONFIG, DUMMY_HASH, LOGIN_RATE_LIMITER, PASSWORD_HASHER } from './tokens';
 import { WorkspaceController } from './workspace.controller';
@@ -34,7 +32,6 @@ export class AppModule {
         HealthController,
         AuthController,
         WorkspaceController,
-        ModelConfigController,
         ChatController,
       ],
       providers: [
@@ -51,7 +48,6 @@ export class AppModule {
             ),
         },
         AuthService,
-        ModelConfigService,
         ChatService,
         OriginGuard,
         AuthGuard,

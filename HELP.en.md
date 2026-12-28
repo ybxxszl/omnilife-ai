@@ -11,8 +11,8 @@ OmniLife AI is a single-user, self-hosted personal AI hub (Stage 1 scope: [techn
 - Default-deny authentication guard with a public allowlist (login, logout, health)
 - Login failure rate limiting, unified error responses, Origin / CSRF checks
 - Web login page `/login` and personal workspace home `/`
-- Model configuration `/model`: one OpenAI-compatible service per workspace (Base URL, API Key, model name); the API key is stored encrypted with AES-256-GCM, only a mask is shown, and "test connection" is available
-- Chat hub `/chat`: create / list / rename / delete conversations, SSE streaming replies (`delta`/`done`/`error`), persisted history, all data scoped to the personal workspace
+- Model service configuration: set `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_NAME` in `apps/api/.env` (OpenAI-compatible); configure all three together or leave all three empty for "not configured"; the API key lives only in the environment — never stored in the database, echoed, or logged; restart the API after changing them
+- Chat hub: the floating "对话中心" button on the right side of the page, the button in the top bar and the "01 对话中心" card on the home page open a right-side drawer (close via the close button / Esc / backdrop; background scroll is locked and keyboard focus stays inside); `/chat` remains a direct entry that opens the same drawer automatically; create / list / rename / delete conversations, SSE streaming replies (`delta`/`done`/`error`), persisted history, all data scoped to the personal workspace
 
 Local development uses the PostgreSQL instance on nucboxg3 by default (see §3.2).
 
@@ -64,7 +64,7 @@ cp apps/web/.env.example apps/web/.env.local
   - `DATABASE_URL`: for the default database use `postgresql://ai:<password>@<nucboxg3 tailscale address>:5432/omnilife` (see the existing local `.env` for actual values); for a self-provided database use your own string
   - `APP_ORIGIN`: public origin of the web app, e.g. `http://localhost:3000`
   - `ADMIN_USERNAME`, `ADMIN_PASSWORD`: only needed on **first start with an empty database** (password 8–128 chars, not all whitespace); the default database is already initialized, so changing them does not overwrite existing credentials
-  - `MODEL_KEY_ENCRYPTION_KEY`: required master key for encrypting the stored model API key (base64-encoded 32 bytes, generate with `openssl rand -base64 32`); the API refuses to start if missing or invalid; after rotating it, saved API keys can no longer be decrypted — re-enter the key on `/model`
+  - `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME`: optional, model service configuration (OpenAI-compatible). All three empty means "not configured" (the API still starts; sending a message returns `MODEL_NOT_CONFIGURED`); if any one is non-empty, all three must be present and valid or the API refuses to start (the error names the variable only and never echoes values). `MODEL_BASE_URL` is an `http(s)` absolute URL and may include a path prefix such as `/v1`; `MODEL_API_KEY` is 1–512 chars with no whitespace; `MODEL_NAME` is 1–128 chars; restart the API after changing them
   - For local http development: `COOKIE_SECURE=false` (default `true`)
 - `apps/web/.env.local`:
   - `APP_ORIGIN` must exactly match the API value and the origin in the browser address bar (scheme + host + port; `localhost` and `127.0.0.1` are different origins)
@@ -117,8 +117,8 @@ pnpm --filter @omnilife/web start
 2. Sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` (the default database currently has user `admin`; its password is the `ADMIN_PASSWORD` used during the initial bootstrap).
 3. After signing in you land on the personal workspace home showing your username and "个人空间"; use "退出登录" (log out) to sign out.
 4. After logout, visiting `/` again returns to the login page; multiple concurrent sessions for the same account are allowed.
-5. Before chatting for the first time, open `/model` and save a model configuration (Base URL, API Key and model name of any OpenAI-compatible service); "测试连接" (test connection) verifies reachability. After saving, only a mask such as `••••1234` is shown; leave the key field empty to keep the existing key.
-6. Open `/chat` to use the chat hub: create conversations, send messages (Enter sends, Shift+Enter inserts a newline), watch streamed replies, stop generation, rename or delete conversations (deletion is permanent); conversations are ordered by most recent update.
+5. Before chatting for the first time, set `MODEL_BASE_URL`, `MODEL_API_KEY` and `MODEL_NAME` in `apps/api/.env` and restart the API; with all three empty, the home page and the `/chat` drawer show "模型服务尚未配置" and disable the input and send button.
+6. To chat, click the floating "对话中心" button on the right side of the page (or "对话中心" in the top bar, or the "01 对话中心" card) to slide out the chat drawer from the right (or visit `/chat` directly, which opens the same drawer): create conversations, send messages (Enter sends, Shift+Enter inserts a newline), watch streamed replies, stop generation, rename or delete conversations (deletion is permanent); conversations are ordered by most recent update. Closing the drawer while generating (close button / Esc / backdrop) acts as "stop generation": the non-empty generated part is kept and shown again when you reopen the drawer.
 
 Session rules: absolute expiry 7 days, idle timeout 24 hours, sliding renewal throttled to one DB write per 5 minutes of activity; cookie name `omnilife_session` with `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` by default for production HTTPS (set `COOKIE_SECURE=false` for local http).
 
@@ -130,7 +130,9 @@ Session rules: absolute expiry 7 days, idle timeout 24 hours, sliding renewal th
 | --- | --- | --- | --- |
 | `DATABASE_URL` | Yes | — | PostgreSQL connection string (`postgresql://...`); the default local database is described in §3.2 |
 | `APP_ORIGIN` | Yes | — | Public origin of the web app, `http(s)://host[:port]` only, no path, query or hash |
-| `MODEL_KEY_ENCRYPTION_KEY` | Yes | — | AES-256-GCM master key for stored model API keys: base64-encoded 32 bytes (`openssl rand -base64 32`); missing or invalid values abort startup without echoing the value |
+| `MODEL_BASE_URL` | All three together | Empty (not configured) | OpenAI-compatible base URL: `http(s)://` absolute URL, may include a path prefix (e.g. `/v1`), no query / hash / credentials, ≤2048 chars |
+| `MODEL_API_KEY` | All three together | Empty (not configured) | Model service API key: 1–512 chars, no inner whitespace or control chars; environment only — never stored in the DB, echoed, or logged |
+| `MODEL_NAME` | All three together | Empty (not configured) | Upstream model name: 1–128 chars, no control chars |
 | `ADMIN_USERNAME` | First start on empty DB | — | Initial admin username (1–64 chars, non-empty after trim, no control chars) |
 | `ADMIN_PASSWORD` | First start on empty DB | — | Initial admin password (8–128 chars, not all whitespace); changing it later has no effect |
 | `API_PORT` | No | `3001` | API listen port (positive integer) |
@@ -165,10 +167,7 @@ Public endpoints (no login required): `POST /api/auth/login`, `POST /api/auth/lo
 | `GET /api/auth/me` | Required | Returns `{ user, workspace }` |
 | `GET /api/workspace/summary` | Required (placeholder) | Returns `{ workspace }`; only for route-level auth verification, carries no business logic |
 | `GET /api/health` | Public | Returns `{ "status": "ok" }` |
-| `GET /api/model-config` | Required | Returns `{ config: null }` or `{ config: { baseUrl, model, apiKeyMasked, updatedAt } }` (never the plaintext key) |
-| `PUT /api/model-config` | Required | Body `{ baseUrl, apiKey?, model }`; omitting `apiKey` keeps the stored key when a config exists; omitting it on first save returns 400 |
-| `DELETE /api/model-config` | Required | 204, idempotent; removes only the config, conversations and messages remain |
-| `POST /api/model-config/test` | Required | Sends a minimal non-streaming request with the saved config; returns `{ ok: true, latencyMs }` or `{ ok: false, message }` |
+| `GET /api/chat/status` | Required | Returns `{ modelConfigured: boolean }` (whether the model service config is complete; never the base URL, model name or key) |
 | `GET /api/conversations` | Required | Returns `{ conversations }` ordered by `updatedAt` desc, current workspace only |
 | `POST /api/conversations` | Required | Body `{ title? }` (1–100 chars, default "新会话"); 201 with `{ conversation }` |
 | `GET /api/conversations/:id` | Required | Returns `{ conversation, messages }` (messages ascending); 404 if missing or owned by another workspace |
@@ -181,8 +180,7 @@ Errors share the shape `{ "code": "...", "message": "..." }`:
 | HTTP | code | When |
 | --- | --- | --- |
 | 400 | `VALIDATION_ERROR` | Missing/invalid/oversized fields, malformed JSON, payload too large, etc. (framework-level 400/413/415/431 are normalized to 400 `VALIDATION_ERROR`) |
-| 400 | `MODEL_NOT_CONFIGURED` | No model config saved yet (when sending a message or testing the connection) |
-| 400 | `MODEL_CONFIG_UNREADABLE` | The stored API key cannot be decrypted (usually after rotating `MODEL_KEY_ENCRYPTION_KEY`); re-enter the key |
+| 400 | `MODEL_NOT_CONFIGURED` | Model service is not configured (when sending a message; all `MODEL_*` variables are empty) |
 | 401 | `INVALID_CREDENTIALS` | Wrong username or password (does not reveal whether the account exists) |
 | 401 | `UNAUTHENTICATED` | Not signed in, or session invalid, expired or logged out |
 | 403 | `FORBIDDEN_ORIGIN` | `Origin` of a state-changing request differs from `APP_ORIGIN` |
@@ -199,7 +197,7 @@ Security behaviour:
 - Failed logins are counted per source IP (default window 15 minutes, max 10): the window starts at the first login attempt from that source (slot reservation; without concurrency this is the first failure); failures 1–10 return 401, later requests in the window return 429 with `Retry-After` without checking credentials; a successful login clears the counter; accounts are counted uniformly (no account enumeration); counters live in single-instance memory and reset on restart.
 - State-changing requests (`POST/PUT/PATCH/DELETE`) that carry an `Origin` header must match `APP_ORIGIN` after normalization, otherwise 403; requests without `Origin` (non-browser clients) are allowed.
 - Passwords are stored as argon2id hashes; the session token only lives in the cookie and the database stores just its SHA-256 hash; logs and responses never include passwords, tokens or full cookies.
-- The model API key is encrypted with `MODEL_KEY_ENCRYPTION_KEY` using AES-256-GCM (random IV per entry, ciphertext prefixed with `v1:`); APIs and pages only ever return a mask, and the plaintext is decrypted in memory only when calling the upstream service — never logged.
+- The model API key is read only from `apps/api/.env` and kept in process memory: never written to the database, never included in API responses, pages or logs; `GET /api/chat/status` returns only the `modelConfigured` boolean.
 
 ## 6. Deployment notes (self-hosted)
 
@@ -208,7 +206,8 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 - Use HTTPS in production, keep `COOKIE_SECURE=true` (default), and set `APP_ORIGIN` to the public https origin (e.g. `https://life.example.com`).
 - Behind a single trusted reverse proxy you may set `TRUST_PROXY=true` to use the rightmost `X-Forwarded-For` entry for rate-limiting; with the default `TRUST_PROXY=false` only the direct peer IP is used (through the web rewrite its source is the web server, making the rate limit global across clients — acceptable for a single-user setup).
 - Login rate limiting is in-process memory; it resets on restart and is independent per instance. The current design targets a single instance.
-- Keep `MODEL_KEY_ENCRYPTION_KEY` backed up together with the database and stable over time: rotating it makes previously saved model API keys undecryptable and they must be re-entered on `/model` (the UI reports `MODEL_CONFIG_UNREADABLE`).
+- Model service configuration lives in `apps/api/.env` (all three together or all empty); restart the API after changing it, and keep the env file safe during upgrades or migrations (the key is never stored in the database).
+- Upgrading from the earlier domain-2 version (model config moved to env vars, D-031): the old model-config page only shows a masked API key and cannot reveal the plaintext, so obtain (or confirm) the API key again from your model provider before upgrading; put the base URL, model name and key into `MODEL_BASE_URL` / `MODEL_NAME` / `MODEL_API_KEY` in `apps/api/.env` and verify them, back up the database, then run `prisma migrate deploy`; the migration drops the old `ModelConfig` table and **cannot be rolled back** (downgrading requires recreating the table and re-entering the config), while conversations and messages are kept.
 - To upgrade: `pnpm install --frozen-lockfile` → `pnpm --filter @omnilife/api exec prisma migrate deploy` → rebuild and restart API and web.
 
 ## 7. Testing and quality gates
@@ -220,7 +219,7 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
   - `pnpm --filter @omnilife/api test:integration`
   - `pnpm --filter @omnilife/web test:unit`
   - `pnpm --filter @omnilife/web test:e2e` (builds both apps and starts real API / web servers on random ports)
-- Current suite size: API unit 88 (17 files), Web unit 7 (2 files), integration 24 (`auth` 10 + `chat` 9 + `startup` 5), and one E2E suite (login journey J-001 plus Origin checks through the proxy, J-002 model config, and J-003 streaming chat with page rendering).
+- Current suite size: API unit 86 (16 files), Web unit 7 (2 files), integration 23 (`auth` 10 + `chat` 7 + `startup` 6), and one E2E suite (login journey J-001 plus Origin checks through the proxy, J-002 env-based model config, and J-003/J-004 chat drawer with streaming replies).
 - Test database: defaults to `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`. Integration tests **recreate the schema**, so never point `TEST_DATABASE_URL` at the default `omnilife` database. Create a separate database locally or on the default instance and pass it via `TEST_DATABASE_URL=...`.
 - E2E note: `test:e2e` rebuilds the web app against a random API port and overwrites `apps/web/.next`; before starting the app normally again, run `pnpm --filter @omnilife/web build` (see pitfall #9 in the [pitfall ledger](docs/台账/踩坑台账.md)).
 - Typecheck: `pnpm typecheck`; lint is not wired up yet (gate reports it as an explicit SKIP).
@@ -247,17 +246,18 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 | `pnpm install` warns about missing Prisma engines or ignored build scripts | pnpm 10 ignores dependency build scripts by default; the repo allowlists them via `pnpm.onlyBuiltDependencies` in the root `package.json`. If engines are still missing, reinstall or run `pnpm --filter @omnilife/api exec prisma generate` (pitfall #4 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
 | Prisma upgrade breaks install or gets blocked by local security software | Prisma is pinned to 6.12.0; evaluate dotenv-related dependencies before upgrading (pitfall #6 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
 | The "missing environment variable" integration test fails locally | When `apps/api/.env` exists, Prisma Client loads it automatically on import; the repo adapts to this (pitfall #7 in the [pitfall ledger](docs/台账/踩坑台账.md)). Pass explicit empty strings in similar new tests |
-| Startup fails with `MODEL_KEY_ENCRYPTION_KEY 缺失` or `必须为 base64 编码的 32 字节密钥` | Generate a key with `openssl rand -base64 32` and put it in `apps/api/.env`; the API refuses to start when it is missing or malformed |
-| Test connection or sending returns `模型配置无法解密` (`MODEL_CONFIG_UNREADABLE`) | `MODEL_KEY_ENCRYPTION_KEY` was rotated so old ciphertext cannot be decrypted; open `/model` and save the API key again |
-| Chat returns "模型服务返回错误（HTTP 401/404）" or "无法连接模型服务" | Check the Base URL (usually ending in `/v1`), API key and model name on `/model`, and use "测试连接" first; the server only reports the HTTP status or a generic reason, never the key or raw upstream body |
+| Startup fails with `MODEL_* 缺失` or `MODEL_BASE_URL/MODEL_API_KEY/MODEL_NAME 格式非法` | Either leave all three empty (not configured) or set all three with valid formats, then restart the API (errors name the variable only and never echo values) |
+| Chat shows "模型服务尚未配置" (`MODEL_NOT_CONFIGURED`) or the input is disabled | All three of `MODEL_BASE_URL` / `MODEL_API_KEY` / `MODEL_NAME` in `apps/api/.env` are empty; fill them in and restart the API |
+| The old model-config page returns 404 | Model config now lives in API environment variables (D-031); the old page, endpoints and table were removed — set `MODEL_*` in `apps/api/.env` and restart the API |
+| Chat returns "模型服务返回错误（HTTP 401/404）" or "无法连接模型服务" | Check `MODEL_BASE_URL` (usually ending in `/v1`), `MODEL_API_KEY` and `MODEL_NAME` in `apps/api/.env`, then restart the API; the server only reports the HTTP status or a generic reason, never the key or raw upstream body |
 | Sending in the same conversation returns 409 `GENERATION_IN_PROGRESS` | A reply is still streaming for that conversation; wait or click "停止生成" before sending again, or use another conversation in parallel |
 
 ## 9. Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `apps/api` | NestJS + Prisma API: auth, sessions, rate limiting, Origin / auth guards, startup bootstrap, model config (key encryption), conversations & messages, SSE streaming, migrations |
-| `apps/web` | Next.js frontend: `/login`, `/`, `/chat` (chat hub), `/model` (model config), and the same-origin `/api/*` rewrite to the API |
+| `apps/api` | NestJS + Prisma API: auth, sessions, rate limiting, Origin / auth guards, startup bootstrap, env-based model config (D-031), conversations & messages, SSE streaming, migrations |
+| `apps/web` | Next.js frontend: `/login`, `/` (with the right-side chat drawer), `/chat` (chat hub direct entry opening the same drawer), and the same-origin `/api/*` rewrite to the API |
 | `docs/交付` | Requirement and delivery batch records (REQ / BUG / CR) |
 | `docs/现状` | [Technical status](docs/现状/技术现状.md), [journey map](docs/现状/旅程地图.md) |
 | `docs/规则` | [Delivery process](docs/规则/需求交付流程规范.md), [review checklist](docs/规则/审查清单.md) |
@@ -268,9 +268,10 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 
 - [README (Chinese)](README.md) | [English README](README.en.md) | [中文使用手册](HELP.md)
 - [Technical status](docs/现状/技术现状.md)
-- [Decision ledger](docs/台账/决策台账.md) (D-020 local config files, D-021 default database, D-022 ~ D-030 AI chat center)
+- [Decision ledger](docs/台账/决策台账.md) (D-020 local config files, D-021 default database, D-022 ~ D-032 AI chat center; D-022/D-024/D-029/D-030 are superseded by D-031/D-032)
 - [Pitfall ledger](docs/台账/踩坑台账.md)
 - [Account & personal workspace requirement and design (REQ-20261227-account-workspace)](docs/交付/REQ-20261227-account-workspace.md)
 - [AI chat center requirement and design (REQ-20261228-chat-hub)](docs/交付/REQ-20261228-chat-hub.md)
 - [Local startup configuration externalization (CR-20261228-env-config)](docs/交付/CR-20261228-env-config.md)
+- [Model config via environment variables and chat drawer (CR-20261228-model-env-drawer)](docs/交付/CR-20261228-model-env-drawer.md)
 - [AGENTS.md](AGENTS.md) (development and AI-agent conventions, Chinese)
