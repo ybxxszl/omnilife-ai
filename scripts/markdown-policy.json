@@ -189,6 +189,11 @@
       "path": "docs/交付/CR-20261229-arch-hardening.md",
       "purpose": "架构加固批次记录：文档漂移修复、共享 SSE 解析包、DB 级生成锁与登录节流、Docker 编排、代码健壮性修复",
       "approval": "APPROVAL-USER-20261229-HARDENING"
+    },
+    {
+      "path": "docs/交付/CR-20261229-docs-condense.md",
+      "purpose": "文档整理批次记录：现行文档重组、精简与要点提炼（保留规则、证据与历史留痕）",
+      "approval": "APPROVAL-USER-20261229-DOCS"
     }
   ]
 }
