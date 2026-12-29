@@ -27,3 +27,4 @@
 | REQ-20261228-chat-hub | 第一阶段域二「AI 对话中心」（模型配置、会话与消息、流式回复） | REQ | done | 2026-12-28 | [REQ-20261228-chat-hub.md](REQ-20261228-chat-hub.md) |
 | BUG-20261228-dev-web-stale-next | `pnpm dev:web` 复用生产构建 `.next` 报模块缺失（本地启动脚本清理守卫） | BUG | done | 2026-12-28 | [BUG-20261228-dev-web-stale-next.md](BUG-20261228-dev-web-stale-next.md) |
 | CR-20261228-model-env-drawer | 大模型配置改用 API 环境变量、对话界面改为右侧抽屉 | CR | done | 2026-12-28 | [CR-20261228-model-env-drawer.md](CR-20261228-model-env-drawer.md) |
+| CR-20261229-quality-gaps | 补齐浏览器 E2E、真实服务商联调、ESLint 门禁与失败语义四项质量缺口 | CR | done | 2026-12-29 | [CR-20261229-quality-gaps.md](CR-20261229-quality-gaps.md) |
