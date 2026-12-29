@@ -68,13 +68,15 @@
   - P2-6：200 但结构异常被归一为成功空列表 → `fetchConversations` 判 `!Array.isArray(...)` 为 `unavailable`，单测断言同步更新。
   - P3-1：`waitFor` 以 `<500` 判就绪、故障页等待条件含 `|| ..."欢迎回来"` 过宽 → 改为严格 `status === 200`（含消费响应体）与只认「服务暂时不可用」。
   - P3-2：浏览器逐段增量未覆盖 → 不虚构通过，断言「流式光标 + 空占位变完整回复」，限制如实写入技术现状、旅程地图与踩坑 #15（原因 `待核验`）。
-- 未运行或跳过的检查及原因：全量门禁 `node scripts/gate.mjs`（含集成、E2E、浏览器 E2E 三阶段）按项目约定与用户本次未明确要求，默认不运行，推送后由 `.github/workflows/ci.yml` 执行；`pnpm install --frozen-lockfile` 于 2026-12-29 本机核对通过（Lockfile is up to date）；集成阶段本批未单独重跑，跨空间隔离沿用既有集成用例。
+- 交付后复验（2026-12-29，用户明确确认跑全量门禁）：首轮全量门禁 10 阶段 PASS、`browser-e2e` 因页面内 30ms 采样与 CDP `waitFor` 竞态失败（采样只得到 `['']`，但等待条件已见完整回复），由主会话核实为**用例竞态而非产品缺陷**：把采样函数挂到 `window.__recordStreamSample`，取样本时同一次 evaluate 内同步补采最终态再 `clearInterval`；连跑 3 次浏览器 E2E 稳定通过，坑固化为 #18。未放宽任何断言、未把失败阶段记为通过。
+- 未运行或跳过的检查及原因：交付时全量门禁 `node scripts/gate.mjs` 按项目约定未运行（用户当时未明确要求），推送后由 `.github/workflows/ci.yml` 执行；2026-12-29 交付后用户明确要求「停止服务 继续测试」并确认跑全量门禁，已在本机临时 PostgreSQL 容器（`omnilife-pg-full-gate`）上复验，结果见「验证结果」；`pnpm install --frozen-lockfile` 于 2026-12-29 本机核对通过（Lockfile is up to date）。
 
 ## 验证结果
 
 - 证据等级：
-  - `实测`（2026-12-29 本机，最终代码状态）：`pnpm -r lint` PASS；`pnpm --filter @omnilife/web test:unit` 13/13；`pnpm install --frozen-lockfile` PASS；`TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/omnilife_test pnpm --filter @omnilife/web test:browser` PASS（流式采样形态 `['', '浏览器流式渲染完成']`）；同一命令把 `TEST_DATABASE_URL` 指向 `127.0.0.1:59999` 时以 `AssertionError` 退出 1（前置缺失不留假 PASS）；`node scripts/gate.mjs --quick` 8 阶段全 PASS（API 单元 86/86 含在门禁内）；`check-pitfalls`（共 17 条）、`check-doc-policy`（23 文件 0 命中）、`check-doc-links`（34 文件 0 失效）、`check-md-approval`、`check-req-trace` 均 PASS。
+  - `实测`（2026-12-29 本机，最终代码状态）：`pnpm -r lint` PASS；`pnpm --filter @omnilife/web test:unit` 13/13；`pnpm install --frozen-lockfile` PASS；`TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/omnilife_test pnpm --filter @omnilife/web test:browser` PASS（流式采样形态 `['', '浏览器流式渲染完成']`）；同一命令把 `TEST_DATABASE_URL` 指向 `127.0.0.1:59999` 时以 `AssertionError` 退出 1（前置缺失不留假 PASS）；`node scripts/gate.mjs --quick` 8 阶段全 PASS（API 单元 86/86 含在门禁内）；`check-pitfalls`（共 18 条）、`check-doc-policy`（23 文件 0 命中）、`check-doc-links`（34 文件 0 失效）、`check-md-approval`、`check-req-trace` 均 PASS。交付后返修状态另见下一条。
+  - `实测`（2026-12-29 交付后返修的最终代码状态）：浏览器 E2E 连跑 3 次均 PASS（采样形态稳定为 `['', '浏览器流式渲染完成']`）；`TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test node scripts/gate.mjs` 全量门禁 11 阶段全 PASS（集成 55.3s、端到端 42.6s、浏览器端到端 50.5s）；结束后按 `apps/web/.env.local` 重新 `next build` 恢复生产构建、清理临时容器；`check-pitfalls` 18 条、`check-doc-policy`、`check-doc-links` 均 PASS。
   - `实测`（真实服务商联调）：直连非流式 HTTP 200、`OK`、0.429517s；直连流式见多个 `data:` 事件（大量 `reasoning_content`、`content` 为 null）；产品链路 14 `delta` + 1 `done` + 0 `error`，耗时约 1s，落库标题与 2 条消息核对通过；日志与响应无 API Key / 管理员密码回显。凭据取值不写入本记录。
   - `文档核对`：CI 浏览器前置步骤与 `gate.mjs` 退出码语义按源码对照确认；`待核验`：经 rewrite 的 SSE 一次性呈现的具体成因未定位（踩坑 #15）。
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：最终快速门禁 `.ai-eng/reports/gate-20261229T092912834Z.json`（PASS：文档口径 / Markdown 审批 / REQ 追溯 / 文档引用 / 踩坑台账 / 静态检查 / 类型检查 / 单元测试，共 8 阶段，无 SKIP）；接入 lint 后首次 `.ai-eng/reports/gate-20261229T083422275Z.json` 亦为 8 阶段全 PASS。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：实现与文档 `77652db`（`feat(CR-20261229-quality-gaps): 补浏览器 E2E、真实服务商联调、ESLint 门禁与失败语义`，27 文件）；本记录置 `done` 与回填索引的提交为其后续 docs 提交。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：最终快速门禁 `.ai-eng/reports/gate-20261229T092912834Z.json`（PASS：文档口径 / Markdown 审批 / REQ 追溯 / 文档引用 / 踩坑台账 / 静态检查 / 类型检查 / 单元测试，共 8 阶段，无 SKIP）；接入 lint 后首次 `.ai-eng/reports/gate-20261229T083422275Z.json` 亦为 8 阶段全 PASS；交付后首轮全量门禁 `.ai-eng/reports/gate-20261229T094433919Z.json` 为 FAIL（10 PASS + `browser-e2e` 失败，如实保留）；采样竞态返修后的最终全量门禁 `.ai-eng/reports/gate-20261229T095258477Z.json` 为 **full PASS，11 阶段全通过、无 SKIP**。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：实现与文档 `77652db`（`feat(CR-20261229-quality-gaps): 补浏览器 E2E、真实服务商联调、ESLint 门禁与失败语义`，27 文件）；本记录置 `done` 与回填索引的提交为其后续 docs 提交；采样竞态返修（踩坑 #18）的提交信息同样含 `CR-20261229-quality-gaps`。

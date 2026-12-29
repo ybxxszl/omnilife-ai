@@ -445,14 +445,15 @@ async function main() {
   // 页面内高频采样：CDP 往返延迟会错过中间态，这里在浏览器里记录每条 assistant 内容变化
   await cdp.evaluate(`(() => {
     window.__streamSamples = [];
-    window.__streamTimer = setInterval(() => {
+    window.__recordStreamSample = () => {
       const tail = [...document.querySelectorAll(".msg--assistant .msg-body")].at(-1);
       window.__streamSamples.push({
         text: tail?.textContent ?? "",
         cursor: Boolean(document.querySelector(".msg-cursor")),
         done: Boolean([...document.querySelectorAll(".chat-composer-row .btn")].find((b) => b.textContent.includes("发送"))),
       });
-    }, 30);
+    };
+    window.__streamTimer = setInterval(window.__recordStreamSample, 30);
   })()`);
   await cdp.click('.chat-input');
   await cdp.typeText('浏览器端到端你好');
@@ -464,7 +465,9 @@ async function main() {
     20_000,
     '流式回复完成',
   );
-  const samples = await cdp.evaluate('(clearInterval(window.__streamTimer), window.__streamSamples)');
+  // waitFor 一看到完整文本就返回，若立刻 clearInterval，30ms 采样可能刚好错过最终态（踩坑 #18）。
+  // 收尾前同步补采一次，保证样本里一定包含结束时的 DOM 状态，而不是把「没采到」误判成「没渲染」。
+  const samples = await cdp.evaluate('(window.__recordStreamSample(), clearInterval(window.__streamTimer), window.__streamSamples)');
   const shapes = [...new Set(samples.map((item) => item.text))];
   // 实测记录：经 Next 同源 rewrite 的 SSE 在本链路下呈一次性到达（空占位 → 完整回复），逐段增量未观察到。
   // 这里断言「有流式状态 + 内容确实由流式请求填充」，不虚构逐段渲染已通过。
