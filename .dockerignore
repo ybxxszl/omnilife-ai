@@ -1,0 +1,22 @@
+# 构建上下文排除项：镜像内自行安装依赖与构建，不把本机产物、凭据与历史记录打进镜像
+node_modules
+**/node_modules
+.git
+.gitignore
+.next
+**/.next
+dist
+**/dist
+dist-test
+**/dist-test
+coverage
+*.log
+*.tsbuildinfo
+.ai-eng
+.workbuddy
+.env
+**/.env
+**/.env.local
+**/.env.*
+Dockerfile
+docker-compose.yml

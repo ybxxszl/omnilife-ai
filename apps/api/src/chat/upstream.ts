@@ -1,4 +1,4 @@
-import { SseEvent, SseParser } from './sse-parser';
+import { SseEvent, SseParser } from '@omnilife/shared';
 
 /**
  * OpenAI 兼容上游客户端（D-005 / D-023 / D-028；配置来自环境变量 D-031）：

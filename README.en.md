@@ -31,6 +31,17 @@ Notes: explicitly passed environment variables take precedence over `.env`; opti
 
 Upgrading from an older version (model config now lives in API environment variables, D-031): the old model-config page only shows a masked API key and cannot reveal the plaintext, so obtain (or confirm) the API key again from your model provider before upgrading; put the base URL, model name and key into `MODEL_BASE_URL` / `MODEL_NAME` / `MODEL_API_KEY` in `apps/api/.env` and verify them, back up the database, then run `prisma migrate deploy`; the migration drops the old `ModelConfig` table and cannot be rolled back — conversations and messages are kept. See [HELP.en.md §6](HELP.en.md).
 
+## Docker Compose deployment (optional)
+
+The repository root ships a multi-stage `Dockerfile` (`api` / `web` targets), `docker-compose.yml` (PostgreSQL 16 + API + Web) and `.env.example` (D-040):
+
+```bash
+cp .env.example .env   # set ADMIN_PASSWORD (required, 8–128 chars) and POSTGRES_PASSWORD; optionally APP_ORIGIN and MODEL_*
+docker compose up -d --build
+```
+
+Then open `http://localhost:3000` (change `WEB_PORT` to use another port). For production HTTPS you must set `COOKIE_SECURE=true` and point `APP_ORIGIN` at your public https origin; details and troubleshooting are in [HELP.en.md §6](HELP.en.md).
+
 ## Engineering system
 
 This project was initialized with the AI engineering baseline `ai-eng-baseline@0.7.0`, including:

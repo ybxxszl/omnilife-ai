@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SseParser } from '../../src/chat/sse-parser';
+import { SseParser } from '@omnilife/shared';
 
 test('解析标准事件并在空行处触发', () => {
   const parser = new SseParser();

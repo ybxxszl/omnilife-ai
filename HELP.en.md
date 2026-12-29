@@ -24,7 +24,7 @@ Local development uses the PostgreSQL instance on nucboxg3 by default (see §3.2
 | pnpm | 10 | Root `package.json` sets `packageManager` to `pnpm@10.0.0` |
 | PostgreSQL | 16+ | The default database is the PostgreSQL 17.12 instance on nucboxg3 (§3.2); a local or Docker 16+ instance also works |
 | Network (default DB) | Tailscale online | Reaching the default database requires access to port 5432 on nucboxg3 |
-| Docker (optional) | — | Only for running a self-provided local database; no Dockerfile / compose file yet |
+| Docker (optional) | — | Only for a self-provided local database or for self-hosted deployment via the root `Dockerfile` / `docker-compose.yml` (§6) |
 
 ## 3. First-time setup (local)
 
@@ -190,22 +190,35 @@ Errors share the shape `{ "code": "...", "message": "..." }`:
 | 429 | `TOO_MANY_ATTEMPTS` | Too many failed logins from the same source; includes `Retry-After` (seconds) |
 | 500 | `INTERNAL_ERROR` | Unexpected failure |
 
-Streaming reply rules: the user message is persisted once validated; the assistant message is persisted in one write when the stream ends; on upstream failure, timeout (30 s to connect / first byte, 60 s idle) or client abort, any non-empty generated text is saved as the assistant message, and failures are reported as an `error` event with `UPSTREAM_ERROR` (never echoing the API key or raw upstream bodies); only one generation may run per conversation at a time.
+Streaming reply rules: the user message is persisted once validated; the assistant message is persisted in one write when the stream ends; on upstream failure, timeout (30 s to connect / first byte, 60 s idle) or client abort, any non-empty generated text is saved as the assistant message, and failures are reported as an `error` event with `UPSTREAM_ERROR` (never echoing the API key or raw upstream bodies); only one generation may run per conversation at a time (the lock is the DB column `Conversation.generatingAt`, renewed by a 30 s heartbeat, reclaimable after 120 s without renewal, and shared across instances using the same database); if the conversation is deleted mid-generation, the stream ends with an `error` event `NOT_FOUND`.
 
 Security behaviour:
 
-- Failed logins are counted per source IP (default window 15 minutes, max 10): the window starts at the first login attempt from that source (slot reservation; without concurrency this is the first failure); failures 1–10 return 401, later requests in the window return 429 with `Retry-After` without checking credentials; a successful login clears the counter; accounts are counted uniformly (no account enumeration); counters live in single-instance memory and reset on restart.
+- Failed logins are counted per source IP (default window 15 minutes, max 10): the window starts at the first login attempt from that source (slot reservation; without concurrency this is the first failure); failures 1–10 return 401, later requests in the window return 429 with `Retry-After` without checking credentials; a successful login clears the counter; accounts are counted uniformly (no account enumeration); state lives in the `LoginThrottle` table (D-039), shared across instances using the same database, and expired rows are pruned on later login requests.
 - State-changing requests (`POST/PUT/PATCH/DELETE`) that carry an `Origin` header must match `APP_ORIGIN` after normalization, otherwise 403; requests without `Origin` (non-browser clients) are allowed.
 - Passwords are stored as argon2id hashes; the session token only lives in the cookie and the database stores just its SHA-256 hash; logs and responses never include passwords, tokens or full cookies.
 - The model API key is read only from `apps/api/.env` and kept in process memory: never written to the database, never included in API responses, pages or logs; `GET /api/chat/status` returns only the `modelConfigured` boolean.
 
 ## 6. Deployment notes (self-hosted)
 
-The repository does not ship a Dockerfile or compose file yet (planned for a deployment batch); deploy manually following these rules:
+### 6.1 Docker Compose (recommended)
 
-- Use HTTPS in production, keep `COOKIE_SECURE=true` (default), and set `APP_ORIGIN` to the public https origin (e.g. `https://life.example.com`).
-- Behind a single trusted reverse proxy you may set `TRUST_PROXY=true` to use the rightmost `X-Forwarded-For` entry for rate-limiting; with the default `TRUST_PROXY=false` only the direct peer IP is used (through the web rewrite its source is the web server, making the rate limit global across clients — acceptable for a single-user setup).
-- Login rate limiting is in-process memory; it resets on restart and is independent per instance. The current design targets a single instance.
+The repository root ships a multi-stage `Dockerfile` (`api` / `web` targets), `docker-compose.yml` (PostgreSQL 16 + API + web) and `.env.example` (D-040):
+
+```bash
+cp .env.example .env   # fill ADMIN_PASSWORD (required, 8-128 chars), POSTGRES_PASSWORD, and APP_ORIGIN / MODEL_* as needed
+docker compose up -d --build
+```
+
+- The API container runs `prisma migrate deploy` before starting; the web container reaches the API via `API_INTERNAL_URL=http://api:3001` (the rewrite target is baked at image build time, and the same value is injected at runtime for server-side page requests; pitfall #21). Only the web service is published to the host (`WEB_PORT`, default 3000); the API is not exposed.
+- `COOKIE_SECURE` defaults to `false` in compose so local http works; **production HTTPS deployments must set it to `true`** and set `APP_ORIGIN` to the public https origin (e.g. `https://life.example.com`).
+- Data persists in the named volume `omnilife-pgdata`; after upgrading the code, rerun `docker compose up -d --build` — the API applies new migrations on startup.
+- Behind a single trusted reverse proxy, set `TRUST_PROXY=true` to use the rightmost `X-Forwarded-For` entry as the rate-limit source; the default `TRUST_PROXY=false` uses the direct peer IP (through the web rewrite its source is the web server, making the rate limit global across clients — acceptable for a single-user setup).
+
+### 6.2 Manual deployment (without containers)
+
+- Use HTTPS in production, keep `COOKIE_SECURE=true` (default), and set `APP_ORIGIN` to the public https origin.
+- Login throttle state lives in the `LoginThrottle` table (D-039), so counters are shared across instances using the same database; expired rows are pruned on later login requests.
 - Model service configuration lives in `apps/api/.env` (all three together or all empty); restart the API after changing it, and keep the env file safe during upgrades or migrations (the key is never stored in the database).
 - Upgrading from the earlier domain-2 version (model config moved to env vars, D-031): the old model-config page only shows a masked API key and cannot reveal the plaintext, so obtain (or confirm) the API key again from your model provider before upgrading; put the base URL, model name and key into `MODEL_BASE_URL` / `MODEL_NAME` / `MODEL_API_KEY` in `apps/api/.env` and verify them, back up the database, then run `prisma migrate deploy`; the migration drops the old `ModelConfig` table and **cannot be rolled back** (downgrading requires recreating the table and re-entering the config), while conversations and messages are kept.
 - To upgrade: `pnpm install --frozen-lockfile` → `pnpm --filter @omnilife/api exec prisma migrate deploy` → rebuild and restart API and web.
@@ -219,10 +232,11 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
   - `pnpm --filter @omnilife/api test:integration`
   - `pnpm --filter @omnilife/web test:unit`
   - `pnpm --filter @omnilife/web test:e2e` (builds both apps and starts real API / web servers on random ports)
-- Current suite size: API unit 86 (16 files), Web unit 7 (2 files), integration 23 (`auth` 10 + `chat` 7 + `startup` 6), and one E2E suite (login journey J-001 plus Origin checks through the proxy, J-002 env-based model config, and J-003/J-004 chat drawer with streaming replies).
+- Current suite size: API unit 92 (17 files), Web unit 13 (3 files), integration 29 (`auth` 12 + `chat` 11 + `startup` 6), one E2E suite (login journey J-001 plus Origin checks through the proxy, J-002 env-based model config, and J-003/J-004 chat drawer with streaming replies), and one browser-level E2E suite (`apps/web/test/browser-e2e.mjs`, real Chrome + CDP).
 - Test database: defaults to `TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test`. Integration tests **recreate the schema**, so never point `TEST_DATABASE_URL` at the default `omnilife` database. Create a separate database locally or on the default instance and pass it via `TEST_DATABASE_URL=...`.
 - E2E note: `test:e2e` rebuilds the web app against a random API port and overwrites `apps/web/.next`; before starting the app normally again, run `pnpm --filter @omnilife/web build` (see pitfall #9 in the [pitfall ledger](docs/台账/踩坑台账.md)).
-- Typecheck: `pnpm typecheck`; lint is not wired up yet (gate reports it as an explicit SKIP).
+- Typecheck: `pnpm typecheck`; static analysis is wired in with ESLint flat config (`pnpm -r lint`, D-033) and runs as a real quick-gate stage.
+- Shared package: root commands (`pnpm build` / `pnpm typecheck` / `pnpm test:unit`) and each package script build `@omnilife/shared` (`packages/shared`) first; no manual pre-build is needed when running package-level commands.
 - Gate reports are written to `.ai-eng/reports/` (gitignored).
 - Optional Git hooks: `node scripts/install-hooks.mjs` installs pre-commit (Markdown addition approval) and pre-push (quick gate).
 
@@ -235,7 +249,7 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 | Output `.env not found. Continuing without it.` | Normal hint from `--env-file-if-exists` when no `.env` exists; if a missing-variable error follows, create and fill `apps/api/.env` |
 | Login always returns 401 | Check username and password; the default database is already initialized, so changing `ADMIN_USERNAME` / `ADMIN_PASSWORD` does not overwrite existing credentials |
 | 403 `FORBIDDEN_ORIGIN` on login or actions | The origin in the browser (scheme + host + port) differs from `APP_ORIGIN`; `localhost` and `127.0.0.1` are different origins; behind a proxy configure the actual external origin |
-| 429 after several failed logins | Login rate limit reached; wait the number of seconds given in `Retry-After`; restarting the API resets the in-memory counter |
+| 429 after several failed logins | Login rate limit reached; wait the number of seconds given in `Retry-After` for the window to expire, or delete the source row from the `LoginThrottle` table |
 | Login succeeds but the home page bounces back to login | For local http, `COOKIE_SECURE=false` is missing; or `API_INTERNAL_URL` is wrong, the API is down, or the address changed after the last build |
 | Login through the web app returns 500 and logs `Failed to proxy http://127.0.0.1:<random port>/api/auth/login ECONNREFUSED` | An E2E run just overwrote the web build with a temporary test port; run `pnpm --filter @omnilife/web build` and restart the web app (pitfall #9 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
 | After `pnpm dev:web`, a page throws `Cannot find module './xxx.js'` (stack through `webpack-runtime.js`) | A previous `next build` or E2E left production artifacts in `.next` and dev started on the mixed output; stop the process and rerun `pnpm dev:web` (it clears stale output automatically), or delete `apps/web/.next` manually and restart (pitfall #10 in the [pitfall ledger](docs/台账/踩坑台账.md)) |
@@ -256,8 +270,10 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 
 | Path | Contents |
 | --- | --- |
-| `apps/api` | NestJS + Prisma API: auth, sessions, rate limiting, Origin / auth guards, startup bootstrap, env-based model config (D-031), conversations & messages, SSE streaming, migrations |
+| `packages/shared` | `@omnilife/shared` shared package: the single SSE parser used by both API and web |
+| `apps/api` | NestJS + Prisma API: auth, sessions, DB-backed login throttle (`LoginThrottle`), Origin / auth guards, startup bootstrap, env-based model config (D-031), conversations & messages, DB-backed generation lock and SSE streaming, migrations |
 | `apps/web` | Next.js frontend: `/login`, `/` (with the right-side chat drawer), `/chat` (chat hub direct entry opening the same drawer), and the same-origin `/api/*` rewrite to the API |
+| `Dockerfile` / `docker-compose.yml` / `.env.example` | Self-hosted deployment stack (API / web / PostgreSQL 16) and environment template (§6) |
 | `docs/交付` | Requirement and delivery batch records (REQ / BUG / CR) |
 | `docs/现状` | [Technical status](docs/现状/技术现状.md), [journey map](docs/现状/旅程地图.md) |
 | `docs/规则` | [Delivery process](docs/规则/需求交付流程规范.md), [review checklist](docs/规则/审查清单.md) |
@@ -268,10 +284,11 @@ The repository does not ship a Dockerfile or compose file yet (planned for a dep
 
 - [README (Chinese)](README.md) | [English README](README.en.md) | [中文使用手册](HELP.md)
 - [Technical status](docs/现状/技术现状.md)
-- [Decision ledger](docs/台账/决策台账.md) (D-020 local config files, D-021 default database, D-022 ~ D-032 AI chat center; D-022/D-024/D-029/D-030 are superseded by D-031/D-032)
+- [Decision ledger](docs/台账/决策台账.md) (D-020 local config files, D-021 default database, D-022 ~ D-032 AI chat center, D-033 ~ D-036 quality gaps, D-037 ~ D-040 architecture hardening; D-001/D-022/D-024/D-029/D-030 are superseded)
 - [Pitfall ledger](docs/台账/踩坑台账.md)
 - [Account & personal workspace requirement and design (REQ-20261227-account-workspace)](docs/交付/REQ-20261227-account-workspace.md)
 - [AI chat center requirement and design (REQ-20261228-chat-hub)](docs/交付/REQ-20261228-chat-hub.md)
 - [Local startup configuration externalization (CR-20261228-env-config)](docs/交付/CR-20261228-env-config.md)
 - [Model config via environment variables and chat drawer (CR-20261228-model-env-drawer)](docs/交付/CR-20261228-model-env-drawer.md)
+- [Architecture hardening (CR-20261229-arch-hardening)](docs/交付/CR-20261229-arch-hardening.md)
 - [AGENTS.md](AGENTS.md) (development and AI-agent conventions, Chinese)

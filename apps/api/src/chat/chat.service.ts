@@ -1,8 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { Conversation, Message } from '@prisma/client';
+import { Conversation, Message, Prisma } from '@prisma/client';
 
 import { AppConfig } from '../config';
-import { ErrorCodes, generationInProgress, modelNotConfigured, notFound, validationError } from '../errors';
+import { ErrorCodes, modelNotConfigured, notFound, validationError } from '../errors';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import {
@@ -12,6 +12,7 @@ import {
   validateMessageContent,
 } from './chat-input';
 import { ChatAbortedError, streamChatCompletion, UpstreamError } from './upstream';
+import { acquireGenerationLock } from './generation-lock';
 
 export interface ConversationView {
   id: string;
@@ -53,11 +54,12 @@ function toMessageView(row: Message): MessageView {
   };
 }
 
+function isForeignKeyError(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003';
+}
+
 @Injectable()
 export class ChatService {
-  /** 同一会话同时只允许一个进行中的生成（D-025）：单进程内存集合，结束/异常时释放。 */
-  private readonly activeGenerations = new Set<string>();
-
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -138,24 +140,39 @@ export class ChatService {
     const runtime = this.config.modelSettings;
     if (!runtime) throw modelNotConfigured();
     const conversation = await this.findOwned(workspaceId, conversationId);
-    if (this.activeGenerations.has(conversation.id)) throw generationInProgress();
-    this.activeGenerations.add(conversation.id);
+    // 生成锁为数据库级（D-039）：原子获取 Conversation.generatingAt，多实例共享数据库时同样互斥
+    const lock = await acquireGenerationLock(this.prisma, { workspaceId, conversationId: conversation.id });
 
     try {
       const userCreatedAt = new Date();
-      const userCount = await this.prisma.message.count({
-        where: { conversationId: conversation.id, workspaceId, role: 'user' },
-      });
-      await this.prisma.$transaction(async (tx) => {
-        await tx.message.create({
-          data: { conversationId: conversation.id, workspaceId, role: 'user', content, createdAt: userCreatedAt },
+      try {
+        await this.prisma.$transaction(async (tx) => {
+          await tx.message.create({
+            data: { conversationId: conversation.id, workspaceId, role: 'user', content, createdAt: userCreatedAt },
+          });
+          // 事务内判定首条用户消息（计数含刚写入的一条），避免事务外读标题与并发重命名产生竞态；
+          // 自动标题用条件更新：仅当标题仍为默认值时才改名，不覆盖用户并发改过的标题（D-026）
+          const userCount = await tx.message.count({
+            where: { conversationId: conversation.id, workspaceId, role: 'user' },
+          });
+          const updated = userCount === 1
+            ? await tx.conversation.updateMany({
+                where: { id: conversation.id, title: DEFAULT_CONVERSATION_TITLE },
+                data: { title: deriveConversationTitle(content), updatedAt: userCreatedAt },
+              })
+            : { count: 0 };
+          if (updated.count === 0) {
+            await tx.conversation.updateMany({
+              where: { id: conversation.id },
+              data: { updatedAt: userCreatedAt },
+            });
+          }
         });
-        const update: { updatedAt: Date; title?: string } = { updatedAt: userCreatedAt };
-        if (userCount === 0 && conversation.title === DEFAULT_CONVERSATION_TITLE) {
-          update.title = deriveConversationTitle(content);
-        }
-        await tx.conversation.update({ where: { id: conversation.id }, data: update });
-      });
+      } catch (error) {
+        // 会话在取得生成锁之后、用户消息落库之前被并发删除：外键冲突按 NOT_FOUND 返回，不误报为内部错误
+        if (isForeignKeyError(error)) throw notFound();
+        throw error;
+      }
 
       const history = await this.prisma.message.findMany({
         where: { conversationId: conversation.id, workspaceId },
@@ -208,19 +225,26 @@ export class ChatService {
         } catch (error) {
           const name = error instanceof Error ? error.name : 'UnknownError';
           console.error(`[api] 保存助手消息失败 ${name}`);
-          if (!aborted) handlers.error({ code: ErrorCodes.INTERNAL_ERROR, message: '保存回复失败' });
+          if (!aborted) {
+            // 会话在生成期间被并发删除：外键冲突按 NOT_FOUND 返回，不误报为内部错误
+            handlers.error(
+              isForeignKeyError(error)
+                ? { code: ErrorCodes.NOT_FOUND, message: '会话不存在或已被删除' }
+                : { code: ErrorCodes.INTERNAL_ERROR, message: '保存回复失败' },
+            );
+          }
           return;
         }
       }
 
       if (aborted) {
         // 客户端已断开：保留已生成部分（若有），不再写事件
-        if (saved) await this.touchConversation(conversation.id, assistantCreatedAt).catch(() => undefined);
+        if (saved) await this.touchConversation(conversation.id, assistantCreatedAt).catch(() => null);
         return;
       }
 
       if (upstreamFailure) {
-        if (saved) await this.touchConversation(conversation.id, assistantCreatedAt).catch(() => undefined);
+        if (saved) await this.touchConversation(conversation.id, assistantCreatedAt).catch(() => null);
         handlers.error(upstreamFailure);
         return;
       }
@@ -232,6 +256,11 @@ export class ChatService {
 
       try {
         const updated = await this.touchConversation(conversation.id, assistantCreatedAt);
+        if (!updated) {
+          // 会话在保存回复后被并发删除：明确返回 NOT_FOUND，而不是内部错误
+          handlers.error({ code: ErrorCodes.NOT_FOUND, message: '会话不存在或已被删除' });
+          return;
+        }
         handlers.done({ message: toMessageView(saved), conversation: toConversationView(updated) });
       } catch (error) {
         const name = error instanceof Error ? error.name : 'UnknownError';
@@ -239,7 +268,7 @@ export class ChatService {
         handlers.error({ code: ErrorCodes.INTERNAL_ERROR, message: '保存回复失败' });
       }
     } finally {
-      this.activeGenerations.delete(conversation.id);
+      await lock.release();
     }
   }
 
@@ -249,7 +278,10 @@ export class ChatService {
     return conversation;
   }
 
-  private touchConversation(id: string, at: Date): Promise<Conversation> {
-    return this.prisma.conversation.update({ where: { id }, data: { updatedAt: at } });
+  /** 更新会话活跃时间；会话已被并发删除时返回 null（不再抛 P2025 被归类为内部错误）。 */
+  private async touchConversation(id: string, at: Date): Promise<Conversation | null> {
+    const result = await this.prisma.conversation.updateMany({ where: { id }, data: { updatedAt: at } });
+    if (result.count === 0) return null;
+    return this.prisma.conversation.findUnique({ where: { id } });
   }
 }

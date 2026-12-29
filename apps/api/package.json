@@ -4,10 +4,10 @@
   "private": true,
   "description": "OmniLife AI API（NestJS + Prisma）",
   "scripts": {
-    "build": "prisma generate && tsc -p tsconfig.build.json",
-    "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
-    "test:unit": "node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/test/unit/*.test.js",
-    "test:integration": "node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test --test-concurrency=1 dist-test/test/integration/*.test.js",
+    "build": "pnpm --filter @omnilife/shared build && prisma generate && tsc -p tsconfig.build.json",
+    "typecheck": "pnpm --filter @omnilife/shared build && prisma generate && tsc -p tsconfig.json --noEmit",
+    "test:unit": "pnpm --filter @omnilife/shared build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test dist-test/test/unit/*.test.js",
+    "test:integration": "pnpm --filter @omnilife/shared build && node -e \"require('node:fs').rmSync('dist-test',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test --test-concurrency=1 dist-test/test/integration/*.test.js",
     "start": "node --env-file-if-exists=.env dist/main.js",
     "prisma:generate": "prisma generate",
     "lint": "eslint src test"
@@ -17,6 +17,7 @@
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
     "@node-rs/argon2": "^2.0.0",
+    "@omnilife/shared": "workspace:*",
     "@prisma/client": "6.12.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"

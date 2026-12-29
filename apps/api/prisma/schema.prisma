@@ -1,6 +1,7 @@
 // OmniLife AI 数据模型
 // 约定：全库最多 1 个 Workspace（主键固定 "personal"）+ 1 个 User；域二业务表必须含必填 workspaceId 外键（D-017）。
 // 域二「AI 对话中心」：Conversation、Message（REQ-20261228-chat-hub）；模型服务配置来自环境变量（D-031，不入库）。
+// 生成锁为 Conversation.generatingAt（D-039）；登录节流状态存 LoginThrottle 表（D-039，多实例共享数据库时互通）。
 
 generator client {
   provider = "prisma-client-js"
@@ -50,16 +51,28 @@ enum MessageRole {
 }
 
 model Conversation {
-  id          String    @id @default(uuid())
-  workspaceId String
-  title       String
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  id           String    @id @default(uuid())
+  workspaceId  String
+  title        String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  /// 进行中的生成锁（D-039）：空表示空闲；生成期间心跳续期，超过阈值未续期视为过期可回收
+  generatingAt DateTime?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   messages  Message[]
 
   @@index([workspaceId, updatedAt])
+}
+
+/// 登录失败节流（D-015 / D-019 / D-039）：按来源 IP 一行，窗口自首次尝试起算，多实例共享数据库时计数互通
+model LoginThrottle {
+  source      String   @id
+  windowStart DateTime
+  failures    Int      @default(0)
+  inFlight    Int      @default(0)
+
+  @@index([windowStart])
 }
 
 model Message {

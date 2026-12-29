@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: omnilife
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omnilife}
+      POSTGRES_DB: omnilife
+    volumes:
+      - omnilife-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U omnilife -d omnilife"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      target: api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://omnilife:${POSTGRES_PASSWORD:-omnilife}@db:5432/omnilife
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      # 必填：首次启动（空库）用它初始化管理员，8–128 字符且不得全空白；已初始化后再改不生效
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 中设置 ADMIN_PASSWORD（8-128 字符）}
+      # 本地 compose 走 http 时保持 false；生产 HTTPS 部署必须设为 true
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      # 模型服务配置（D-031）：三项要配就一起配，全部留空表示未配置
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      MODEL_NAME: ${MODEL_NAME:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "3001"
+
+  web:
+    build:
+      context: .
+      target: web
+      args:
+        # rewrite 目标随构建固化，必须是容器网络内可访问的 API 地址
+        API_INTERNAL_URL: http://api:3001
+    restart: unless-stopped
+    environment:
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
+      API_INTERNAL_URL: http://api:3001
+    depends_on:
+      - api
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+
+volumes:
+  omnilife-pgdata:

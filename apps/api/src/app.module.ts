@@ -8,7 +8,7 @@ import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
 import { OriginGuard } from './auth/origin.guard';
 import { PasswordHasher } from './auth/password';
-import { LoginRateLimiter } from './auth/rate-limiter';
+import { PrismaLoginRateLimiter } from './auth/prisma-rate-limiter';
 import { ChatController } from './chat/chat.controller';
 import { ChatService } from './chat/chat.service';
 import { HealthController } from './health.controller';
@@ -40,9 +40,11 @@ export class AppModule {
         { provide: PASSWORD_HASHER, useValue: deps.hasher },
         { provide: DUMMY_HASH, useValue: deps.dummyHash },
         {
+          // 数据库级登录节流（D-039）：多实例共享数据库时计数互通
           provide: LOGIN_RATE_LIMITER,
           useFactory: () =>
-            new LoginRateLimiter(
+            new PrismaLoginRateLimiter(
+              deps.prisma,
               deps.config.loginRateLimitMax,
               deps.config.loginRateLimitWindowSec * 1000,
             ),

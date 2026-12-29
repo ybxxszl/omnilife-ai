@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { ChatMessage, ConversationSummary } from '@/lib/server-api';
-import { SseParser } from '@/lib/sse';
+import { SseParser } from '@omnilife/shared';
 
 const ERROR_TEXT: Record<string, string> = {
   VALIDATION_ERROR: '消息需为 1–8000 个字符且不含非法控制字符',
@@ -360,17 +360,25 @@ export function ChatDrawer({
   }
 
   async function syncAfterAbort(id: string, expectedText: string): Promise<void> {
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      await sleep(120);
+    // 服务端在中止后落库已生成部分：轮询窗口放宽到约 4 秒，并校验末尾 assistant 消息以已收到文本开头，
+    // 避免高负载下短暂读到未落库完成的旧列表就提前结束同步
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      await sleep(150);
       try {
         const res = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
           credentials: 'same-origin',
           cache: 'no-store',
         });
+        if (res.status === 401) {
+          redirectToLogin('/chat');
+          return;
+        }
         if (!res.ok) continue;
         const data = (await res.json()) as { conversation: ConversationSummary; messages: ChatMessage[] };
         const last = data.messages[data.messages.length - 1];
-        const synced = expectedText.length === 0 || last?.role === 'assistant';
+        const synced =
+          expectedText.length === 0 ||
+          (last?.role === 'assistant' && last.content.startsWith(expectedText));
         if (synced) {
           setMessages(data.messages);
           setConversations((prev) =>

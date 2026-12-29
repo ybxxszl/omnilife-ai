@@ -173,7 +173,8 @@ async function startWeb() {
     }
   }
 
-  console.log('\n[dev] 启动 Web（next dev）…');
+  console.log('\n[dev] 构建共享包并启动 Web（next dev）…');
+  runStep('构建共享包', 'pnpm', ['--filter', '@omnilife/shared', 'build']);
   child = launch('web', ['--filter', '@omnilife/web', 'exec', 'next', 'dev', '-p', String(webPort)]);
   if (!(await waitForUrl(`http://127.0.0.1:${webPort}/login`, 60000))) {
     if (!stopping) stop(1);

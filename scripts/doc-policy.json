@@ -52,8 +52,23 @@
     },
     {
       "id": "lint-not-enabled",
-      "pattern": "lint 未接入|尚未接入 ESLint|lint 显式 SKIP",
+      "pattern": "lint\\s*(尚未|未)\\s*接入|尚未接入\\s*ESLint|lint\\s*显式\\s*SKIP|lint is not wired up",
       "hint": "静态检查已接入 ESLint flat config（D-033），gate.lint.enabled=true 且 lint 是 gate.stages 的真实阶段；现行文档改述静态检查已启用"
+    },
+    {
+      "id": "stale-suite-counts",
+      "pattern": "Web 单元 7(?!\\d)|Web unit 7(?!\\d)",
+      "hint": "Web 单元测试规模已变化（13 项 / 3 个文件）；现行文档按实际用例规模更新"
+    },
+    {
+      "id": "in-memory-lock-throttle",
+      "pattern": "生成锁为单进程内存|节流为进程内内存计数|多实例部署时各实例独立计数",
+      "hint": "生成锁与登录节流已改为数据库级（D-039）：生成锁为 Conversation.generatingAt，节流为 LoginThrottle 表；现行文档改述为多实例共享数据库时互斥与计数互通"
+    },
+    {
+      "id": "docker-missing",
+      "pattern": "暂未提供 Dockerfile|Dockerfile / 编排文件.*留待|Dockerfile / compose file yet",
+      "hint": "已提供根 Dockerfile 与 docker-compose.yml（D-040）；现行文档改述部署方式"
     },
     {
       "id": "stale-failure-semantics",

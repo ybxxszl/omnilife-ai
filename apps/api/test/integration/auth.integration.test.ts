@@ -416,6 +416,65 @@ test('场景 8：节流按来源计数不区分账号，第 max 次失败仍 401
   }
 });
 
+test('场景 8b（跨实例）：两个 API 实例共享数据库时节流计数互通，成功登录清零', async () => {
+  await resetDatabase();
+  const overrides = { LOGIN_RATE_LIMIT_MAX: '2', LOGIN_RATE_LIMIT_WINDOW_SEC: '60' };
+  const ctxA = await startTestApp(overrides);
+  const ctxB = await startTestApp(overrides, { initializeAdmin: false });
+  try {
+    // 实例 A 失败 2 次（达到上限）
+    for (let i = 0; i < 2; i += 1) {
+      const res = await request(ctxA, 'POST', '/auth/login', {
+        body: { username: 'admin', password: 'wrong-password' },
+      });
+      assert.equal(res.status, 401);
+    }
+    // 实例 B 收到同一来源的请求：即使密码正确也 429（计数来自数据库，不是进程内存）
+    const limited = await request(ctxB, 'POST', '/auth/login', {
+      body: { username: 'admin', password: 'init-pass-1234' },
+    });
+    assert.equal(limited.status, 429);
+    assert.equal(((await limited.json()) as { code: string }).code, 'TOO_MANY_ATTEMPTS');
+    assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+
+    // 数据库中保留节流行
+    const rows = await ctxA.prisma.loginThrottle.findMany();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.failures, 2);
+
+    // 实例 A 成功登录（窗口未过期前会被拒，清库模拟窗口过期后成功）→ 计数清零
+    await ctxA.prisma.loginThrottle.deleteMany();
+    const ok = await request(ctxB, 'POST', '/auth/login', {
+      body: { username: 'admin', password: 'init-pass-1234' },
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(await ctxA.prisma.loginThrottle.count(), 0);
+  } finally {
+    await ctxB.close();
+    await ctxA.close();
+  }
+});
+
+test('场景 8c（并发预占）：同一来源并发请求在数据库行锁下按上限放行，超出部分直接 429', async () => {
+  await resetDatabase();
+  const ctx = await startTestApp({ LOGIN_RATE_LIMIT_MAX: '3', LOGIN_RATE_LIMIT_WINDOW_SEC: '60' });
+  try {
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        request(ctx, 'POST', '/auth/login', { body: { username: 'admin', password: 'wrong-password' } }),
+      ),
+    );
+    const statuses = responses.map((res) => res.status).sort((a, b) => a - b);
+    assert.deepEqual(statuses, [401, 401, 401, 429, 429]);
+    const rows = await ctx.prisma.loginThrottle.findMany();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.failures, 3);
+    assert.equal(rows[0]?.inFlight, 0);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('场景 10：Origin/CSRF 校验（不同源 403、同源/缺失放行、登出仅 POST）', async () => {
   await resetDatabase();
   const ctx = await startTestApp();

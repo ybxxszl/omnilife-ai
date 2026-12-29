@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SseParser } from '../src/lib/sse';
+import { SseParser } from '@omnilife/shared';
 
 test('解析流式 delta/done 事件并支持跨分片与 CRLF', () => {
   const parser = new SseParser();

@@ -4,10 +4,47 @@ import { test } from 'node:test';
 import { HttpException } from '@nestjs/common';
 
 import { AuthService } from '../../src/auth/auth.service';
-import { LoginRateLimiter } from '../../src/auth/rate-limiter';
+import {
+  LoginRateLimiter,
+  ThrottleEntry,
+  recordFailure,
+  recordRelease,
+  reserveAttempt,
+} from '../../src/auth/rate-limiter';
 import { generateSessionToken, hashSessionToken } from '../../src/auth/session-token';
 import { loadConfig } from '../../src/config';
 import { PrismaService } from '../../src/prisma.service';
+
+/** 测试用内存节流实现：复用生产纯逻辑函数，仅省去数据库读写（数据库存储由集成测试覆盖）。 */
+class MemoryLoginRateLimiter implements LoginRateLimiter {
+  private readonly entries = new Map<string, ThrottleEntry>();
+
+  constructor(
+    private readonly max: number,
+    private readonly windowMs: number,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  async reserve(source: string): Promise<{ allowed: boolean; retryAfterSec?: number }> {
+    const result = reserveAttempt(this.entries.get(source) ?? null, this.now(), this.max, this.windowMs);
+    this.entries.set(source, result.entry);
+    return result.decision;
+  }
+
+  async completeFailure(source: string): Promise<void> {
+    this.entries.set(source, recordFailure(this.entries.get(source) ?? null, this.now(), this.windowMs));
+  }
+
+  async completeSuccess(source: string): Promise<void> {
+    this.entries.delete(source);
+  }
+
+  async release(source: string): Promise<void> {
+    const next = recordRelease(this.entries.get(source) ?? null, this.now(), this.windowMs);
+    if (next === null) this.entries.delete(source);
+    else this.entries.set(source, next);
+  }
+}
 
 const config = loadConfig({
   DATABASE_URL: 'postgresql://x:x@localhost:5432/x',
@@ -79,7 +116,7 @@ function createDeps(
     },
   };
 
-  const limiter = new LoginRateLimiter(options.maxFailures ?? 10, 900_000, () => now);
+  const limiter = new MemoryLoginRateLimiter(options.maxFailures ?? 10, 900_000, () => now);
   const service = new AuthService(prisma, config, limiter, hasher, 'dummy-hash-value');
 
   return {
@@ -350,7 +387,7 @@ test('登出：删除令牌哈希对应会话；无令牌时不查库', async ()
   const service = new AuthService(
     prisma,
     config,
-    new LoginRateLimiter(10, 900_000),
+    new MemoryLoginRateLimiter(10, 900_000),
     { hash: async () => '', verify: async () => false },
     'dummy',
   );

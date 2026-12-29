@@ -37,7 +37,7 @@ export class AuthService {
       throw validationError();
     }
 
-    const decision = this.limiter.reserve(sourceIp);
+    const decision = await this.limiter.reserve(sourceIp);
     if (!decision.allowed) {
       throw tooManyAttempts(decision.retryAfterSec ?? 1);
     }
@@ -52,19 +52,19 @@ export class AuthService {
       if (!user) {
         // 未知账号同样执行一次与真实哈希同算法同参数的校验，保持与错误密码同一处理结构（D-015）
         await this.hasher.verify(this.dummyHash, validPassword);
-        this.limiter.completeFailure(sourceIp);
+        await this.limiter.completeFailure(sourceIp);
         failureRecorded = true;
         throw invalidCredentials();
       }
 
       const valid = await this.hasher.verify(user.passwordHash, validPassword);
       if (!valid) {
-        this.limiter.completeFailure(sourceIp);
+        await this.limiter.completeFailure(sourceIp);
         failureRecorded = true;
         throw invalidCredentials();
       }
 
-      this.limiter.completeSuccess(sourceIp);
+      await this.limiter.completeSuccess(sourceIp);
 
       const now = new Date();
       await this.prisma.authSession.deleteMany({
@@ -89,7 +89,7 @@ export class AuthService {
       };
     } catch (error) {
       // 只释放未记失败时的预占名额；鉴权失败已由 completeFailure 记账
-      if (!failureRecorded) this.limiter.release(sourceIp);
+      if (!failureRecorded) await this.limiter.release(sourceIp);
       throw error;
     }
   }

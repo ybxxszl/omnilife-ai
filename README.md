@@ -31,6 +31,17 @@ Your all-in-one personal AI hub for life and work.
 
 从旧版本升级（模型配置已改为 API 环境变量，D-031）：旧模型配置页只显示 API Key 掩码、无法回看明文，升级前请向模型服务商重新获取（或确认）API Key；把 Base URL、模型名与该 Key 写入 `apps/api/.env` 的 `MODEL_BASE_URL` / `MODEL_NAME` / `MODEL_API_KEY` 并确认无误，备份数据库后再执行 `prisma migrate deploy`；迁移会删除旧 `ModelConfig` 表且不可回滚，历史会话与消息保留。详见 [HELP.md §6](HELP.md)。
 
+## Docker Compose 部署（可选）
+
+仓库根提供多阶段 `Dockerfile`（`api` / `web` 两个目标）、`docker-compose.yml`（PostgreSQL 16 + API + Web）与 `.env.example`（D-040）：
+
+```bash
+cp .env.example .env   # 填写 ADMIN_PASSWORD（必填，8–128 字符）与 POSTGRES_PASSWORD，按需填写 APP_ORIGIN 与 MODEL_*
+docker compose up -d --build
+```
+
+启动后访问 `http://localhost:3000`（端口可用 `WEB_PORT` 调整）。生产 HTTPS 部署必须把 `COOKIE_SECURE` 设为 `true`，并把 `APP_ORIGIN` 设为公网 https 源；细节与排障见 [HELP.md §6](HELP.md)。
+
 ## 工程体系
 
 本项目采用 AI 工程基线 `ai-eng-baseline@0.7.0` 初始化，包含：

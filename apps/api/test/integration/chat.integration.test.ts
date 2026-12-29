@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 
-import { SseParser } from '../../src/chat/sse-parser';
+import { SseParser } from '@omnilife/shared';
 import {
   cookiePair,
   loginAsAdmin,
@@ -702,6 +702,141 @@ test('场景 7（并发）：同一会话进行中再发 → 409 GENERATION_IN_P
     assert.equal(eventsAgain.at(-1)?.event, 'done');
     messagesA = await ctx.prisma.message.findMany({ where: { conversationId: convA }, orderBy: { createdAt: 'asc' } });
     assert.equal(messagesA.length, 4);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('场景 7b（跨实例）：两个 API 实例共享数据库时同一会话仍互斥，锁结束后释放', async () => {
+  const { ctx, cookie, upstream } = await setup();
+  const ctx2 = await startTestApp(modelEnv(upstream), { initializeAdmin: false });
+  try {
+    upstream.state.mode = 'slow';
+    upstream.state.deltaTexts = ['一', '二', '三'];
+    const created = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
+    const convId = ((await created.json()) as { conversation: { id: string } }).conversation.id;
+
+    const resA = await request(ctx, 'POST', `/conversations/${convId}/messages`, { cookie, body: { content: '实例 A' } });
+    assert.equal(resA.status, 200);
+    const readerA = createSseReader(resA);
+    assert.equal((await readerA.next())?.event, 'delta');
+
+    // 另一实例进程内存为空，但共享数据库中的生成锁仍生效 → 409，且冲突请求不落库
+    const conflict = await request(ctx2, 'POST', `/conversations/${convId}/messages`, {
+      cookie,
+      body: { content: '实例 B' },
+    });
+    assert.equal(conflict.status, 409);
+    assert.equal(((await conflict.json()) as { code: string }).code, 'GENERATION_IN_PROGRESS');
+    const messagesDuring = await ctx.prisma.message.findMany({ where: { conversationId: convId } });
+    assert.deepEqual(messagesDuring.map((message) => message.content), ['实例 A']);
+
+    const rest = await readerA.all();
+    assert.equal(rest.at(-1)?.event, 'done');
+    const row = await ctx.prisma.conversation.findUnique({ where: { id: convId } });
+    assert.equal(row?.generatingAt, null);
+
+    // 锁释放后另一实例可继续发送
+    upstream.state.mode = 'ok';
+    upstream.state.deltaTexts = ['好'];
+    const after = await request(ctx2, 'POST', `/conversations/${convId}/messages`, {
+      cookie,
+      body: { content: '实例 B 继续' },
+    });
+    assert.equal(after.status, 200);
+    const eventsAfter = await readAll(after);
+    assert.equal(eventsAfter.at(-1)?.event, 'done');
+  } finally {
+    await ctx2.close();
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('场景 7c（过期锁回收）：generatingAt 超过阈值视为过期，可重新获取并正常生成', async () => {
+  const { ctx, cookie, upstream } = await setup();
+  try {
+    upstream.state.mode = 'ok';
+    upstream.state.deltaTexts = ['恢复'];
+    const created = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
+    const convId = ((await created.json()) as { conversation: { id: string } }).conversation.id;
+    // 模拟持有进程异常退出：锁停在超过 120 秒之前
+    await ctx.prisma.conversation.update({
+      where: { id: convId },
+      data: { generatingAt: new Date(Date.now() - 130_000) },
+    });
+
+    const res = await request(ctx, 'POST', `/conversations/${convId}/messages`, { cookie, body: { content: '锁过期' } });
+    assert.equal(res.status, 200);
+    const events = await readAll(res);
+    assert.equal(events.at(-1)?.event, 'done');
+    const row = await ctx.prisma.conversation.findUnique({ where: { id: convId } });
+    assert.equal(row?.generatingAt, null);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('场景 7d（生成期间会话被并发删除）：流以 error NOT_FOUND 收尾，不误报内部错误', async () => {
+  const { ctx, cookie, upstream } = await setup();
+  try {
+    upstream.state.mode = 'slow';
+    upstream.state.deltaTexts = ['一', '二', '三', '四'];
+    const created = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
+    const convId = ((await created.json()) as { conversation: { id: string } }).conversation.id;
+    const res = await request(ctx, 'POST', `/conversations/${convId}/messages`, { cookie, body: { content: '会被删掉' } });
+    assert.equal(res.status, 200);
+    const reader = createSseReader(res);
+    assert.equal((await reader.next())?.event, 'delta');
+
+    const del = await request(ctx, 'DELETE', `/conversations/${convId}`, { cookie });
+    assert.equal(del.status, 204);
+
+    const rest = await reader.all();
+    const last = rest.at(-1);
+    assert.equal(last?.event, 'error');
+    assert.equal((last?.data as { code: string }).code, 'NOT_FOUND');
+    assert.equal(await ctx.prisma.message.count({ where: { conversationId: convId } }), 0);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('场景 5（自动标题条件更新）：首条消息前已重命名则保留自定义标题，后续消息也不改写', async () => {
+  const { ctx, cookie, upstream } = await setup();
+  try {
+    const created = await request(ctx, 'POST', '/conversations', { cookie, body: {} });
+    const convId = ((await created.json()) as { conversation: { id: string; title: string } }).conversation.id;
+
+    const renamed = await request(ctx, 'PATCH', `/conversations/${convId}`, { cookie, body: { title: '我的自定义标题' } });
+    assert.equal(renamed.status, 200);
+    assert.equal(((await renamed.json()) as { conversation: { title: string } }).conversation.title, '我的自定义标题');
+
+    // 首条用户消息：userCount 为 1，但标题已不是默认值，条件更新不得覆盖
+    let res = await request(ctx, 'POST', `/conversations/${convId}/messages`, { cookie, body: { content: '自动标题不该生效' } });
+    assert.equal(res.status, 200);
+    const firstEvents = await readAll(res);
+    assert.equal(firstEvents.at(-1)?.event, 'done');
+    const firstDone = firstEvents.at(-1)?.data as { conversation: { title: string } };
+    assert.equal(firstDone.conversation.title, '我的自定义标题');
+
+    const detail = await request(ctx, 'GET', `/conversations/${convId}`, { cookie });
+    const detailBody = (await detail.json()) as { conversation: { title: string }; messages: { content: string }[] };
+    assert.equal(detailBody.conversation.title, '我的自定义标题');
+    assert.equal(detailBody.messages[0]?.content, '自动标题不该生效');
+
+    // 第二条消息：标题保持自定义值，updatedAt 仍推进
+    upstream.state.deltaTexts = ['后续'];
+    res = await request(ctx, 'POST', `/conversations/${convId}/messages`, { cookie, body: { content: '继续' } });
+    assert.equal(res.status, 200);
+    const secondEvents = await readAll(res);
+    assert.equal(secondEvents.at(-1)?.event, 'done');
+    assert.equal((secondEvents.at(-1)?.data as { conversation: { title: string } }).conversation.title, '我的自定义标题');
+    const after = await ctx.prisma.conversation.findUniqueOrThrow({ where: { id: convId } });
+    assert.equal(after.title, '我的自定义标题');
   } finally {
     await ctx.close();
     await upstream.close();
