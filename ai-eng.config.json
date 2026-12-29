@@ -64,6 +64,12 @@
         "quick": true
       },
       {
+        "id": "lint",
+        "name": "静态检查",
+        "run": "pnpm -r lint",
+        "quick": true
+      },
+      {
         "id": "typecheck",
         "name": "类型检查",
         "run": "pnpm typecheck",
@@ -86,11 +92,17 @@
         "name": "端到端测试",
         "run": "pnpm test:e2e",
         "quick": false
+      },
+      {
+        "id": "browser-e2e",
+        "name": "浏览器端到端测试",
+        "run": "pnpm test:browser",
+        "quick": false
       }
     ],
     "lint": {
-      "enabled": false,
-      "reason": "尚未接入 ESLint（flat config）；接入后把 enabled 设为 true，并在 gate.stages 追加 { id: lint, name: 静态检查, run: pnpm -r lint }（禁止静默跳过）"
+      "enabled": true,
+      "reason": "已接入 ESLint flat config（eslint.config.mjs），静态检查作为 gate.stages 的真实阶段执行"
     }
   },
   "checks": {

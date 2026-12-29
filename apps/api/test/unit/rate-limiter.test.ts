@@ -45,7 +45,7 @@ test('窗口自首次尝试起算，过期后计数清零并重新开窗', () =>
 });
 
 test('成功登录清零计数与窗口', () => {
-  let now = 0;
+  const now = 0;
   const limiter = new LoginRateLimiter(2, 10_000, () => now);
   limiter.reserve('ip');
   limiter.completeFailure('ip');

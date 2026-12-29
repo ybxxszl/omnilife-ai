@@ -14,7 +14,6 @@ import {
   sessionCookie,
   setCookies,
   startTestApp,
-  TestContext,
 } from './helpers';
 
 test('场景 12：空库 migrate deploy 建表为空，可重复执行（no-op）', async () => {

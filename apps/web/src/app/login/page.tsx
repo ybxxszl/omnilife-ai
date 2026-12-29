@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 import { BrandMark } from '@/components/BrandMark';
+import { ServiceUnavailable } from '@/components/ServiceUnavailable';
 import { sanitizeRedirect } from '@/lib/redirect';
 import { fetchMe, toCookieHeader } from '@/lib/server-api';
 import { LoginForm } from './LoginForm';
@@ -13,7 +14,8 @@ export default async function LoginPage(props: {
 }) {
   const cookieStore = await cookies();
   const me = await fetchMe(toCookieHeader(cookieStore.getAll()));
-  if (me) redirect('/');
+  if (me.ok) redirect('/');
+  if (me.failure === 'unavailable') return <ServiceUnavailable />;
 
   const searchParams = await props.searchParams;
   const rawRedirect = Array.isArray(searchParams.redirect) ? searchParams.redirect[0] : searchParams.redirect;

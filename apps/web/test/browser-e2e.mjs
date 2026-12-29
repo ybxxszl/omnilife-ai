@@ -1,0 +1,575 @@
+// 真实浏览器端到端用例（J-003 / J-004）：用本机 Chrome 经 CDP 驱动前端交互。
+// 覆盖抽屉开关与焦点圈闭、发送与流式渲染、停止生成、重命名、删除，以及后端故障时的服务不可用提示。
+// 前置：可用的 PostgreSQL 测试库（TEST_DATABASE_URL）与本机 Chrome；缺失时明确报错并非零退出，不允许门禁把 SKIP 记成 PASS。
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(webDir, '../..');
+const apiDir = path.join(repoRoot, 'apps', 'api');
+const dbUrl = process.env.TEST_DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test';
+
+const ADMIN_USERNAME = 'admin';
+const ADMIN_PASSWORD = 'browser-e2e-5r7k-2931';
+const MODEL_API_KEY = 'sk-browser-e2e-secret';
+const MODEL_NAME = 'browser-e2e-model';
+const STOP_MARKER = '停止生成测试';
+const NORMAL_DELTAS = ['浏览器', '流式', '渲染完成'];
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/opt/google/chrome/chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function run(command, args, options = {}) {
+  const result = spawnSync(command, args, { cwd: repoRoot, encoding: 'utf8', ...options });
+  if (result.status !== 0) {
+    throw new Error(`命令失败：${command} ${args.join(' ')}\n${result.stdout ?? ''}\n${result.stderr ?? ''}`);
+  }
+  return result;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(url, timeoutMs, label, expectedStatus = 200) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { redirect: 'manual' });
+      if (res.status === expectedStatus) {
+        await res.arrayBuffer();
+        return;
+      }
+      lastError = new Error(`status ${res.status}（期望 ${expectedStatus}）`);
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(300);
+  }
+  throw new Error(`等待 ${label} 就绪超时：${url}（${String(lastError)}）`);
+}
+
+async function databaseAvailable() {
+  const requireFromApi = createRequire(path.join(apiDir, 'package.json'));
+  const { PrismaClient } = requireFromApi('@prisma/client');
+  const prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } });
+  try {
+    await prisma.$connect();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+async function resetDatabase() {
+  const requireFromApi = createRequire(path.join(apiDir, 'package.json'));
+  const { PrismaClient } = requireFromApi('@prisma/client');
+  const prisma = new PrismaClient({ datasources: { db: { url: dbUrl } } });
+  try {
+    await prisma.$executeRawUnsafe('DROP SCHEMA IF EXISTS public CASCADE');
+    await prisma.$executeRawUnsafe('CREATE SCHEMA public');
+  } finally {
+    await prisma.$disconnect();
+  }
+  const prismaBin = path.join(apiDir, 'node_modules', '.bin', 'prisma');
+  run(prismaBin, ['migrate', 'deploy'], { cwd: apiDir, env: { ...process.env, DATABASE_URL: dbUrl } });
+}
+
+/** 可控的 OpenAI 兼容替身上游：普通消息分段吐字；含 STOP_MARKER 的消息慢速长流，便于验证中止与部分保留。 */
+async function startFakeUpstream() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      let body = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = null;
+      }
+      requests.push({ url: req.url, body });
+      const lastUser = [...(body?.messages ?? [])].reverse().find((item) => item.role === 'user');
+      const slow = typeof lastUser?.content === 'string' && lastUser.content.includes(STOP_MARKER);
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+      const deltas = slow ? Array.from({ length: 20 }, (_, index) => `第${index + 1}段`) : NORMAL_DELTAS;
+      const interval = slow ? 300 : 400;
+      let index = 0;
+      let closed = false;
+      // 连接关闭以响应对象为准；请求体的 close 在读完 body 时就会触发，不能用作断连信号
+      res.on('close', () => {
+        closed = true;
+      });
+      const tick = () => {
+        if (closed || res.destroyed) return;
+        if (index >= deltas.length) {
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: deltas[index] } }] })}\n\n`);
+        index += 1;
+        setTimeout(tick, interval);
+      };
+      setTimeout(tick, slow ? 120 : 200);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requests,
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+const children = [];
+function spawnService(name, command, args, options) {
+  const child = spawn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (chunk) => {
+    output += chunk.toString();
+  });
+  child.stderr.on('data', (chunk) => {
+    output += chunk.toString();
+  });
+  child.on('exit', (code, signal) => {
+    if (code !== 0 && signal !== 'SIGTERM' && signal !== 'SIGKILL') {
+      console.error(`[browser-e2e] ${name} 提前退出 code=${code} signal=${signal}\n${output}`);
+    }
+  });
+  child.getOutput = () => output;
+  children.push(child);
+  return child;
+}
+
+function killChildren() {
+  for (const child of children) {
+    if (!child.killed) child.kill('SIGTERM');
+  }
+}
+
+/** 极简 CDP 客户端：命令/事件复用一条 WebSocket，命令按 id 匹配响应。 */
+class Cdp {
+  constructor(socket) {
+    this.socket = socket;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.dialogAccept = false;
+    this.pageErrors = [];
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id !== undefined) {
+        const entry = this.pending.get(message.id);
+        if (!entry) return;
+        this.pending.delete(message.id);
+        clearTimeout(entry.timer);
+        if (message.error) entry.reject(new Error(`${message.error.message} (${message.error.code})`));
+        else entry.resolve(message.result);
+        return;
+      }
+      if (message.method === 'Runtime.exceptionThrown') {
+        this.pageErrors.push(message.params?.exceptionDetails?.exception?.description ?? message.params?.exceptionDetails?.text ?? 'unknown');
+      }
+      if (message.method === 'Page.javascriptDialogOpening' && this.dialogAccept) {
+        void this.send('Page.handleJavaScriptDialog', { accept: true });
+      }
+    });
+  }
+
+  static async connect(wsUrl) {
+    const socket = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true });
+      socket.addEventListener('error', () => reject(new Error('CDP WebSocket 连接失败')), { once: true });
+    });
+    return new Cdp(socket);
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP 命令超时：${method}`));
+      }, 15_000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate(expression) {
+    const result = await this.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) {
+      throw new Error(`页面脚本异常：${result.exceptionDetails.text} ${result.exceptionDetails.exception?.description ?? ''}`);
+    }
+    return result.result.value;
+  }
+
+  async waitFor(expression, timeoutMs, label) {
+    const deadline = Date.now() + timeoutMs;
+    let value;
+    while (Date.now() < deadline) {
+      // 导航/水合期间执行上下文可能被销毁，重试而不是把瞬时异常当作用例失败
+      try {
+        value = await this.evaluate(expression);
+      } catch {
+        value = undefined;
+      }
+      if (value) return value;
+      await sleep(80);
+    }
+    let snapshot = '';
+    try {
+      snapshot = await this.evaluate('`${location.href} | fab=${!!document.querySelector(".chat-fab")} | drawer=${!!document.querySelector("#chat-drawer")} | ready=${document.readyState} | ${document.body.innerText.slice(0, 400)}`');
+    } catch {
+      snapshot = '页面上下文不可用';
+    }
+    throw new Error(`等待页面条件超时：${label}（最后取值 ${JSON.stringify(value)}；页面 ${snapshot}；页面异常 ${JSON.stringify(this.pageErrors.slice(0, 3))}）`);
+  }
+
+  async click(selector) {
+    const point = await this.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    assert.ok(point, `未找到可点击元素：${selector}`);
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0,
+    });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1,
+    });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1,
+    });
+  }
+
+  async typeText(text) {
+    await this.send('Input.insertText', { text });
+  }
+
+  /** 聚焦后用浏览器输入管道插入文本（触发 React 受控组件的原生 input 事件）。 */
+  async fill(selector, text) {
+    await this.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+    await this.send('Input.insertText', { text });
+  }
+
+  async pressKey(key, modifiers = 0) {
+    const params = { key, code: key, windowsVirtualKeyCode: key === 'Tab' ? 9 : key === 'Enter' ? 13 : 27, modifiers };
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+  }
+
+  async navigate(url) {
+    await this.send('Page.navigate', { url });
+  }
+
+  close() {
+    this.socket.close();
+  }
+}
+
+async function startChrome(chromePath) {
+  const debugPort = await getFreePort();
+  const userDataDir = mkdtempSync(path.join(os.tmpdir(), 'omnilife-chrome-'));
+  spawnService('chrome', chromePath, [
+    '--headless=new',
+    '--window-size=1280,900',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    '--no-first-run',
+    '--no-default-browser-check',
+    `--remote-debugging-port=${debugPort}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ]);
+  await waitFor(`http://127.0.0.1:${debugPort}/json/version`, 20_000, 'Chrome DevTools');
+  const target = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' });
+  const page = await target.json();
+  const cdp = await Cdp.connect(page.webSocketDebuggerUrl);
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  return { cdp, userDataDir };
+}
+
+let fakeUpstream = null;
+let chromeDir = null;
+let cdp = null;
+
+async function main() {
+  // 前置缺失必须让门禁记为 fail：gate.mjs 按退出码判定，返回 0 的 SKIP 会被误记成 pass。
+  // 需要临时跳过浏览器 E2E 时，应显式不使用含 browser-e2e 阶段的全量门禁，而不是在这里静默放行。
+  const chromePath = findChrome();
+  assert.ok(chromePath, '未检测到 Chrome：浏览器端到端用例未运行，请安装 Chrome 或设置 CHROME_PATH 指向可执行文件');
+  assert.ok(
+    await databaseAvailable(),
+    '测试库不可达：浏览器端到端用例未运行，需 TEST_DATABASE_URL 指向可清空的 PostgreSQL 测试库',
+  );
+
+  const apiPort = await getFreePort();
+  const webPort = await getFreePort();
+  const apiOrigin = `http://127.0.0.1:${apiPort}`;
+  const webOrigin = `http://127.0.0.1:${webPort}`;
+
+  await resetDatabase();
+  run('pnpm', ['--filter', '@omnilife/api', 'build']);
+  run('pnpm', ['--filter', '@omnilife/web', 'build'], {
+    env: { ...process.env, API_INTERNAL_URL: apiOrigin, APP_ORIGIN: webOrigin },
+  });
+  fakeUpstream = await startFakeUpstream();
+
+  const apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
+    cwd: apiDir,
+    env: {
+      ...process.env,
+      API_PORT: String(apiPort),
+      DATABASE_URL: dbUrl,
+      ADMIN_USERNAME,
+      ADMIN_PASSWORD,
+      APP_ORIGIN: webOrigin,
+      COOKIE_SECURE: 'false',
+      TRUST_PROXY: 'false',
+      MODEL_BASE_URL: fakeUpstream.baseUrl,
+      MODEL_API_KEY,
+      MODEL_NAME,
+    },
+  });
+  await waitFor(`${apiOrigin}/api/health`, 20_000, 'API');
+  const nextBin = path.join(webDir, 'node_modules', '.bin', 'next');
+  const webService = spawnService('web', nextBin, ['start', '-p', String(webPort)], {
+    cwd: webDir,
+    env: { ...process.env, API_INTERNAL_URL: apiOrigin, APP_ORIGIN: webOrigin, PORT: String(webPort) },
+  });
+  await waitFor(`${webOrigin}/login`, 30_000, 'Web');
+
+  const chrome = await startChrome(chromePath);
+  cdp = chrome.cdp;
+  chromeDir = chrome.userDataDir;
+
+  // 1. 真实浏览器登录（点击输入框、原生输入、点击提交）
+  await cdp.navigate(`${webOrigin}/login?redirect=%2F`);
+  await cdp.waitFor('!!document.querySelector("#username") && !!document.querySelector(".submit")', 15_000, '登录表单');
+  await sleep(1000);
+  await cdp.fill('#username', ADMIN_USERNAME);
+  await cdp.fill('#password', ADMIN_PASSWORD);
+  assert.deepEqual(
+    await cdp.evaluate('[document.querySelector("#username").value, document.querySelector("#password").value]'),
+    [ADMIN_USERNAME, ADMIN_PASSWORD],
+    '浏览器输入应进入登录表单',
+  );
+  await cdp.click('.submit');
+  await cdp.waitFor('location.pathname === "/" && document.body.innerText.includes("欢迎回来")', 15_000, '登录跳转首页');
+  assert.equal(await cdp.evaluate('document.body.innerText.includes("退出登录")'), true, '已登录首页应显示退出按钮');
+
+  // 2. 悬浮按钮打开抽屉，初始焦点落在关闭按钮，ARIA 语义完整
+  await cdp.waitFor('!!document.querySelector(".chat-fab")', 10_000, '悬浮按钮');
+  await sleep(1000);
+  await cdp.click('.chat-fab');
+  await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '对话抽屉');
+  assert.equal(await cdp.evaluate('document.querySelector("#chat-drawer").getAttribute("role")'), 'dialog');
+  assert.equal(await cdp.evaluate('document.querySelector("#chat-drawer").getAttribute("aria-modal")'), 'true');
+  assert.equal(await cdp.evaluate('document.querySelector(".nav-trigger").getAttribute("aria-expanded")'), 'true');
+  assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '关闭对话', '初始焦点应在关闭按钮');
+  assert.equal(await cdp.evaluate('getComputedStyle(document.body).overflow'), 'hidden', '打开抽屉应锁背景滚动');
+  await cdp.waitFor('!!document.querySelector(".chat-side-empty") || !!document.querySelector(".conv-list")', 10_000, '会话列表加载');
+
+  // 3. 焦点圈闭：从第一个可聚焦元素 Shift+Tab 到最后一个，再 Tab 回到第一个（断言具体元素）
+  const focusables = await cdp.evaluate(`(() => {
+    const sel = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    return [...document.querySelector('#chat-drawer').querySelectorAll(sel)]
+      .filter((el) => el.offsetParent !== null)
+      .map((el) => el.getAttribute('aria-label') || el.className || el.tagName);
+  })()`);
+  assert.ok(focusables.length >= 2, '抽屉内应有多个可聚焦元素');
+  const activeLabel = 'document.activeElement?.getAttribute("aria-label") || document.activeElement?.className || document.activeElement?.tagName || ""';
+  await cdp.evaluate('document.querySelector(".drawer-close").focus()');
+  assert.equal(await cdp.evaluate(activeLabel), focusables[0], '关闭按钮应为抽屉内第一个可聚焦元素');
+  await cdp.pressKey('Tab', 8);
+  assert.equal(await cdp.evaluate(activeLabel), focusables.at(-1), 'Shift+Tab 应把焦点圈到最后一个可聚焦元素');
+  await cdp.pressKey('Tab');
+  assert.equal(await cdp.evaluate(activeLabel), focusables[0], 'Tab 应把焦点从最后一个圈回第一个');
+
+  // 4. Esc 关闭抽屉，焦点归还触发按钮，背景滚动恢复
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#chat-drawer")', 10_000, '抽屉关闭');
+  assert.equal(await cdp.evaluate('document.activeElement?.classList.contains("chat-fab")'), true, '关闭后焦点应归还悬浮按钮');
+  assert.notEqual(await cdp.evaluate('getComputedStyle(document.body).overflow'), 'hidden', '关闭后应恢复背景滚动');
+
+  // 5. 新建会话并发送：观察流式渲染的中间态与最终落库结果
+  await cdp.click('.chat-fab');
+  await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '再次打开抽屉');
+  await cdp.click('.chat-side-head .btn--small');
+  await cdp.waitFor('document.querySelector(".conv-select")?.textContent?.includes("新会话")', 10_000, '新建会话');
+  // 页面内高频采样：CDP 往返延迟会错过中间态，这里在浏览器里记录每条 assistant 内容变化
+  await cdp.evaluate(`(() => {
+    window.__streamSamples = [];
+    window.__streamTimer = setInterval(() => {
+      const tail = [...document.querySelectorAll(".msg--assistant .msg-body")].at(-1);
+      window.__streamSamples.push({
+        text: tail?.textContent ?? "",
+        cursor: Boolean(document.querySelector(".msg-cursor")),
+        done: Boolean([...document.querySelectorAll(".chat-composer-row .btn")].find((b) => b.textContent.includes("发送"))),
+      });
+    }, 30);
+  })()`);
+  await cdp.click('.chat-input');
+  await cdp.typeText('浏览器端到端你好');
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  await cdp.waitFor('document.querySelectorAll(".msg--user").length === 1', 10_000, '用户消息渲染');
+  await cdp.waitFor(
+    'document.body.innerText.includes("浏览器流式渲染完成") && [...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送"))',
+    20_000,
+    '流式回复完成',
+  );
+  const samples = await cdp.evaluate('(clearInterval(window.__streamTimer), window.__streamSamples)');
+  const shapes = [...new Set(samples.map((item) => item.text))];
+  // 实测记录：经 Next 同源 rewrite 的 SSE 在本链路下呈一次性到达（空占位 → 完整回复），逐段增量未观察到。
+  // 这里断言「有流式状态 + 内容确实由流式请求填充」，不虚构逐段渲染已通过。
+  console.log('[browser-e2e] 流式采样形态', shapes);
+  assert.ok(samples.some((item) => item.cursor), '流式生成期间应出现流式光标');
+  assert.ok(shapes.includes('') && shapes.includes('浏览器流式渲染完成'), 'assistant 内容应从空占位变为完整回复');
+  assert.equal(samples.at(-1).text.includes('浏览器流式渲染完成'), true, '流式回复应完整渲染');
+  assert.equal(await cdp.evaluate('document.querySelector(".chat-input").value'), '', '发送后输入框应清空');
+
+  // 6. 停止生成：慢速长流中点击停止，服务端保留已生成部分
+  await cdp.click('.chat-input');
+  await cdp.typeText(STOP_MARKER);
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  await cdp.waitFor('[...document.querySelectorAll(".btn--ghost")].some((b) => b.textContent.includes("停止生成"))', 10_000, '停止生成按钮');
+  // 长流上游持续吐 6 秒：先留出约 800ms 让服务端已生成非空部分（SSE 到浏览器会被合并呈现），
+  // 再中止，才能验证「保留已生成部分」；也不能等太久，否则按钮自动消失。
+  await sleep(800);
+  await cdp.click('.chat-composer-row .btn--ghost');
+  await cdp.waitFor('[...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送"))', 12_000, '停止后恢复发送');
+  const preserved = await cdp.waitFor(`(() => {
+    const bodies = [...document.querySelectorAll(".msg--assistant .msg-body")].map((el) => el.textContent ?? "");
+    const tail = bodies.at(-1) ?? "";
+    return tail.includes("第") && tail.length < 60 && bodies.length >= 2 ? tail : null;
+  })()`, 10_000, '中止后同步已生成部分');
+  assert.ok(preserved.includes('第'), '停止生成后应保留已生成的非空部分');
+  assert.equal(await cdp.evaluate('document.body.innerText.includes("第20段")'), false, '中止后不应出现完整长流内容');
+
+  // 7. 重命名会话：前端表单、保存按钮与标题同步
+  await cdp.click('.conv-item .icon-btn');
+  await cdp.waitFor('!!document.querySelector(".conv-rename input")', 10_000, '重命名输入框');
+  await cdp.evaluate(`(() => {
+    const input = document.querySelector(".conv-rename input");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(input, "");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await cdp.click('.conv-rename input');
+  await cdp.typeText('浏览器用例重命名');
+  await cdp.click('.conv-rename button[type="submit"]');
+  await cdp.waitFor('document.querySelector(".conv-select")?.textContent?.includes("浏览器用例重命名")', 10_000, '重命名结果');
+  assert.equal(
+    await cdp.evaluate('document.querySelector("#chat-drawer-conv-title")?.textContent'),
+    '浏览器用例重命名',
+    '抽屉标题应同步新名称',
+  );
+
+  // 8. 删除会话：真实浏览器确认对话框，删除后列表为空
+  cdp.dialogAccept = true;
+  await cdp.click('.conv-item .icon-btn--danger');
+  await cdp.waitFor('!document.querySelector(".conv-item")', 10_000, '会话删除');
+  cdp.dialogAccept = false;
+  assert.equal(await cdp.evaluate('document.body.innerText.includes("还没有会话")'), true, '空列表应给出提示');
+
+  // 9. 窄屏视口：会话列表按钮不被主区覆盖（真实浏览器命中检查，防止响应式布局回归）
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 390, height: 844, deviceScaleFactor: 1, mobile: false,
+  });
+  await sleep(300);
+  const narrowHit = await cdp.evaluate(`(() => {
+    const el = document.querySelector('.chat-side-head .btn--small');
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { inside: el === hit || el.contains(hit), hit: hit?.className ?? null };
+  })()`);
+  assert.equal(narrowHit.inside, true, `窄屏下新建会话按钮应可点击（实际命中 ${narrowHit.hit}）`);
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+
+  // 10. 后端故障语义：API 不可用时显示服务不可用，而不是伪装成登录失效
+  apiService.kill('SIGTERM');
+  await sleep(500);
+  await cdp.navigate(`${webOrigin}/`);
+  // 等待条件只认故障提示本身；加入「欢迎回来」会让后端故障被误判为已通过，再靠后续断言兜底
+  await cdp.waitFor('document.body.innerText.includes("服务暂时不可用")', 20_000, '后端故障页面');
+  const outageText = await cdp.evaluate('document.body.innerText');
+  assert.ok(outageText.includes('服务暂时不可用'), `API 故障应显示服务不可用，实际：${outageText.slice(0, 200)}`);
+  assert.equal(outageText.includes('无需重新登录'), true, '故障提示应说明不是登录失效');
+  assert.equal(await cdp.evaluate('location.pathname'), '/', 'API 故障不应重定向到登录页');
+
+  const apiOutput = apiService.getOutput();
+  const webOutput = webService.getOutput();
+  assert.equal(apiOutput.includes(ADMIN_PASSWORD), false, 'API 日志不得包含管理员密码');
+  assert.equal(apiOutput.includes(MODEL_API_KEY), false, 'API 日志不得包含模型 Key');
+  assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
+  assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
+
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、后端故障提示');
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  cdp?.close();
+  killChildren();
+  fakeUpstream?.close();
+  if (chromeDir) {
+    // Chrome 退出后清理临时 user-data-dir（文件为本脚本创建，不属于用户目录）
+    await sleep(300);
+    try {
+      rmSync(chromeDir, { recursive: true, force: true });
+    } catch {
+      console.warn(`[browser-e2e] 临时浏览器目录未能清理：${chromeDir}`);
+    }
+  }
+}

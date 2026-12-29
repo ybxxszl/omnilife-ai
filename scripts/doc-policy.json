@@ -49,6 +49,16 @@
       "id": "model-config-page",
       "pattern": "/model(?![\\w-])",
       "hint": "模型配置页面已移除（D-031），对话界面改为右侧抽屉；现行文档改述 /chat 与对话抽屉"
+    },
+    {
+      "id": "lint-not-enabled",
+      "pattern": "lint 未接入|尚未接入 ESLint|lint 显式 SKIP",
+      "hint": "静态检查已接入 ESLint flat config（D-033），gate.lint.enabled=true 且 lint 是 gate.stages 的真实阶段；现行文档改述静态检查已启用"
+    },
+    {
+      "id": "stale-failure-semantics",
+      "pattern": "非 2xx 一律返回空|API 临时故障会被呈现为登录失效",
+      "hint": "服务端请求失败语义已改为 ApiResult（D-035）：仅 401 重定向登录，其余渲染服务不可用提示"
     }
   ],
   "freshness": {

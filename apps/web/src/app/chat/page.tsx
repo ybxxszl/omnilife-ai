@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 import { HomeView } from '@/app/HomeView';
+import { ServiceUnavailable } from '@/components/ServiceUnavailable';
 import {
   ChatMessage,
   fetchChatStatus,
@@ -19,15 +20,23 @@ export default async function ChatPage(props: {
   const cookieStore = await cookies();
   const cookieHeader = toCookieHeader(cookieStore.getAll());
   const me = await fetchMe(cookieHeader);
-  if (!me) redirect('/login?redirect=%2Fchat');
+  if (!me.ok) {
+    if (me.failure === 'unavailable') return <ServiceUnavailable />;
+    redirect('/login?redirect=%2Fchat');
+  }
 
   const searchParams = await props.searchParams;
   const rawId = Array.isArray(searchParams.c) ? searchParams.c[0] : searchParams.c;
 
-  const [conversations, modelConfigured] = await Promise.all([
+  const [conversationsResult, modelConfigured] = await Promise.all([
     fetchConversations(cookieHeader),
     fetchChatStatus(cookieHeader),
   ]);
+  if (!conversationsResult.ok) {
+    if (conversationsResult.failure === 'unavailable') return <ServiceUnavailable />;
+    redirect('/login?redirect=%2Fchat');
+  }
+  const conversations = conversationsResult.data;
 
   // 指定会话仅在属于当前空间时打开；不存在或属于他空间（含 404）统一回退最近会话
   const target = rawId
@@ -36,19 +45,21 @@ export default async function ChatPage(props: {
   let activeId: string | null = null;
   let initialMessages: ChatMessage[] = [];
   if (target) {
-    // 列表里存在该会话：即使详情请求失败也保留标题与空消息区，避免与侧栏列表矛盾
     activeId = target;
     const detail = await fetchConversationDetail(cookieHeader, target);
-    if (detail) {
-      activeId = detail.conversation.id;
-      initialMessages = detail.messages;
+    // 详情失败不能吞成「空会话」：服务故障显示服务不可用，登录失效重定向（D-035）
+    if (!detail.ok) {
+      if (detail.failure === 'unavailable') return <ServiceUnavailable />;
+      redirect('/login?redirect=%2Fchat');
     }
+    activeId = detail.data.conversation.id;
+    initialMessages = detail.data.messages;
   }
 
   return (
     <HomeView
-      username={me.user.username}
-      workspace={me.workspace}
+      username={me.data.user.username}
+      workspace={me.data.workspace}
       modelConfigured={modelConfigured}
       initialOpen
       initialLoaded

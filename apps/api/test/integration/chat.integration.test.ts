@@ -731,7 +731,7 @@ test('场景 6 + 9：数据归属与越权——他空间会话/消息不可见�
 
     // 列表不出现他空间会话
     let res = await request(ctx, 'GET', '/conversations', { cookie });
-    let list = ((await res.json()) as { conversations: { id: string; title: string }[] }).conversations;
+    const list = ((await res.json()) as { conversations: { id: string; title: string }[] }).conversations;
     assert.deepEqual(list.map((item) => item.id), [own.id]);
     assert.equal(JSON.stringify(list).includes('别人的秘密会话'), false);
 

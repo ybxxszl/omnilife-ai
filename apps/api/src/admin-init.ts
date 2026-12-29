@@ -1,6 +1,5 @@
 import { Prisma } from '@prisma/client';
 
-import { AppConfig } from './config';
 import { validateInitialPassword, validateInitialUsername } from './auth/input';
 import { PasswordHasher } from './auth/password';
 import { PrismaService } from './prisma.service';

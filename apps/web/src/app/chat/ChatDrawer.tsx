@@ -181,6 +181,8 @@ export function ChatDrawer({
       }
       if (!res.ok) {
         setMessages([]);
+        // 详情失败不静默：404 提示会话已删除，其余按服务不可用提示（D-035）
+        setError(res.status === 404 ? ERROR_TEXT.NOT_FOUND : '服务暂时不可用，请稍后重试');
         return;
       }
       const data = (await res.json()) as { conversation: ConversationSummary; messages: ChatMessage[] };
@@ -195,7 +197,7 @@ export function ChatDrawer({
         return sortConversations(next);
       });
     } catch {
-      // 网络失败保留当前界面状态
+      setError('服务暂时不可用，请稍后重试');
     }
   }, []);
 
@@ -233,7 +235,7 @@ export function ChatDrawer({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // 仅按预取标记与重试键重新拉取；把 activeId/loadDetail 纳入依赖会导致切换会话时重复拉取列表
   }, [initialLoaded, reloadKey]);
 
   function syncUrl(nextId: string | null): void {

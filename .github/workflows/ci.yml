@@ -43,5 +43,15 @@ jobs:
           BASE="${{ github.base_ref || github.ref_name }}"
           git fetch origin "$BASE:refs/remotes/origin/$BASE" || true
           node scripts/check-md-approval.mjs --base "origin/$BASE"
+      # 全量门禁含 browser-e2e 阶段，缺 Chrome 时该阶段会失败而不是静默跳过；这里显式确认前置并给出路径
+      - name: 浏览器端到端前置检查
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || true)"
+          if [ -z "$CHROME_BIN" ]; then
+            echo "未检测到 Chrome/Chromium，全量门禁的浏览器端到端测试阶段无法运行" >&2
+            exit 1
+          fi
+          echo "CHROME_PATH=$CHROME_BIN" >> "$GITHUB_ENV"
+          "$CHROME_BIN" --version
       - name: 全量门禁
         run: node scripts/gate.mjs
