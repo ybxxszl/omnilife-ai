@@ -1,6 +1,6 @@
 # CR-20261229-arch-hardening 架构加固：文档口径、共享 SSE 包、DB 级锁与节流、Docker 编排、代码健壮性
 
-状态：reviewed
+状态：done
 类型：CR
 日期：2026-12-29
 流程级别：A 级完整版（跨模块、改 Schema/迁移、认证相关节流存储、新增共享包与部署编排）
@@ -88,4 +88,4 @@
   - `文档核对`：Postgres `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` 的返回当前值与行锁语义、Next rewrite 构建期固化行为按语义与项目源码核对；踩坑 #21 为 `文档核对` + compose 冒烟佐证（未单独构造「只运行期注入」的失败镜像）。
   - `实测`：单测「释放与在途心跳竞态」在旧实现（不等在途心跳、按旧 stamp 释放）下会留下非空锁而失败，返修后通过（第 2 轮审查静态核对确认）。
 - 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：最终快速门禁 `.ai-eng/reports/gate-20261229T130610773Z.json`——8 阶段中 7 阶段 PASS（文档口径 / REQ 追溯 / 文档引用 / 踩坑台账 / 静态检查 / 类型检查 / 单元测试），`md-approval` FAIL（原因见上：预登记提交 `df8bc9a` 未推送到 `origin/main`，非本批文档缺陷；`node scripts/check-md-approval.mjs` HEAD 模式 PASS）；同一工作区状态下 API 单元 92/92、Web 单元 13/13 包含在门禁单元测试阶段内。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：实现与文档见 `CR-20261229-arch-hardening` 提交（本记录与索引置 `done` 的后续 docs 提交一并含编号）。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：实现与文档 `066d800`（`feat(CR-20261229-arch-hardening): 共享 SSE 包、DB 级生成锁与节流、Docker 编排并修正文档口径`，42 文件）；本记录置 `done` 与回填索引的提交为其后续 docs 提交。

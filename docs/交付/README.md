@@ -28,3 +28,4 @@
 | BUG-20261228-dev-web-stale-next | `pnpm dev:web` 复用生产构建 `.next` 报模块缺失（本地启动脚本清理守卫） | BUG | done | 2026-12-28 | [BUG-20261228-dev-web-stale-next.md](BUG-20261228-dev-web-stale-next.md) |
 | CR-20261228-model-env-drawer | 大模型配置改用 API 环境变量、对话界面改为右侧抽屉 | CR | done | 2026-12-28 | [CR-20261228-model-env-drawer.md](CR-20261228-model-env-drawer.md) |
 | CR-20261229-quality-gaps | 补齐浏览器 E2E、真实服务商联调、ESLint 门禁与失败语义四项质量缺口 | CR | done | 2026-12-29 | [CR-20261229-quality-gaps.md](CR-20261229-quality-gaps.md) |
+| CR-20261229-arch-hardening | 架构加固：文档口径、共享 SSE 包、DB 级生成锁与节流、Docker 编排、代码健壮性 | CR | done | 2026-12-29 | [CR-20261229-arch-hardening.md](CR-20261229-arch-hardening.md) |
