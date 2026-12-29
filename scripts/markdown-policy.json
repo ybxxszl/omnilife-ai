@@ -174,6 +174,11 @@
       "path": "docs/交付/CR-20261228-model-env-drawer.md",
       "purpose": "域二变更请求：大模型配置统一写入 API 环境变量（移除 /model 与数据库配置），对话界面改为右侧抽屉",
       "approval": "APPROVAL-USER-20261228-MODELENV"
+    },
+    {
+      "path": "docs/交付/CR-20261229-quality-gaps.md",
+      "purpose": "质量缺口补齐批次记录：区分 API 故障与登录失效、接入静态检查门禁、补真实浏览器端到端用例、真实模型服务商联调",
+      "approval": "APPROVAL-USER-20261229-QUALITY"
     }
   ]
 }
