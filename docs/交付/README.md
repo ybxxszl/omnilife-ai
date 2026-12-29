@@ -13,9 +13,9 @@
 - 文件开头附近必须有状态行：`状态：draft`（供 `scripts/gate.mjs` 与抽检识别）。
 - 状态只由主会话修改：`draft → confirmed → in-dev → reviewed → done`；取消写 `rejected` 并注明日期与原因。
 - 每批次包含：背景与目标、范围与不做的事、验收场景、待确认问题（一次确认）、实现与测试位置、审查记录、验证结果、提交链接。
-- **骨架先行**：开工前先写批次骨架（编号、标题、状态 `draft`、背景与范围占位），再补细节；先落骨架再干活。
+- **骨架先行**：开工前先写批次骨架（编号、标题、状态 `draft`、背景与范围占位），再补细节。
 - **增量回填**：每完成一步（实现、测试、审查、门禁）当场回填对应小节，不凭记忆最后补。
-- **中止留痕**：流程中止或取消时，把已完成部分填进骨架并标注「中止于 XX」；取消写 `rejected` 并注明日期与原因。未写完的记录不得宣告完成。
+- **中止留痕**：中止或取消时把已完成部分填进骨架并标注「中止于 XX」；取消写 `rejected` 并注明日期与原因。未写完的记录不得宣告完成。
 - 模板见[_template.md](_template.md)；小改动可精简，但状态、验收、审查记录与验证结果不可省。
 
 ## 索引
@@ -29,3 +29,4 @@
 | CR-20261228-model-env-drawer | 大模型配置改用 API 环境变量、对话界面改为右侧抽屉 | CR | done | 2026-12-28 | [CR-20261228-model-env-drawer.md](CR-20261228-model-env-drawer.md) |
 | CR-20261229-quality-gaps | 补齐浏览器 E2E、真实服务商联调、ESLint 门禁与失败语义四项质量缺口 | CR | done | 2026-12-29 | [CR-20261229-quality-gaps.md](CR-20261229-quality-gaps.md) |
 | CR-20261229-arch-hardening | 架构加固：文档口径、共享 SSE 包、DB 级生成锁与节流、Docker 编排、代码健壮性 | CR | done | 2026-12-29 | [CR-20261229-arch-hardening.md](CR-20261229-arch-hardening.md) |
+| CR-20261229-docs-condense | 现行文档整理：结构重组、精简内容、提炼要点 | CR | done | 2026-12-29 | [CR-20261229-docs-condense.md](CR-20261229-docs-condense.md) |

@@ -1,39 +1,39 @@
 # OmniLife AI 项目约定
 
-> 本文件只做导航与硬约定，不复制会变的事实。项目现状、命令、路径以 `ai-eng.config.json` 为准；能力与实现位置以[技术现状](docs/现状/技术现状.md)为准。AI 代理开工先读本文件，再按“按任务查阅”读相关章节，不整篇加载。
-> 本文件是项目约定的唯一正文：OpenCode 直接读取 `AGENTS.md`；Claude Code 读取 `CLAUDE.md`，其中只有一行 `@AGENTS.md` 导入，不维护第二份正文。
+> 本文件只做导航与硬约定，不复制会变的事实。现状、命令、路径以 `ai-eng.config.json` 为准；能力与实现位置以[技术现状](docs/现状/技术现状.md)为准。AI 代理开工先读本文件，再按「按任务查阅」读相关章节，不整篇加载。
+> 本文件是项目约定的唯一正文：OpenCode 直接读取 `AGENTS.md`；Claude Code 读取 `CLAUDE.md`（只有一行 `@AGENTS.md` 导入），不维护第二份正文。
 
 ## 项目定位
 
 - 项目名：OmniLife AI
 - 简介：Your all-in-one personal AI hub for life and work.
-- 技术栈预设：nestjs-prisma-next（默认选型与替代条件见 AI 工程基线的《技术选型基线》）
-- 仓库形态：single-repo（single-repo = 单仓；split-docs = 代码仓 + 独立文档仓）
+- 技术栈预设：nestjs-prisma-next（默认选型与替代条件见 AI 工程基线《技术选型基线》）
+- 仓库形态：single-repo（单仓；split-docs = 代码仓 + 独立文档仓）
 
 ## 交付流程
 
 - 任何需求、缺陷、重构都按[需求交付流程规范](docs/规则/需求交付流程规范.md)定级（A/B/C），再决定写多少文档、跑哪些验证。
 - 交付记录放 `docs/交付`，用 REQ/BUG/CR 编号；状态机 `draft → confirmed → in-dev → reviewed → done`，只有主会话更新状态。
 - 批次记录骨架先行、增量回填、中止留痕；未写完的记录不得宣告完成。
-- 角色提示词在 `.claude/agents`（Claude Code）与 `.opencode/agents`（OpenCode）：需求编写、需求审查、实现、代码审查、主会话编排、红队抽检。各角色只做自己职责内的事。
+- 角色提示词在 `.claude/agents`（Claude Code）与 `.opencode/agents`（OpenCode）：需求编写、需求审查、实现、代码审查、主会话编排、红队抽检；各角色只做职责内的事。
 - 审查发现按[审查清单](docs/规则/审查清单.md)定级，P0/P1 必须由主会话核实后才能继续。
 
 ## 质量门禁
 
 - 全量门禁：`node scripts/gate.mjs`；快速门禁：`node scripts/gate.mjs --quick`；阶段命令见 `ai-eng.config.json` 的 `gate.stages`。
-- 默认不跑全量门禁：日常验证只执行快速门禁 `node scripts/gate.mjs --quick`；全量门禁（含集成测试与 E2E，需 PostgreSQL 测试库）仅在用户明确说明时运行。未运行的全量阶段按上一条如实写“未运行”，推送后由 CI（`.github/workflows/ci.yml`）执行全量门禁。
-- 任何角色、任何批次都不豁免门禁；未执行的检查必须如实写“未运行”，不得推定通过。
-- 过时口径与时效检查 `scripts/check-doc-policy.mjs` 与 Markdown 新增审批 `scripts/check-md-approval.mjs` 是硬门禁：新增 Markdown 必须先在 `scripts/markdown-policy.json` 登记，并先单独把登记合入主干（或在主干单独提交该登记），再在分支/PR 新增文件。
-- 踩坑台账 `scripts/check-pitfalls.mjs` 是硬门禁：台账条目必须编号连续不复用、字段齐全、状态与所在分区一致。
+- 默认不跑全量门禁：日常验证只执行快速门禁；全量门禁（含集成测试与 E2E，需 PostgreSQL 测试库）仅在用户明确说明时运行。未运行的全量阶段如实写「未运行」，推送后由 CI（`.github/workflows/ci.yml`）执行全量门禁。
+- 任何角色、任何批次都不豁免门禁；未执行的检查必须如实写「未运行」，不得推定通过。
+- 过时口径与时效检查 `scripts/check-doc-policy.mjs`、Markdown 新增审批 `scripts/check-md-approval.mjs` 是硬门禁：新增 Markdown 必须先在 `scripts/markdown-policy.json` 登记，并先单独把登记合入主干（或在主干单独提交该登记），再在分支/PR 新增文件。
+- 踩坑台账 `scripts/check-pitfalls.mjs` 是硬门禁：条目编号连续不复用、字段齐全、状态与所在分区一致。
 - 本地钩子安装：`node scripts/install-hooks.mjs`；应急可用 `--no-verify`，但不得成为常态。
 
 ## 文档与事实治理
 
-- 现行文档、提示词、配置里不得写死已过时的口径；口径变化时同批更新[技术现状](docs/现状/技术现状.md)和受影响文件，并评估是否需要给 `scripts/doc-policy.json` 增加一条扫描规则。
-- 事实性结论标注证据等级：`实测`（本机或 CI 实际验证过）/ `文档核对`（对照官方文档或代码）/ `待核验`（推断或社区说法）；未标注按 `待核验` 对待，不得把“看过文档”写成“已验证”。
+- 现行文档、提示词、配置不得写死已过时口径；口径变化时同批更新[技术现状](docs/现状/技术现状.md)和受影响文件，并评估是否给 `scripts/doc-policy.json` 增加扫描规则。
+- 事实性结论标注证据等级：`实测`（本机或 CI 实际验证过）/ `文档核对`（对照官方文档或代码）/ `待核验`（推断或社区说法）；未标注按 `待核验` 对待，不得把「看过文档」写成「已验证」。
 - 带 `核对日期：YYYY-MM-DD` 的现行文档超过时效阈值（默认 90 天）会被 `check-doc-policy` 拦截，复核后更新日期。
-- 踩过的坑记入[踩坑台账](docs/台账/踩坑台账.md)：编号连续递增不复用；仍在生效的写在第一区、已解决的写在第二区；每条写清现象、原因、解法与 `已并入`（固化到哪条规则或检查，没有就写 `仅记录`）；修好后只换区不改正文。
-- 决策记入[决策台账](docs/台账/决策台账.md)：编号、结论、状态、出处、被谁替代；推翻旧决策时写清替代关系，不删历史。
+- 踩过的坑记入[踩坑台账](docs/台账/踩坑台账.md)：编号连续递增不复用；仍在生效写第一区、已解决写第二区；每条写清现象、原因、解法与 `已并入`（固化到哪条规则或检查，没有就写 `仅记录`）；修好后只换区不改正文。
+- 决策记入[决策台账](docs/台账/决策台账.md)：编号、结论、状态、出处、被谁替代；推翻旧决策写清替代关系，不删历史。
 - 业务用词以[术语表](docs/台账/术语表.md)为准；新增术语先补标准名称和定义。
 - 用户旅程与回归覆盖索引见[旅程地图](docs/现状/旅程地图.md)。
 
