@@ -87,7 +87,9 @@ export class ChatController {
           started = true;
           res.status(200);
           res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-cache');
+          // no-transform：同源 rewrite 后的 Next compression 中间件会据此跳过本响应；
+          // 否则 gzip 会把小 chunk 缓冲到响应结束才吐出，浏览器端看不到逐段增量（踩坑 #15）
+          res.setHeader('Cache-Control', 'no-cache, no-transform');
           res.setHeader('X-Accel-Buffering', 'no');
           res.setHeader('Connection', 'keep-alive');
           res.flushHeaders?.();

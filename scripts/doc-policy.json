@@ -59,6 +59,11 @@
       "id": "stale-failure-semantics",
       "pattern": "非 2xx 一律返回空|API 临时故障会被呈现为登录失效",
       "hint": "服务端请求失败语义已改为 ApiResult（D-035）：仅 401 重定向登录，其余渲染服务不可用提示"
+    },
+    {
+      "id": "sse-buffered-once",
+      "pattern": "逐段增量未观察到|未见逐段增量|一次性呈现.*原因.*待核验",
+      "hint": "经 rewrite 的 SSE 已用 Cache-Control: no-cache, no-transform 绕过 compression 的 gzip 缓冲（D-036，踩坑 #15 已解决）；现行文档改述逐段增量渲染已实测"
     }
   ],
   "freshness": {

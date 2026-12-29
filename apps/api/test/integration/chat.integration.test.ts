@@ -418,7 +418,7 @@ test('场景 4 + 5：已配置模型——status true（需登录）、旧接口
     res = await request(ctx, 'POST', `/conversations/${conversation.id}/messages`, { cookie, body: { content } });
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') ?? '', /^text\/event-stream/);
-    assert.equal(res.headers.get('cache-control'), 'no-cache');
+    assert.equal(res.headers.get('cache-control'), 'no-cache, no-transform');
     assert.equal(res.headers.get('x-accel-buffering'), 'no');
     const events = await readAll(res);
     const deltas = events.filter((item) => item.event === 'delta');

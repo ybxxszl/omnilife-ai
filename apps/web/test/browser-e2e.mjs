@@ -469,11 +469,11 @@ async function main() {
   // 收尾前同步补采一次，保证样本里一定包含结束时的 DOM 状态，而不是把「没采到」误判成「没渲染」。
   const samples = await cdp.evaluate('(window.__recordStreamSample(), clearInterval(window.__streamTimer), window.__streamSamples)');
   const shapes = [...new Set(samples.map((item) => item.text))];
-  // 实测记录：经 Next 同源 rewrite 的 SSE 在本链路下呈一次性到达（空占位 → 完整回复），逐段增量未观察到。
-  // 这里断言「有流式状态 + 内容确实由流式请求填充」，不虚构逐段渲染已通过。
+  // SSE 必须逐段增量渲染：API 的 no-cache, no-transform 使同源 rewrite 的压缩层跳过本响应（踩坑 #15）。
+  // 断言完整的中间态序列，任何缓冲/合并导致的「一次性呈现」都会在这里失败。
   console.log('[browser-e2e] 流式采样形态', shapes);
   assert.ok(samples.some((item) => item.cursor), '流式生成期间应出现流式光标');
-  assert.ok(shapes.includes('') && shapes.includes('浏览器流式渲染完成'), 'assistant 内容应从空占位变为完整回复');
+  assert.deepEqual(shapes, ['', '浏览器', '浏览器流式', '浏览器流式渲染完成'], 'SSE 应逐段增量渲染，不得一次性呈现');
   assert.equal(samples.at(-1).text.includes('浏览器流式渲染完成'), true, '流式回复应完整渲染');
   assert.equal(await cdp.evaluate('document.querySelector(".chat-input").value'), '', '发送后输入框应清空');
 
@@ -483,7 +483,7 @@ async function main() {
   await cdp.evaluate('document.querySelector(".chat-input").focus()');
   await cdp.pressKey('Enter');
   await cdp.waitFor('[...document.querySelectorAll(".btn--ghost")].some((b) => b.textContent.includes("停止生成"))', 10_000, '停止生成按钮');
-  // 长流上游持续吐 6 秒：先留出约 800ms 让服务端已生成非空部分（SSE 到浏览器会被合并呈现），
+  // 长流上游持续吐 6 秒：先留出约 800ms 让服务端已生成非空部分并逐段渲染到页面，
   // 再中止，才能验证「保留已生成部分」；也不能等太久，否则按钮自动消失。
   await sleep(800);
   await cdp.click('.chat-composer-row .btn--ghost');
