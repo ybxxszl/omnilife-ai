@@ -30,3 +30,4 @@
 | CR-20261229-quality-gaps | 补齐浏览器 E2E、真实服务商联调、ESLint 门禁与失败语义四项质量缺口 | CR | done | 2026-12-29 | [CR-20261229-quality-gaps.md](CR-20261229-quality-gaps.md) |
 | CR-20261229-arch-hardening | 架构加固：文档口径、共享 SSE 包、DB 级生成锁与节流、Docker 编排、代码健壮性 | CR | done | 2026-12-29 | [CR-20261229-arch-hardening.md](CR-20261229-arch-hardening.md) |
 | CR-20261229-docs-condense | 现行文档整理：结构重组、精简内容、提炼要点 | CR | done | 2026-12-29 | [CR-20261229-docs-condense.md](CR-20261229-docs-condense.md) |
+| CR-20261230-design-docs | 建立设计文档体系：产品原则、总体设计、风格设计与专项设计 | CR | done | 2026-12-30 | [CR-20261230-design-docs.md](CR-20261230-design-docs.md) |

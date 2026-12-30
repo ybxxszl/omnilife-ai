@@ -10,6 +10,7 @@
     "package.json",
     "docs/现状/技术现状.md",
     "docs/现状/旅程地图.md",
+    "docs/设计",
     "docs/规则/需求交付流程规范.md",
     "docs/交付/README.md",
     "AGENTS.md",
