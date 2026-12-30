@@ -279,6 +279,11 @@
       "path": "docs/交付/REQ-20261230-ai-gateway.md",
       "purpose": "P2 第二批次：AI 网关收口（流式/非流式补全、主备模型回退）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261230-AGENT-P2-GATEWAY"
+    },
+    {
+      "path": "docs/交付/REQ-20261230-memory-autofill.md",
+      "purpose": "P2 第三批次：记忆自动提炼与每日自动填充（Job/JobRun、进程内调度、只读任务 API）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261230-AGENT-P2-AUTOFILL"
     }
   ]
 }
