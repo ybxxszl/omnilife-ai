@@ -249,6 +249,21 @@
       "path": ".workbuddy/memory/2026-12-30.md",
       "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
       "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/Agent平台设计.md",
+      "purpose": "助手平台设计：助手实体、人格与上下文装配、模型网关、技能/工具/任务/渠道边界与迁移导入",
+      "approval": "APPROVAL-USER-20261230-AGENT"
+    },
+    {
+      "path": "docs/设计/记忆系统设计.md",
+      "purpose": "记忆系统设计：分层记忆、检索注入、自动沉淀、Markdown 导入导出与隐私边界",
+      "approval": "APPROVAL-USER-20261230-AGENT"
+    },
+    {
+      "path": "docs/交付/CR-20261230-agent-runtime-design.md",
+      "purpose": "Agent 平台与记忆系统设计批次记录（复刻 openclaw-workspace 能力的前置设计）",
+      "approval": "APPROVAL-USER-20261230-AGENT"
     }
   ]
 }
