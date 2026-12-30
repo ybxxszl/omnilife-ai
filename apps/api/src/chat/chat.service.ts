@@ -6,6 +6,7 @@ import { buildSystemPrompt } from '../agents/agent-context';
 import { MemoryService } from '../memory/memory.service';
 import { ErrorCodes, internalError, modelNotConfigured, notFound, validationError } from '../errors';
 import { AiGateway } from '../gateway/ai-gateway';
+import { JobsService } from '../jobs/jobs.service';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import { trimHistoryToBudget } from './context-budget';
@@ -88,6 +89,7 @@ export class ChatService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly memory: MemoryService,
     private readonly gateway: AiGateway,
+    private readonly jobs: JobsService,
   ) {}
 
   /** 模型服务是否已通过环境变量配置（D-031）；只返回布尔值，不暴露配置内容。 */
@@ -344,6 +346,20 @@ export class ChatService {
           return;
         }
         handlers.done({ message: toMessageView(saved), conversation: toConversationView(updated) });
+        // 完整回复落库后异步触发记忆提炼（D-054）：不阻塞 SSE、失败不影响本轮回复与落库
+        try {
+          this.jobs.scheduleExtraction({
+            workspaceId,
+            agentId: conversation.agentId,
+            conversationId: conversation.id,
+            assistantMessageId: saved.id,
+            userContent: content,
+            assistantContent: saved.content,
+          });
+        } catch (error) {
+          const name = error instanceof Error ? error.name : 'UnknownError';
+          console.error(`[api] 记忆提炼触发异常 ${name}`);
+        }
       } catch (error) {
         const name = error instanceof Error ? error.name : 'UnknownError';
         console.error(`[api] 更新会话失败 ${name}`);

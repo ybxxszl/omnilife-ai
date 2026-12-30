@@ -15,6 +15,9 @@ import { ChatController } from './chat/chat.controller';
 import { ChatService } from './chat/chat.service';
 import { AiGateway } from './gateway/ai-gateway';
 import { HealthController } from './health.controller';
+import { JobsController } from './jobs/jobs.controller';
+import { JobsSchedulerService } from './jobs/jobs-scheduler.service';
+import { JobsService } from './jobs/jobs.service';
 import { MemoryController } from './memory/memory.controller';
 import { MemoryService } from './memory/memory.service';
 import { PrismaService } from './prisma.service';
@@ -40,6 +43,7 @@ export class AppModule {
         ChatController,
         AgentController,
         MemoryController,
+        JobsController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: deps.config },
@@ -61,6 +65,8 @@ export class AppModule {
         ChatService,
         AgentService,
         MemoryService,
+        JobsService,
+        JobsSchedulerService,
         OriginGuard,
         AuthGuard,
         // 顺序：先 Origin/CSRF 校验，再鉴权（默认拒绝）

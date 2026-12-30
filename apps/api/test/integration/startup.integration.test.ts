@@ -55,6 +55,9 @@ function runMain(overrides: Record<string, string | undefined> = {}): {
     MODEL_FALLBACK_BASE_URL: '',
     MODEL_FALLBACK_API_KEY: '',
     MODEL_FALLBACK_NAME: '',
+    MEMORY_AUTO_EXTRACT_ENABLED: 'false',
+    MEMORY_AUTOFILL_ENABLED: 'false',
+    MEMORY_AUTOFILL_HOUR: '1',
   };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete env[key];
@@ -104,6 +107,9 @@ test('进程级启动：MODEL_* 全空可正常启动并等待 /api/health 通�
       MODEL_FALLBACK_BASE_URL: '',
       MODEL_FALLBACK_API_KEY: '',
       MODEL_FALLBACK_NAME: '',
+      MEMORY_AUTO_EXTRACT_ENABLED: 'false',
+      MEMORY_AUTOFILL_ENABLED: 'false',
+      MEMORY_AUTOFILL_HOUR: '1',
       // 旧主密钥键不再读取：非法残留不应阻止启动
       MODEL_KEY_ENCRYPTION_KEY: 'not-base64-key-@@@-legacy',
     },
@@ -184,6 +190,24 @@ test('进程级启动失败：备用模型单独配置、部分缺失或格式�
   });
   assert.equal(badFallback.status, 1);
   assert.match(badFallback.output, /MODEL_FALLBACK_BASE_URL 格式非法/);
+});
+
+test('进程级启动失败：MEMORY_* 非法时非零退出且只报变量名', () => {
+  const badExtract = runMain({ MEMORY_AUTO_EXTRACT_ENABLED: 'yes' });
+  assert.equal(badExtract.status, 1);
+  assert.match(badExtract.output, /MEMORY_AUTO_EXTRACT_ENABLED/);
+  assert.equal(badExtract.output.includes('yes'), false);
+
+  const badAutofill = runMain({ MEMORY_AUTOFILL_ENABLED: '1' });
+  assert.equal(badAutofill.status, 1);
+  assert.match(badAutofill.output, /MEMORY_AUTOFILL_ENABLED/);
+
+  for (const raw of ['24', '-1', '1.5', 'abc']) {
+    const badHour = runMain({ MEMORY_AUTOFILL_HOUR: raw });
+    assert.equal(badHour.status, 1, raw);
+    assert.match(badHour.output, /MEMORY_AUTOFILL_HOUR/, raw);
+    assert.equal(badHour.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
 });
 
 test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {

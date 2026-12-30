@@ -25,6 +25,9 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.contextHistoryBudgetChars, 12000);
   assert.equal(config.appOrigin, 'http://localhost:3000');
   assert.equal(config.modelSettings, null);
+  assert.equal(config.memoryAutoExtractEnabled, false);
+  assert.equal(config.memoryAutofillEnabled, false);
+  assert.equal(config.memoryAutofillHour, 1);
 });
 
 test('上下文预算变量：接受 0 到 500000 的整数，非法值启动失败且只报变量名', () => {
@@ -113,6 +116,23 @@ test('布尔变量只接受 true/false', () => {
   const config = loadConfig({ ...baseEnv, COOKIE_SECURE: 'false', TRUST_PROXY: 'true' });
   assert.equal(config.cookieSecure, false);
   assert.equal(config.trustProxy, true);
+  assert.throws(() => loadConfig({ ...baseEnv, MEMORY_AUTO_EXTRACT_ENABLED: '1' }), /MEMORY_AUTO_EXTRACT_ENABLED/);
+  assert.throws(() => loadConfig({ ...baseEnv, MEMORY_AUTOFILL_ENABLED: 'yes' }), /MEMORY_AUTOFILL_ENABLED/);
+  const memoryFlags = loadConfig({
+    ...baseEnv,
+    MEMORY_AUTO_EXTRACT_ENABLED: 'true',
+    MEMORY_AUTOFILL_ENABLED: 'true',
+  });
+  assert.equal(memoryFlags.memoryAutoExtractEnabled, true);
+  assert.equal(memoryFlags.memoryAutofillEnabled, true);
+});
+
+test('MEMORY_AUTOFILL_HOUR 只接受 0 到 23 的整数', () => {
+  assert.equal(loadConfig({ ...baseEnv, MEMORY_AUTOFILL_HOUR: '0' }).memoryAutofillHour, 0);
+  assert.equal(loadConfig({ ...baseEnv, MEMORY_AUTOFILL_HOUR: '23' }).memoryAutofillHour, 23);
+  for (const raw of ['-1', '24', '1.5', 'abc', '']) {
+    assert.throws(() => loadConfig({ ...baseEnv, MEMORY_AUTOFILL_HOUR: raw }), /MEMORY_AUTOFILL_HOUR/);
+  }
 });
 
 test('整数变量必须为正整数且端口不越界', () => {

@@ -3,6 +3,7 @@
 // 域二「AI 对话中心」：Conversation、Message（REQ-20261228-chat-hub）；模型服务配置来自环境变量（D-031，不入库）。
 // 生成锁为 Conversation.generatingAt（D-039）；登录节流状态存 LoginThrottle 表（D-039，多实例共享数据库时互通）。
 // 助手运行时（D-044 / D-045 / D-051）：Agent、UserProfile（REQ-20261230-agent-persona）；记忆文档/条目/日记/知识库页面（REQ-20261230-memory-context）。
+// 后台任务（D-054）：Job、JobRun（REQ-20261230-memory-autofill）。
 
 generator client {
   provider = "prisma-client-js"
@@ -26,6 +27,8 @@ model Workspace {
   memoryEntries   MemoryEntry[]
   dailyNotes      DailyNote[]
   knowledgePages  KnowledgePage[]
+  jobs            Job[]
+  jobRuns         JobRun[]
 }
 
 /// 助手（D-044 / D-046）：空间内数据实体，人格分段存储；会话归属助手且创建后不可变
@@ -243,4 +246,67 @@ model KnowledgePage {
 
   @@unique([workspaceId, sourceKey])
   @@index([workspaceId, pageType])
+}
+
+/// 后台任务类型（D-054）：对话记忆提炼（事件驱动）、每日记忆自动填充（定时）
+enum JobType {
+  memory_extract
+  daily_autofill
+}
+
+enum JobRunStatus {
+  running
+  success
+  failed
+  skipped
+}
+
+enum JobRunTrigger {
+  event
+  schedule
+  manual
+}
+
+/// 后台任务定义（D-054）：每空间每类型一行；cursor 记录最后成功处理的日期，lockedUntil 为执行租约
+model Job {
+  id          String   @id @default(uuid())
+  workspaceId String
+  type        JobType
+  name        String
+  enabled     Boolean  @default(true)
+  /// 调度说明（如 "0 1 * * *"）；事件驱动任务为空
+  schedule    String?
+  timezone    String   @default("Asia/Shanghai")
+  /// 最后成功游标（daily_autofill 为最后处理的日期 YYYY-MM-DD）
+  cursor      String?
+  /// 执行租约（防并发重跑）：空或已过期才可获取
+  lockedUntil DateTime?
+  lastRunAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  runs      JobRun[]
+
+  @@unique([workspaceId, type])
+  @@index([workspaceId, type])
+}
+
+/// 后台任务执行记录（D-054）：每次执行留痕；error 只存脱敏描述，不含密钥、上游地址与响应体
+model JobRun {
+  id          String        @id @default(uuid())
+  jobId       String
+  workspaceId String
+  status      JobRunStatus
+  trigger     JobRunTrigger
+  startedAt   DateTime      @default(now())
+  finishedAt  DateTime?
+  summary     String?
+  error       String?
+  details     Json?
+  job         Job           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  workspace   Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, startedAt])
+  @@index([workspaceId, startedAt])
 }

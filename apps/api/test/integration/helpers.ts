@@ -7,6 +7,7 @@ import { createApp, createDummyHash } from '../../src/bootstrap';
 import { ensureAgentsInitialized } from '../../src/agents/agent-init';
 import { AppConfig, loadConfig } from '../../src/config';
 import { PasswordHasher, createPasswordHasher } from '../../src/auth/password';
+import { ensureJobsInitialized } from '../../src/jobs/job-init';
 import { PrismaService } from '../../src/prisma.service';
 
 export const API_ROOT = path.resolve(__dirname, '../../..');
@@ -55,6 +56,10 @@ const DEFAULT_ENV: Record<string, string> = {
   TRUST_PROXY: 'false',
   LOGIN_RATE_LIMIT_MAX: '10',
   LOGIN_RATE_LIMIT_WINDOW_SEC: '900',
+  // 后台任务默认关闭，避免既有用例受本机 .env 与额外模型调用干扰（D-054）；需要时由用例显式覆盖
+  MEMORY_AUTO_EXTRACT_ENABLED: 'false',
+  MEMORY_AUTOFILL_ENABLED: 'false',
+  MEMORY_AUTOFILL_HOUR: '1',
 };
 
 export async function startTestApp(
@@ -78,6 +83,7 @@ export async function startTestApp(
     await ensureAdminInitialized(prisma, config, hasher);
   }
   await ensureAgentsInitialized(prisma);
+  await ensureJobsInitialized(prisma, config.memoryAutofillHour);
 
   const dummyHash = await createDummyHash(hasher);
   const app = await createApp({ config, prisma, hasher, dummyHash });
