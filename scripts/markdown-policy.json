@@ -194,6 +194,61 @@
       "path": "docs/交付/CR-20261229-docs-condense.md",
       "purpose": "文档整理批次记录：现行文档重组、精简与要点提炼（保留规则、证据与历史留痕）",
       "approval": "APPROVAL-USER-20261229-DOCS"
+    },
+    {
+      "path": "docs/设计/README.md",
+      "purpose": "设计文档地图与维护规则（设计体系分层、阅读路径、与现状/需求/决策文档的分工）",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/产品原则.md",
+      "purpose": "产品原则、取舍判据与不做清单",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/总体设计.md",
+      "purpose": "系统上下文、逻辑架构、领域模型与边界、横切机制、演进路线与触发条件",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/风格设计.md",
+      "purpose": "产品人格、语域分层、用户文案规则、交互硬原则与工程表达规范",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/界面用词表.md",
+      "purpose": "界面用词与接口/代码字段、英文用词对照及禁用说法",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/错误与降级矩阵.md",
+      "purpose": "错误码、用户文案、界面形态、可重试性与日志记录的对应矩阵",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/AI交互模式.md",
+      "purpose": "对话与 AI 交互模式库：流式、停止、失败重试、重新生成、上下文超限等",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/隐私与信任设计.md",
+      "purpose": "数据归属、无遥测、删除语义、密钥边界与模型数据流承诺",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/设计/设计系统.md",
+      "purpose": "设计令牌、组件清单与变体、无障碍与响应式约束",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": "docs/交付/CR-20261230-design-docs.md",
+      "purpose": "设计文档体系建立批次记录：产品原则、总体设计、风格设计与专项设计文档",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
+    },
+    {
+      "path": ".workbuddy/memory/2026-12-30.md",
+      "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
+      "approval": "APPROVAL-USER-20261230-DESIGN"
     }
   ]
 }
