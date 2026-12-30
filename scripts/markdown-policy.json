@@ -264,6 +264,11 @@
       "path": "docs/交付/CR-20261230-agent-runtime-design.md",
       "purpose": "Agent 平台与记忆系统设计批次记录（复刻 openclaw-workspace 能力的前置设计）",
       "approval": "APPROVAL-USER-20261230-AGENT"
+    },
+    {
+      "path": "docs/交付/REQ-20261230-agent-persona.md",
+      "purpose": "P1 助手人格与多助手对话需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261230-AGENT-P1"
     }
   ]
 }
