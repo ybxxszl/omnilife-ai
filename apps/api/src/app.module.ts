@@ -19,6 +19,8 @@ import { JobsController } from './jobs/jobs.controller';
 import { JobsSchedulerService } from './jobs/jobs-scheduler.service';
 import { JobsService } from './jobs/jobs.service';
 import { MemoryController } from './memory/memory.controller';
+import { MemoryIoController } from './memory/memory-io.controller';
+import { MemoryIoService } from './memory/memory-io.service';
 import { MemoryService } from './memory/memory.service';
 import { PrismaService } from './prisma.service';
 import { APP_CONFIG, DUMMY_HASH, LOGIN_RATE_LIMITER, PASSWORD_HASHER } from './tokens';
@@ -43,6 +45,7 @@ export class AppModule {
         ChatController,
         AgentController,
         MemoryController,
+        MemoryIoController,
         JobsController,
       ],
       providers: [
@@ -65,6 +68,7 @@ export class AppModule {
         ChatService,
         AgentService,
         MemoryService,
+        MemoryIoService,
         JobsService,
         JobsSchedulerService,
         OriginGuard,
