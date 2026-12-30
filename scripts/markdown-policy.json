@@ -274,6 +274,11 @@
       "path": "docs/交付/REQ-20261230-memory-context.md",
       "purpose": "P2 第一批次：分层记忆存储与检索注入、上下文预算的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261230-AGENT-P2"
+    },
+    {
+      "path": "docs/交付/REQ-20261230-ai-gateway.md",
+      "purpose": "P2 第二批次：AI 网关收口（流式/非流式补全、主备模型回退）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261230-AGENT-P2-GATEWAY"
     }
   ]
 }
