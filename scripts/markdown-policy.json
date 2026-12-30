@@ -284,6 +284,11 @@
       "path": "docs/交付/REQ-20261230-memory-autofill.md",
       "purpose": "P2 第三批次：记忆自动提炼与每日自动填充（Job/JobRun、进程内调度、只读任务 API）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261230-AGENT-P2-AUTOFILL"
+    },
+    {
+      "path": "docs/交付/REQ-20261230-memory-io.md",
+      "purpose": "P2 第四批次：记忆 Markdown 导入导出（openclaw-workspace 迁移导入、dry-run 报告、幂等与导出备份）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261230-AGENT-P2-MEMORY-IO"
     }
   ]
 }
