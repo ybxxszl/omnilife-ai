@@ -204,12 +204,15 @@ async function waitFor<T>(
 const API_KEY = 'sk-fake-secret-12345678';
 const MODEL_NAME = 'fake-model';
 
-/** 由环境变量注入模型服务配置（D-031）：指向本地替身上游。 */
+/** 由环境变量注入模型服务配置（D-031）：指向本地替身上游；备用模型显式置空，避免本机 .env 干扰（D-053）。 */
 function modelEnv(upstream: FakeUpstream, apiKey: string = API_KEY): Record<string, string> {
   return {
     MODEL_BASE_URL: `${upstream.baseUrl}/`,
     MODEL_API_KEY: apiKey,
     MODEL_NAME,
+    MODEL_FALLBACK_BASE_URL: '',
+    MODEL_FALLBACK_API_KEY: '',
+    MODEL_FALLBACK_NAME: '',
   };
 }
 
@@ -218,6 +221,9 @@ const EMPTY_MODEL_ENV: Record<string, string> = {
   MODEL_BASE_URL: '',
   MODEL_API_KEY: '',
   MODEL_NAME: '',
+  MODEL_FALLBACK_BASE_URL: '',
+  MODEL_FALLBACK_API_KEY: '',
+  MODEL_FALLBACK_NAME: '',
 };
 
 async function setup(options: { model?: boolean; overrides?: Record<string, string | undefined> } = {}): Promise<{

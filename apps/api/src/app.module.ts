@@ -13,6 +13,7 @@ import { PasswordHasher } from './auth/password';
 import { PrismaLoginRateLimiter } from './auth/prisma-rate-limiter';
 import { ChatController } from './chat/chat.controller';
 import { ChatService } from './chat/chat.service';
+import { AiGateway } from './gateway/ai-gateway';
 import { HealthController } from './health.controller';
 import { MemoryController } from './memory/memory.controller';
 import { MemoryService } from './memory/memory.service';
@@ -56,6 +57,7 @@ export class AppModule {
             ),
         },
         AuthService,
+        AiGateway,
         ChatService,
         AgentService,
         MemoryService,

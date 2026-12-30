@@ -1,8 +1,9 @@
 import { SseEvent, SseParser } from '@omnilife/shared';
 
 /**
- * OpenAI 兼容上游客户端（D-005 / D-023 / D-028；配置来自环境变量 D-031）：
+ * OpenAI 兼容上游客户端（D-005 / D-023 / D-028 / D-053；配置来自环境变量 D-031）：
  * - 流式对话：POST {baseUrl}/chat/completions，stream: true，解析 SSE 的 choices[0].delta.content；
+ * - 非流式补全：POST {baseUrl}/chat/completions，stream: false，解析 choices[0].message.content；
  * 错误信息只含 HTTP 状态或通用描述，不回显 API Key 与上游原始响应体。
  */
 
@@ -15,6 +16,7 @@ export interface UpstreamMessage {
 
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 30_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
+export const DEFAULT_COMPLETE_TIMEOUT_MS = 30_000;
 export class UpstreamError extends Error {
   constructor(message: string) {
     super(message);
@@ -166,6 +168,104 @@ export async function* streamChatCompletion(options: StreamChatOptions): AsyncGe
     }
   } finally {
     if (timer) clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onUserAbort);
+  }
+}
+
+export interface CompleteChatOptions {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  messages: UpstreamMessage[];
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  maxTokens?: number;
+  temperature?: number;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * 非流式补全（D-053）：供记忆提炼、摘要、标题等内部任务使用。
+ * 总超时默认 30 秒；客户端中止抛 ChatAbortedError；失败只抛脱敏的 UpstreamError。
+ */
+export async function completeChatCompletion(options: CompleteChatOptions): Promise<string> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_COMPLETE_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  const controller = new AbortController();
+  let abortReason: 'user' | 'timeout' | null = null;
+  const abortWith = (reason: 'user' | 'timeout'): void => {
+    if (abortReason === null) abortReason = reason;
+    controller.abort();
+  };
+  const onUserAbort = () => abortWith('user');
+  if (options.signal?.aborted) abortWith('user');
+  else options.signal?.addEventListener('abort', onUserAbort, { once: true });
+  const timer = setTimeout(() => abortWith('timeout'), timeoutMs);
+
+  try {
+    const body: Record<string, unknown> = {
+      model: options.model,
+      messages: options.messages,
+      stream: false,
+    };
+    if (options.maxTokens !== undefined) body.max_tokens = options.maxTokens;
+    if (options.temperature !== undefined) body.temperature = options.temperature;
+
+    let res: Response;
+    try {
+      res = await fetchImpl(chatCompletionsUrl(options.baseUrl), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json',
+          authorization: `Bearer ${options.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch {
+      if (abortReason === 'user') throw new ChatAbortedError();
+      if (abortReason === 'timeout') throw new UpstreamError('模型服务响应超时');
+      throw new UpstreamError('无法连接模型服务');
+    }
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new UpstreamError(`模型服务返回错误（HTTP ${res.status}）`);
+    }
+
+    let raw: string;
+    try {
+      raw = await res.text();
+    } catch {
+      if (abortReason === 'user') throw new ChatAbortedError();
+      if (abortReason === 'timeout') throw new UpstreamError('模型服务响应超时');
+      throw new UpstreamError('模型服务连接中断');
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new UpstreamError('模型服务返回的数据无法解析');
+    }
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new UpstreamError('模型服务返回的数据无法解析');
+    }
+    const record = parsed as { error?: unknown; choices?: unknown };
+    if (record.error) throw new UpstreamError('模型服务返回错误');
+    if (!Array.isArray(record.choices) || record.choices.length === 0) {
+      throw new UpstreamError('模型服务未返回内容');
+    }
+    const first = record.choices[0] as { message?: { content?: unknown } } | null;
+    const content = first?.message?.content;
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      throw new UpstreamError('模型服务未返回内容');
+    }
+    return content.trim();
+  } finally {
+    clearTimeout(timer);
     options.signal?.removeEventListener('abort', onUserAbort);
   }
 }

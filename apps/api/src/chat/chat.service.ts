@@ -5,6 +5,7 @@ import { AppConfig } from '../config';
 import { buildSystemPrompt } from '../agents/agent-context';
 import { MemoryService } from '../memory/memory.service';
 import { ErrorCodes, internalError, modelNotConfigured, notFound, validationError } from '../errors';
+import { AiGateway } from '../gateway/ai-gateway';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import { trimHistoryToBudget } from './context-budget';
@@ -15,7 +16,7 @@ import {
   validateConversationTitle,
   validateMessageContent,
 } from './chat-input';
-import { ChatAbortedError, streamChatCompletion, UpstreamError } from './upstream';
+import { ChatAbortedError, UpstreamError } from './upstream';
 import { acquireGenerationLock } from './generation-lock';
 
 export interface ConversationAgentView {
@@ -86,6 +87,7 @@ export class ChatService {
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly memory: MemoryService,
+    private readonly gateway: AiGateway,
   ) {}
 
   /** 模型服务是否已通过环境变量配置（D-031）；只返回布尔值，不暴露配置内容。 */
@@ -266,10 +268,7 @@ export class ChatService {
       let upstreamFailure: { code: string; message: string } | null = null;
       let aborted = signal.aborted;
       try {
-        for await (const delta of streamChatCompletion({
-          baseUrl: runtime.baseUrl,
-          apiKey: runtime.apiKey,
-          model: runtime.model,
+        for await (const delta of this.gateway.streamChat({
           messages: [
             { role: 'system', content: systemPrompt },
             ...budgetedHistory.map((message) => ({ role: message.role, content: message.content })),

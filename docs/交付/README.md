@@ -34,3 +34,4 @@
 | CR-20261230-agent-runtime-design | Agent 平台与记忆系统设计（复刻 openclaw-workspace 能力） | CR | done | 2026-12-30 | [CR-20261230-agent-runtime-design.md](CR-20261230-agent-runtime-design.md) |
 | REQ-20261230-agent-persona | P1 助手人格与多助手对话（7 助手种子、会话归属、上下文装配、界面选择器） | REQ | done | 2026-12-30 | [REQ-20261230-agent-persona.md](REQ-20261230-agent-persona.md) |
 | REQ-20261230-memory-context | P2 第一批：分层记忆存储与检索注入、上下文预算裁剪 | REQ | done | 2026-12-30 | [REQ-20261230-memory-context.md](REQ-20261230-memory-context.md) |
+| REQ-20261230-ai-gateway | P2 第二批：AI 网关收口与主备模型回退 | REQ | done | 2026-12-30 | [REQ-20261230-ai-gateway.md](REQ-20261230-ai-gateway.md) |

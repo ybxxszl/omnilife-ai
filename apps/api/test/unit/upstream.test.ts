@@ -5,6 +5,7 @@ import {
   ChatAbortedError,
   UpstreamError,
   chatCompletionsUrl,
+  completeChatCompletion,
   streamChatCompletion,
 } from '../../src/chat/upstream';
 
@@ -217,6 +218,138 @@ test('连接失败（非中止非超时）：抛出 UpstreamError（无法连接
   };
   await assert.rejects(
     collect(streamChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl })),
+    (error: unknown) =>
+      error instanceof UpstreamError &&
+      error.message === '无法连接模型服务' &&
+      !error.message.includes('ECONNREFUSED'),
+  );
+});
+
+test('非流式补全：请求形状正确（Bearer Key、stream:false、可选 max_tokens/temperature 仅在传入时携带）并返回去空白后的内容', async () => {
+  let capturedUrl = '';
+  let capturedInit: RequestInit | undefined;
+  const fetchImpl: typeof fetch = async (input, init) => {
+    capturedUrl = String(input);
+    capturedInit = init;
+    return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '  提炼结果  ' } }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const messages = [
+    { role: 'system' as const, content: '你是提炼助手' },
+    { role: 'user' as const, content: '提炼这段对话' },
+  ];
+
+  const content = await completeChatCompletion({ ...BASE, messages, fetchImpl });
+  assert.equal(content, '提炼结果');
+  assert.equal(capturedUrl, 'https://api.example.com/v1/chat/completions');
+  assert.equal(capturedInit?.method, 'POST');
+  const headers = capturedInit?.headers as Record<string, string>;
+  assert.equal(headers.authorization, 'Bearer sk-secret-key');
+  assert.equal(headers['content-type'], 'application/json');
+  assert.equal(headers.accept, 'application/json');
+  const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
+  assert.equal(body.model, 'test-model');
+  assert.equal(body.stream, false);
+  assert.deepEqual(body.messages, messages);
+  assert.deepEqual(Object.keys(body).sort(), ['messages', 'model', 'stream']);
+
+  let optionalBody: Record<string, unknown> = {};
+  const withOptional: typeof fetch = async (_input, init) => {
+    optionalBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  assert.equal(
+    await completeChatCompletion({ ...BASE, messages, maxTokens: 256, temperature: 0.2, fetchImpl: withOptional }),
+    'ok',
+  );
+  assert.equal(optionalBody.max_tokens, 256);
+  assert.equal(optionalBody.temperature, 0.2);
+});
+
+test('非流式补全：非 2xx 抛出脱敏 UpstreamError（只含 HTTP 状态）', async () => {
+  const fetchImpl: typeof fetch = async () =>
+    new Response('{"error":"invalid api key sk-secret-key leaked-body"}', {
+      status: 500,
+      headers: { 'content-type': 'application/json' },
+    });
+  await assert.rejects(
+    completeChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl }),
+    (error: unknown) => {
+      assert.ok(error instanceof UpstreamError);
+      assert.equal(error.message, '模型服务返回错误（HTTP 500）');
+      assert.equal(error.message.includes('sk-secret-key'), false);
+      assert.equal(error.message.includes('leaked-body'), false);
+      return true;
+    },
+  );
+});
+
+test('非流式补全：非法 JSON、error 字段、无 choices、空内容均映射为脱敏 UpstreamError', async () => {
+  const respond = (raw: string, status = 200): typeof fetch => async () =>
+    new Response(raw, { status, headers: { 'content-type': 'application/json' } });
+
+  await assert.rejects(
+    completeChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl: respond('{not-json') }),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务返回的数据无法解析',
+  );
+  await assert.rejects(
+    completeChatCompletion({
+      ...BASE,
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchImpl: respond('{"error":{"message":"secret upstream detail"}}'),
+    }),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务返回错误',
+  );
+  await assert.rejects(
+    completeChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl: respond('{"choices":[]}') }),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务未返回内容',
+  );
+  await assert.rejects(
+    completeChatCompletion({
+      ...BASE,
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchImpl: respond('{"choices":[{"message":{"content":"   "}}]}'),
+    }),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务未返回内容',
+  );
+});
+
+test('非流式补全：总超时抛出 UpstreamError（响应超时）', async () => {
+  const fetchImpl: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  await assert.rejects(
+    completeChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], timeoutMs: 20, fetchImpl }),
+    (error: unknown) => error instanceof UpstreamError && error.message === '模型服务响应超时',
+  );
+});
+
+test('非流式补全：客户端中止抛出 ChatAbortedError；连接失败抛出 UpstreamError（无法连接模型服务）', async () => {
+  const fetchImpl: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  const controller = new AbortController();
+  const pending = completeChatCompletion({
+    ...BASE,
+    messages: [{ role: 'user', content: 'hi' }],
+    signal: controller.signal,
+    fetchImpl,
+  });
+  controller.abort();
+  await assert.rejects(pending, ChatAbortedError);
+
+  const refusing: typeof fetch = async () => {
+    throw new Error('ECONNREFUSED 127.0.0.1:1');
+  };
+  await assert.rejects(
+    completeChatCompletion({ ...BASE, messages: [{ role: 'user', content: 'hi' }], fetchImpl: refusing }),
     (error: unknown) =>
       error instanceof UpstreamError &&
       error.message === '无法连接模型服务' &&

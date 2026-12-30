@@ -52,6 +52,9 @@ function runMain(overrides: Record<string, string | undefined> = {}): {
     MODEL_BASE_URL: '',
     MODEL_API_KEY: '',
     MODEL_NAME: '',
+    MODEL_FALLBACK_BASE_URL: '',
+    MODEL_FALLBACK_API_KEY: '',
+    MODEL_FALLBACK_NAME: '',
   };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete env[key];
@@ -98,6 +101,9 @@ test('进程级启动：MODEL_* 全空可正常启动并等待 /api/health 通�
       MODEL_BASE_URL: '',
       MODEL_API_KEY: '',
       MODEL_NAME: '',
+      MODEL_FALLBACK_BASE_URL: '',
+      MODEL_FALLBACK_API_KEY: '',
+      MODEL_FALLBACK_NAME: '',
       // 旧主密钥键不再读取：非法残留不应阻止启动
       MODEL_KEY_ENCRYPTION_KEY: 'not-base64-key-@@@-legacy',
     },
@@ -145,6 +151,39 @@ test('进程级启动失败：MODEL_* 部分缺失或格式非法时非零退出
   assert.equal(invalidBase.status, 1);
   assert.match(invalidBase.output, /MODEL_BASE_URL 格式非法/);
   assert.equal(invalidBase.output.includes('pass-startup'), false, '启动输出不得回显 MODEL_BASE_URL 取值');
+});
+
+test('进程级启动失败：备用模型单独配置、部分缺失或格式非法时非零退出且不回显取值', () => {
+  const fallbackOnlyValue = 'sk-fallback-startup-secret-1';
+  const fallbackOnly = runMain({
+    MODEL_FALLBACK_BASE_URL: 'https://api.example.com/v1',
+    MODEL_FALLBACK_API_KEY: fallbackOnlyValue,
+    MODEL_FALLBACK_NAME: 'fallback-model',
+  });
+  assert.equal(fallbackOnly.status, 1);
+  assert.match(fallbackOnly.output, /MODEL_FALLBACK_\* 不能单独配置/);
+  assert.equal(fallbackOnly.output.includes(fallbackOnlyValue), false, '启动输出不得回显备用模型 Key');
+
+  const partialFallback = runMain({
+    MODEL_BASE_URL: 'https://api.example.com/v1',
+    MODEL_API_KEY: 'sk-primary-startup',
+    MODEL_NAME: 'primary-model',
+    MODEL_FALLBACK_BASE_URL: 'https://fallback.example.com/v1',
+    MODEL_FALLBACK_NAME: 'fallback-model',
+  });
+  assert.equal(partialFallback.status, 1);
+  assert.match(partialFallback.output, /MODEL_FALLBACK_API_KEY 缺失/);
+
+  const badFallback = runMain({
+    MODEL_BASE_URL: 'https://api.example.com/v1',
+    MODEL_API_KEY: 'sk-primary-startup',
+    MODEL_NAME: 'primary-model',
+    MODEL_FALLBACK_BASE_URL: 'ftp://bad',
+    MODEL_FALLBACK_API_KEY: 'sk-fb',
+    MODEL_FALLBACK_NAME: 'fallback-model',
+  });
+  assert.equal(badFallback.status, 1);
+  assert.match(badFallback.output, /MODEL_FALLBACK_BASE_URL 格式非法/);
 });
 
 test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {

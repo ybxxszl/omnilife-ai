@@ -52,6 +52,9 @@ const EMPTY_MODEL_ENV: Record<string, string> = {
   MODEL_BASE_URL: '',
   MODEL_API_KEY: '',
   MODEL_NAME: '',
+  MODEL_FALLBACK_BASE_URL: '',
+  MODEL_FALLBACK_API_KEY: '',
+  MODEL_FALLBACK_NAME: '',
 };
 
 test('场景 1（种子与幂等）：启动后 7 个助手、main 默认、画像存在；重复启动不重复创建不覆盖修改；空人格占位被补齐', async () => {
@@ -272,6 +275,9 @@ test('场景 4（上下文装配）：不同助手的系统消息人格不同，
     MODEL_BASE_URL: upstream.baseUrl,
     MODEL_API_KEY: 'sk-agent-test-secret',
     MODEL_NAME: 'agent-test-model',
+    MODEL_FALLBACK_BASE_URL: '',
+    MODEL_FALLBACK_API_KEY: '',
+    MODEL_FALLBACK_NAME: '',
   });
   try {
     const login = await loginAsAdmin(ctx);

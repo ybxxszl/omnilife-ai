@@ -51,6 +51,9 @@ const EMPTY_MODEL_ENV: Record<string, string> = {
   MODEL_BASE_URL: '',
   MODEL_API_KEY: '',
   MODEL_NAME: '',
+  MODEL_FALLBACK_BASE_URL: '',
+  MODEL_FALLBACK_API_KEY: '',
+  MODEL_FALLBACK_NAME: '',
 };
 
 async function expectError(res: Response, status: number, code: string): Promise<void> {
@@ -487,6 +490,9 @@ test('场景 4（检索注入与隔离）：私有+共享注入并带来源标�
     MODEL_BASE_URL: upstream.baseUrl,
     MODEL_API_KEY: 'sk-memory-test-secret',
     MODEL_NAME: 'memory-test-model',
+    MODEL_FALLBACK_BASE_URL: '',
+    MODEL_FALLBACK_API_KEY: '',
+    MODEL_FALLBACK_NAME: '',
   });
   try {
     const login = await loginAsAdmin(ctx);
@@ -628,6 +634,9 @@ test('场景 5（上下文预算）：历史超预算裁剪并注明省略条数
     MODEL_BASE_URL: upstream.baseUrl,
     MODEL_API_KEY: 'sk-budget-test-secret',
     MODEL_NAME: 'budget-test-model',
+    MODEL_FALLBACK_BASE_URL: '',
+    MODEL_FALLBACK_API_KEY: '',
+    MODEL_FALLBACK_NAME: '',
     CONTEXT_HISTORY_BUDGET_CHARS: '30',
     CONTEXT_MEMORY_BUDGET_CHARS: '0',
   });

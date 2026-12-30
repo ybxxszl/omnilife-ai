@@ -49,6 +49,7 @@ test('MODEL_* 三项齐全时解析为 modelSettings 并规范化；全空视为
     baseUrl: 'https://api.example.com/v1',
     apiKey: 'sk-config-secret',
     model: 'gpt-4o-mini',
+    fallback: null,
   });
   // 全空（缺失或空串/空白）视为未配置
   assert.equal(loadConfig({ ...baseEnv, MODEL_BASE_URL: '', MODEL_API_KEY: '   ', MODEL_NAME: undefined }).modelSettings, null);

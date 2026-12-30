@@ -1,0 +1,105 @@
+import { Inject, Injectable } from '@nestjs/common';
+
+import { AppConfig } from '../config';
+import { modelNotConfigured } from '../errors';
+import { APP_CONFIG } from '../tokens';
+import {
+  ChatAbortedError,
+  UpstreamError,
+  UpstreamMessage,
+  completeChatCompletion,
+  streamChatCompletion,
+} from '../chat/upstream';
+
+/**
+ * AI 网关（D-053）：内部唯一的模型调用入口，统一处理模型配置解析、主备回退与错误脱敏。
+ * - streamChat：流式对话；主模型在产出首段增量前失败且配置了备用模型时回退备用一次；
+ *   已产出增量后不回退（避免重复输出）；调用方中止（ChatAbortedError）不回退。
+ * - complete：非流式补全（记忆提炼、摘要等内部任务）；主模型失败且配置了备用模型时回退一次。
+ * 未配置模型抛 MODEL_NOT_CONFIGURED；两套模型都失败抛最后的 UpstreamError（信息已脱敏）。
+ */
+
+export interface GatewayStreamChatOptions {
+  messages: UpstreamMessage[];
+  signal?: AbortSignal;
+  firstByteTimeoutMs?: number;
+  idleTimeoutMs?: number;
+}
+
+export interface GatewayCompleteOptions {
+  messages: UpstreamMessage[];
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  maxTokens?: number;
+  temperature?: number;
+}
+
+@Injectable()
+export class AiGateway {
+  constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
+
+  /** 是否已配置主模型（只返回布尔值，不暴露配置内容）。 */
+  isConfigured(): boolean {
+    return this.config.modelSettings !== null;
+  }
+
+  async *streamChat(options: GatewayStreamChatOptions): AsyncGenerator<string, void, void> {
+    const settings = this.config.modelSettings;
+    if (!settings) throw modelNotConfigured();
+    const endpoints = settings.fallback ? [settings, settings.fallback] : [settings];
+
+    let lastError: UpstreamError | null = null;
+    for (const endpoint of endpoints) {
+      let yielded = false;
+      try {
+        for await (const delta of streamChatCompletion({
+          baseUrl: endpoint.baseUrl,
+          apiKey: endpoint.apiKey,
+          model: endpoint.model,
+          messages: options.messages,
+          signal: options.signal,
+          firstByteTimeoutMs: options.firstByteTimeoutMs,
+          idleTimeoutMs: options.idleTimeoutMs,
+        })) {
+          yielded = true;
+          yield delta;
+        }
+        return;
+      } catch (error) {
+        if (error instanceof ChatAbortedError) throw error;
+        if (!(error instanceof UpstreamError)) throw error;
+        lastError = error;
+        // 已产出增量后不回退，避免把两段回复拼在一起；未产出且还有备用时继续尝试下一个
+        if (yielded) throw error;
+      }
+    }
+    throw lastError ?? new UpstreamError('模型服务调用失败');
+  }
+
+  async complete(options: GatewayCompleteOptions): Promise<string> {
+    const settings = this.config.modelSettings;
+    if (!settings) throw modelNotConfigured();
+    const endpoints = settings.fallback ? [settings, settings.fallback] : [settings];
+
+    let lastError: UpstreamError | null = null;
+    for (const endpoint of endpoints) {
+      try {
+        return await completeChatCompletion({
+          baseUrl: endpoint.baseUrl,
+          apiKey: endpoint.apiKey,
+          model: endpoint.model,
+          messages: options.messages,
+          signal: options.signal,
+          timeoutMs: options.timeoutMs,
+          maxTokens: options.maxTokens,
+          temperature: options.temperature,
+        });
+      } catch (error) {
+        if (error instanceof ChatAbortedError) throw error;
+        if (!(error instanceof UpstreamError)) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError ?? new UpstreamError('模型服务调用失败');
+  }
+}
