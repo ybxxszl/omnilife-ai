@@ -3,9 +3,11 @@ import { Agent, Conversation, Message, Prisma } from '@prisma/client';
 
 import { AppConfig } from '../config';
 import { buildSystemPrompt } from '../agents/agent-context';
+import { MemoryService } from '../memory/memory.service';
 import { ErrorCodes, internalError, modelNotConfigured, notFound, validationError } from '../errors';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
+import { trimHistoryToBudget } from './context-budget';
 import {
   DEFAULT_CONVERSATION_TITLE,
   deriveConversationTitle,
@@ -83,6 +85,7 @@ export class ChatService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly memory: MemoryService,
   ) {}
 
   /** 模型服务是否已通过环境变量配置（D-031）；只返回布尔值，不暴露配置内容。 */
@@ -234,11 +237,27 @@ export class ChatService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { role: true, content: true },
       });
-      // 上下文由服务端装配（REQ-20261230-agent-persona）：系统消息置于历史消息之前
-      const profile = await this.prisma.userProfile.findUnique({ where: { workspaceId } });
+      // 上下文由服务端装配（REQ-20261230-agent-persona / REQ-20261230-memory-context）：
+      // 系统消息置于历史消息之前；记忆按「当前助手私有 + 共享」检索并带来源标注注入；
+      // 历史消息按字符预算从旧到新裁剪，当前用户消息始终保留（D-052）
+      const [profile, memorySection] = await Promise.all([
+        this.prisma.userProfile.findUnique({ where: { workspaceId } }),
+        this.memory.buildMemoryContext({
+          workspaceId,
+          agentId: conversation.agentId,
+          query: content,
+          budgetChars: this.config.contextMemoryBudgetChars,
+        }),
+      ]);
+      const { messages: budgetedHistory, omitted } = trimHistoryToBudget(
+        history,
+        this.config.contextHistoryBudgetChars,
+      );
       const systemPrompt = buildSystemPrompt({
         agent: conversation.agent,
         profile: profile?.content ?? '',
+        memory: memorySection,
+        omittedMessages: omitted,
       });
 
       handlers.start();
@@ -253,7 +272,7 @@ export class ChatService {
           model: runtime.model,
           messages: [
             { role: 'system', content: systemPrompt },
-            ...history.map((message) => ({ role: message.role, content: message.content })),
+            ...budgetedHistory.map((message) => ({ role: message.role, content: message.content })),
           ],
           signal,
         })) {

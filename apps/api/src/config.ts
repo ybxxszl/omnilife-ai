@@ -8,6 +8,9 @@ export interface AppConfig {
   trustProxy: boolean;
   loginRateLimitMax: number;
   loginRateLimitWindowSec: number;
+  /** 上下文预算（D-052）：记忆分区与历史消息的字符预算；0 表示关闭记忆注入 / 仅保留最新一条消息。 */
+  contextMemoryBudgetChars: number;
+  contextHistoryBudgetChars: number;
   /** 模型服务配置（D-031）：来自 MODEL_* 环境变量，null 表示未配置。 */
   modelSettings: ModelSettings | null;
   adminUsername?: string;
@@ -21,6 +24,9 @@ const DEFAULT_COOKIE_SECURE = 'true';
 const DEFAULT_TRUST_PROXY = 'false';
 const DEFAULT_LOGIN_RATE_LIMIT_MAX = '10';
 const DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SEC = '900';
+const DEFAULT_CONTEXT_MEMORY_BUDGET_CHARS = '4000';
+const DEFAULT_CONTEXT_HISTORY_BUDGET_CHARS = '12000';
+const CONTEXT_BUDGET_MAX = 500000;
 
 function parseBoolean(name: string, raw: string): boolean {
   if (raw === 'true') return true;
@@ -37,6 +43,17 @@ function parsePositiveInt(name: string, raw: string, max?: number): number {
     throw new ConfigError(
       max === undefined ? `${name} 必须为正整数` : `${name} 必须为 1–${max} 的正整数`,
     );
+  }
+  return value;
+}
+
+function parseNonNegativeInt(name: string, raw: string, max: number): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`${name} 必须为 0–${max} 的整数`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0 || value > max) {
+    throw new ConfigError(`${name} 必须为 0–${max} 的整数`);
   }
   return value;
 }
@@ -91,6 +108,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     loginRateLimitWindowSec: parsePositiveInt(
       'LOGIN_RATE_LIMIT_WINDOW_SEC',
       env.LOGIN_RATE_LIMIT_WINDOW_SEC ?? DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SEC,
+    ),
+    contextMemoryBudgetChars: parseNonNegativeInt(
+      'CONTEXT_MEMORY_BUDGET_CHARS',
+      env.CONTEXT_MEMORY_BUDGET_CHARS ?? DEFAULT_CONTEXT_MEMORY_BUDGET_CHARS,
+      CONTEXT_BUDGET_MAX,
+    ),
+    contextHistoryBudgetChars: parseNonNegativeInt(
+      'CONTEXT_HISTORY_BUDGET_CHARS',
+      env.CONTEXT_HISTORY_BUDGET_CHARS ?? DEFAULT_CONTEXT_HISTORY_BUDGET_CHARS,
+      CONTEXT_BUDGET_MAX,
     ),
     modelSettings: parseModelSettingsOrThrow(env),
     adminUsername: env.ADMIN_USERNAME,

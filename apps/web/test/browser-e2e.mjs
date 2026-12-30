@@ -413,7 +413,13 @@ async function main() {
   assert.equal(await cdp.evaluate('document.querySelector(".nav-trigger").getAttribute("aria-expanded")'), 'true');
   assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '关闭对话', '初始焦点应在关闭按钮');
   assert.equal(await cdp.evaluate('getComputedStyle(document.body).overflow'), 'hidden', '打开抽屉应锁背景滚动');
-  await cdp.waitFor('!!document.querySelector(".chat-side-empty") || !!document.querySelector(".conv-list")', 10_000, '会话列表加载');
+  // 等会话列表真正加载完（加载中与空列表都渲染 .chat-side-empty，需按文案区分），否则主区可能在
+  // 加载态（无按钮）与空态（多一个「新建会话」.btn）之间切换，导致下面计算的最后可聚焦元素错位
+  await cdp.waitFor(
+    'document.querySelector(".chat-side-empty")?.textContent?.includes("还没有会话") || !!document.querySelector(".conv-list")',
+    10_000,
+    '会话列表加载',
+  );
 
   // 3. 焦点圈闭：从第一个可聚焦元素 Shift+Tab 到最后一个，再 Tab 回到第一个（断言具体元素）
   const focusables = await cdp.evaluate(`(() => {

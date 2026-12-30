@@ -32,6 +32,9 @@ services:
       MODEL_BASE_URL: ${MODEL_BASE_URL:-}
       MODEL_API_KEY: ${MODEL_API_KEY:-}
       MODEL_NAME: ${MODEL_NAME:-}
+      # 上下文预算（D-052）：记忆分区与历史消息字符预算；0 表示关闭
+      CONTEXT_MEMORY_BUDGET_CHARS: ${CONTEXT_MEMORY_BUDGET_CHARS:-4000}
+      CONTEXT_HISTORY_BUDGET_CHARS: ${CONTEXT_HISTORY_BUDGET_CHARS:-12000}
     depends_on:
       db:
         condition: service_healthy

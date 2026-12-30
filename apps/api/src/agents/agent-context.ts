@@ -1,7 +1,7 @@
 /**
- * 上下文装配（Agent平台设计「上下文装配」，REQ-20261230-agent-persona）：
- * 固定顺序：平台规则 → 助手人格（定位/IDENTITY/SOUL）→ 用户画像 → 助手规则。
- * 只由服务端装配；空段不输出空标题。记忆、技能目录与预算裁剪在 P2 接入。
+ * 上下文装配（Agent平台设计「上下文装配」，REQ-20261230-agent-persona / REQ-20261230-memory-context）：
+ * 固定顺序：平台规则 → 助手人格（定位/IDENTITY/SOUL）→ 用户画像 → 助手规则 → 记忆。
+ * 只由服务端装配；空段不输出空标题。技能目录在 P3 接入。
  */
 
 export interface AgentPersona {
@@ -25,6 +25,10 @@ export const PLATFORM_RULES = `你是 OmniLife AI 个人空间中的助手。以
 export interface BuildSystemPromptInput {
   agent: AgentPersona;
   profile: string | null | undefined;
+  /** 已装配好的 `# 记忆` 分区（含标题与来源标注）；空串/缺省不输出。 */
+  memory?: string | null;
+  /** 因历史预算被省略的早期消息条数；大于 0 时在末尾注明。 */
+  omittedMessages?: number;
 }
 
 export function buildSystemPrompt(input: BuildSystemPromptInput): string {
@@ -45,6 +49,14 @@ export function buildSystemPrompt(input: BuildSystemPromptInput): string {
 
   const rules = agent.rules.trim();
   if (rules) sections.push(`# 助手规则\n\n${rules}`);
+
+  const memory = (input.memory ?? '').trim();
+  if (memory) sections.push(memory);
+
+  const omitted = input.omittedMessages ?? 0;
+  if (omitted > 0) {
+    sections.push(`# 上下文提示\n\n较早的 ${omitted} 条消息因长度预算未包含在本轮上下文中。`);
+  }
 
   return sections.join('\n\n');
 }

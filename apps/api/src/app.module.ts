@@ -14,6 +14,8 @@ import { PrismaLoginRateLimiter } from './auth/prisma-rate-limiter';
 import { ChatController } from './chat/chat.controller';
 import { ChatService } from './chat/chat.service';
 import { HealthController } from './health.controller';
+import { MemoryController } from './memory/memory.controller';
+import { MemoryService } from './memory/memory.service';
 import { PrismaService } from './prisma.service';
 import { APP_CONFIG, DUMMY_HASH, LOGIN_RATE_LIMITER, PASSWORD_HASHER } from './tokens';
 import { WorkspaceController } from './workspace.controller';
@@ -36,6 +38,7 @@ export class AppModule {
         WorkspaceController,
         ChatController,
         AgentController,
+        MemoryController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: deps.config },
@@ -55,6 +58,7 @@ export class AppModule {
         AuthService,
         ChatService,
         AgentService,
+        MemoryService,
         OriginGuard,
         AuthGuard,
         // 顺序：先 Origin/CSRF 校验，再鉴权（默认拒绝）

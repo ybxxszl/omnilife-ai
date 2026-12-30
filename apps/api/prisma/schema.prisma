@@ -2,6 +2,7 @@
 // 约定：全库最多 1 个 Workspace（主键固定 "personal"）+ 1 个 User；域二业务表必须含必填 workspaceId 外键（D-017）。
 // 域二「AI 对话中心」：Conversation、Message（REQ-20261228-chat-hub）；模型服务配置来自环境变量（D-031，不入库）。
 // 生成锁为 Conversation.generatingAt（D-039）；登录节流状态存 LoginThrottle 表（D-039，多实例共享数据库时互通）。
+// 助手运行时（D-044 / D-045 / D-051）：Agent、UserProfile（REQ-20261230-agent-persona）；记忆文档/条目/日记/知识库页面（REQ-20261230-memory-context）。
 
 generator client {
   provider = "prisma-client-js"
@@ -13,14 +14,18 @@ datasource db {
 }
 
 model Workspace {
-  id            String         @id
-  name          String         @default("个人空间")
-  createdAt     DateTime       @default(now())
-  user          User?
-  agents        Agent[]
-  userProfile   UserProfile?
-  conversations Conversation[]
-  messages      Message[]
+  id              String          @id
+  name            String          @default("个人空间")
+  createdAt       DateTime        @default(now())
+  user            User?
+  agents          Agent[]
+  userProfile     UserProfile?
+  conversations   Conversation[]
+  messages        Message[]
+  memoryDocuments MemoryDocument[]
+  memoryEntries   MemoryEntry[]
+  dailyNotes      DailyNote[]
+  knowledgePages  KnowledgePage[]
 }
 
 /// 助手（D-044 / D-046）：空间内数据实体，人格分段存储；会话归属助手且创建后不可变
@@ -40,8 +45,11 @@ model Agent {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  conversations Conversation[]
+  workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversations   Conversation[]
+  memoryDocuments MemoryDocument[]
+  memoryEntries   MemoryEntry[]
+  dailyNotes      DailyNote[]
 
   @@unique([workspaceId, slug])
   @@index([workspaceId, sortOrder])
@@ -126,4 +134,113 @@ model Message {
 
   @@index([conversationId, createdAt])
   @@index([workspaceId])
+}
+
+/// 记忆文档（D-045 / D-051）：长期记忆与共享记忆原文；agentId 为空表示共享（全助手可见）
+enum MemoryDocumentKind {
+  memory
+  shared
+}
+
+model MemoryDocument {
+  id          String             @id @default(uuid())
+  workspaceId String
+  agentId     String?
+  kind        MemoryDocumentKind
+  title       String
+  content     String
+  /// 导入幂等键（同空间唯一；空值不参与唯一约束）
+  sourceKey   String?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agent     Agent?    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, sourceKey])
+  @@index([workspaceId, agentId, kind])
+}
+
+/// 记忆条目（D-045 / D-051）：精炼事实、偏好、教训、决定；agentId 为空且 privacyTier=shared 为共享
+enum MemoryEntryKind {
+  fact
+  preference
+  lesson
+  decision
+}
+
+enum MemoryPrivacyTier {
+  private
+  shared
+}
+
+enum MemoryEntrySource {
+  manual
+  conversation
+  task
+  import
+}
+
+enum MemoryEntryStatus {
+  active
+  archived
+  superseded
+}
+
+model MemoryEntry {
+  id           String             @id @default(uuid())
+  workspaceId  String
+  agentId      String?
+  kind         MemoryEntryKind
+  content      String
+  tags         String[]           @default([])
+  privacyTier  MemoryPrivacyTier  @default(private)
+  source       MemoryEntrySource  @default(manual)
+  sourceRef    String?
+  confidence   Float              @default(1)
+  status       MemoryEntryStatus  @default(active)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agent     Agent?    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, agentId, status])
+  @@index([workspaceId, status, updatedAt])
+}
+
+/// 每日日记（D-045 / D-051）：按助手 + 日期（Asia/Shanghai，YYYY-MM-DD）唯一；只追加不整篇覆盖
+model DailyNote {
+  id          String   @id @default(uuid())
+  workspaceId String
+  agentId     String
+  date        String
+  content     String   @default("")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agent     Agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, agentId, date])
+}
+
+/// 知识库页面（D-045 / D-051）：带出处的结构化知识；本批只建表与检索，写入与导入在后续批次
+model KnowledgePage {
+  id          String   @id @default(uuid())
+  workspaceId String
+  pageType    String
+  title       String
+  tags        String[] @default([])
+  status      String   @default("active")
+  body        String
+  sourceIds   String[] @default([])
+  sourceKey   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, sourceKey])
+  @@index([workspaceId, pageType])
 }
