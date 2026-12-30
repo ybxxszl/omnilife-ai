@@ -30,6 +30,15 @@ export function validateMessageContent(value: unknown): string | null {
   return trimmed;
 }
 
+/** 助手 ID（REQ-20261230-agent-persona）：去首尾空白后 1–100 字符，无控制字符；不校验 UUID 形态，由归属查询判定存在性。 */
+export function validateAgentId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > 100) return null;
+  if (CONTROL_CHARS.test(trimmed)) return null;
+  return trimmed;
+}
+
 /** 首条用户消息自动标题（D-026）：按字符（Unicode 码点）取去空白后前 20 个字符。 */
 export function deriveConversationTitle(content: string): string {
   return Array.from(content.trim()).slice(0, TITLE_AUTO_LENGTH).join('');

@@ -437,17 +437,22 @@ test('场景 4 + 5：已配置模型——status true（需登录）、旧接口
     assert.equal(done.conversation.title, '帮我写一段问候语');
     assert.equal(done.conversation.id, conversation.id);
 
-    // 上游请求形状：Bearer 明文 Key（仅内存）、model、stream:true、仅现有历史消息
+    // 上游请求形状：Bearer 明文 Key（仅内存）、model、stream:true、系统上下文 + 历史消息
     const firstRequest = upstream.state.requests.at(-1);
     assert.ok(firstRequest);
     assert.equal(firstRequest.url, '/v1/chat/completions');
     assert.equal(firstRequest.method, 'POST');
     assert.equal(firstRequest.headers.authorization, `Bearer ${API_KEY}`);
-    assert.deepEqual(firstRequest.body, {
-      model: 'fake-model',
-      messages: [{ role: 'user', content: '帮我写一段问候语' }],
-      stream: true,
-    });
+    assert.equal(firstRequest.body?.model, 'fake-model');
+    assert.equal(firstRequest.body?.stream, true);
+    const firstMessages = firstRequest.body?.messages ?? [];
+    assert.equal(firstMessages[0]?.role, 'system');
+    assert.ok(firstMessages[0]?.content.includes('# 平台规则'));
+    assert.ok(firstMessages[0]?.content.includes('# 当前助手：豆沙包 🥟'));
+    assert.ok(firstMessages[0]?.content.includes('# 用户画像'));
+    assert.ok(firstMessages[0]?.content.includes('一不小心睡着了'));
+    assert.ok(firstMessages[0]?.content.includes('# 助手规则'));
+    assert.deepEqual(firstMessages.slice(1), [{ role: 'user', content: '帮我写一段问候语' }]);
 
     // 落库：user → assistant 顺序与内容
     res = await request(ctx, 'GET', `/conversations/${conversation.id}`, { cookie });
@@ -476,7 +481,10 @@ test('场景 4 + 5：已配置模型——status true（需登录）、旧接口
     const secondEvents = await readAll(res);
     assert.equal(secondEvents.at(-1)?.event, 'done');
     const secondRequest = upstream.state.requests.at(-1);
-    assert.deepEqual(secondRequest?.body?.messages, [
+    const secondMessages = secondRequest?.body?.messages ?? [];
+    assert.equal(secondMessages[0]?.role, 'system');
+    assert.equal(secondMessages[0]?.content, firstMessages[0]?.content);
+    assert.deepEqual(secondMessages.slice(1), [
       { role: 'user', content: '帮我写一段问候语' },
       { role: 'assistant', content: '你好，世界' },
       { role: 'user', content: '继续' },
@@ -857,8 +865,19 @@ test('场景 6 + 9：数据归属与越权——他空间会话/消息不可见�
 
     // 直接改库构造另一空间及其数据
     await ctx.prisma.workspace.create({ data: { id: 'other', name: '另一个空间' } });
+    const otherAgent = await ctx.prisma.agent.create({
+      data: {
+        workspaceId: 'other',
+        slug: 'main',
+        name: '别人的助手',
+        emoji: '🤖',
+        theme: '另一个空间的默认助手',
+        isDefault: true,
+        sortOrder: 0,
+      },
+    });
     const otherConversation = await ctx.prisma.conversation.create({
-      data: { workspaceId: 'other', title: '别人的秘密会话' },
+      data: { workspaceId: 'other', agentId: otherAgent.id, title: '别人的秘密会话' },
     });
     await ctx.prisma.message.create({
       data: { conversationId: otherConversation.id, workspaceId: 'other', role: 'user', content: '别人的秘密消息' },

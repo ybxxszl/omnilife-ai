@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   API_INTERNAL_URL,
+  fetchAgents,
   fetchChatStatus,
   fetchConversationDetail,
   fetchConversations,
@@ -73,6 +74,22 @@ test('模型状态查询失败时按未知处理，不显示误导性的未配�
   assert.equal(await fetchChatStatus(COOKIE, { fetchImpl: async () => jsonResponse({ modelConfigured: false }) }), false);
   assert.equal(await fetchChatStatus(COOKIE, { fetchImpl: async () => new Response('', { status: 500 }) }), null);
   assert.equal(await fetchChatStatus(COOKIE, { fetchImpl: async () => jsonResponse({}) }), null);
+});
+
+test('助手列表：成功返回数组，结构异常判为服务不可用，401 判为登录失效', async () => {
+  const agents = [{ id: 'a1', slug: 'main', name: '豆沙包', emoji: '🥟', theme: '通用助手', isDefault: true }];
+  assert.deepEqual(await fetchAgents(COOKIE, { fetchImpl: async () => jsonResponse({ agents }) }), {
+    ok: true,
+    data: agents,
+  });
+  assert.deepEqual(await fetchAgents(COOKIE, { fetchImpl: async () => jsonResponse({}) }), {
+    ok: false,
+    failure: 'unavailable',
+  });
+  assert.deepEqual(await fetchAgents(COOKIE, { fetchImpl: async () => new Response('', { status: 401 }) }), {
+    ok: false,
+    failure: 'unauthenticated',
+  });
 });
 
 test('会话列表与详情保留失败原因，成功时返回规范化数据', async () => {

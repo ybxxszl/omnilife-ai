@@ -17,8 +17,43 @@ model Workspace {
   name          String         @default("个人空间")
   createdAt     DateTime       @default(now())
   user          User?
+  agents        Agent[]
+  userProfile   UserProfile?
   conversations Conversation[]
   messages      Message[]
+}
+
+/// 助手（D-044 / D-046）：空间内数据实体，人格分段存储；会话归属助手且创建后不可变
+model Agent {
+  id          String   @id @default(uuid())
+  workspaceId String
+  slug        String
+  name        String
+  emoji       String
+  theme       String
+  identity    String   @default("")
+  soul        String   @default("")
+  rules       String   @default("")
+  isDefault   Boolean  @default(false)
+  enabled     Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace     Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+
+  @@unique([workspaceId, slug])
+  @@index([workspaceId, sortOrder])
+}
+
+/// 用户画像（全局唯一，跨助手共享，见记忆系统设计）
+model UserProfile {
+  workspaceId String   @id
+  content     String   @default("")
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 }
 
 model User {
@@ -53,6 +88,7 @@ enum MessageRole {
 model Conversation {
   id           String    @id @default(uuid())
   workspaceId  String
+  agentId      String
   title        String
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
@@ -60,9 +96,11 @@ model Conversation {
   generatingAt DateTime?
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agent     Agent     @relation(fields: [agentId], references: [id], onDelete: Restrict)
   messages  Message[]
 
   @@index([workspaceId, updatedAt])
+  @@index([workspaceId, agentId, updatedAt])
 }
 
 /// 登录失败节流（D-015 / D-019 / D-039）：按来源 IP 一行，窗口自首次尝试起算，多实例共享数据库时计数互通

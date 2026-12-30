@@ -4,6 +4,7 @@ import path from 'node:path';
 import { INestApplication } from '@nestjs/common';
 
 import { createApp, createDummyHash } from '../../src/bootstrap';
+import { ensureAgentsInitialized } from '../../src/agents/agent-init';
 import { AppConfig, loadConfig } from '../../src/config';
 import { PasswordHasher, createPasswordHasher } from '../../src/auth/password';
 import { PrismaService } from '../../src/prisma.service';
@@ -76,6 +77,7 @@ export async function startTestApp(
     const { ensureAdminInitialized } = await import('../../src/admin-init');
     await ensureAdminInitialized(prisma, config, hasher);
   }
+  await ensureAgentsInitialized(prisma);
 
   const dummyHash = await createDummyHash(hasher);
   const app = await createApp({ config, prisma, hasher, dummyHash });

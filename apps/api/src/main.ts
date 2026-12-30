@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 
 import { AdminInitError, ensureAdminInitialized } from './admin-init';
+import { ensureAgentsInitialized } from './agents/agent-init';
 import { createApp, createDummyHash } from './bootstrap';
 import { AppConfig, ConfigError, loadConfig } from './config';
 import { createPasswordHasher } from './auth/password';
@@ -30,6 +31,10 @@ async function main(): Promise<void> {
   try {
     const result = await ensureAdminInitialized(prisma, config, hasher);
     if (result.created) console.log('管理员初始化完成：已创建个人空间与管理员账号');
+    const agents = await ensureAgentsInitialized(prisma);
+    if (agents.created > 0 || agents.updated > 0) {
+      console.log(`助手初始化完成：新增 ${agents.created} 个、补齐 ${agents.updated} 个`);
+    }
   } catch (error) {
     if (error instanceof AdminInitError) {
       console.error(error.message);

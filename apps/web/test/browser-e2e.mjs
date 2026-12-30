@@ -522,6 +522,44 @@ async function main() {
   cdp.dialogAccept = false;
   assert.equal(await cdp.evaluate('document.body.innerText.includes("还没有会话")'), true, '空列表应给出提示');
 
+  // 8.5 助手选择器：7 个助手、默认选中 main；点击其他助手新建会话并切换人格上下文
+  await cdp.waitFor('document.querySelectorAll(".agent-chip").length === 7', 10_000, '助手选择器');
+  const chips = await cdp.evaluate(
+    `[...document.querySelectorAll('.agent-chip')].map((el) => ({ slug: el.dataset.agentSlug, name: el.textContent.trim(), pressed: el.getAttribute('aria-pressed') }))`,
+  );
+  assert.deepEqual(
+    chips.map((item) => item.slug),
+    ['main', 'coder', 'listener', 'lifer', 'worker', 'lover', 'seer'],
+    '助手选择器应按固定顺序展示 7 个助手',
+  );
+  assert.equal(chips.find((item) => item.slug === 'main')?.pressed, 'true', '无会话时默认选中 main 助手');
+  await cdp.click('.agent-chip[data-agent-slug="coder"]');
+  await cdp.waitFor(
+    'document.querySelector(".chat-agent-tag")?.textContent?.includes("代码助手") && document.querySelector(".conv-select")?.textContent?.includes("新会话")',
+    10_000,
+    '切换到代码助手并新建会话',
+  );
+  assert.equal(
+    await cdp.evaluate(`document.querySelector('.agent-chip[data-agent-slug="coder"]')?.getAttribute('aria-pressed')`),
+    'true',
+    '切换后代码助手应为选中态',
+  );
+  await cdp.click('.chat-input');
+  await cdp.typeText('助手切换测试');
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  await cdp.waitFor(
+    '[...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送")) && document.querySelector(".msg--assistant .msg-body")?.textContent?.includes("浏览器流式渲染完成")',
+    20_000,
+    '代码助手回复完成',
+  );
+  const agentRequest = fakeUpstream.requests.at(-1);
+  assert.equal(agentRequest.body.messages[0].role, 'system');
+  assert.ok(agentRequest.body.messages[0].content.includes('# 当前助手：代码助手 💻'));
+  assert.equal(agentRequest.body.messages[0].content.includes('豆沙包'), false);
+  assert.deepEqual(agentRequest.body.messages.slice(1), [{ role: 'user', content: '助手切换测试' }]);
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".conv-item").length'), 1, '切换助手新建会话，旧会话不残留');
+
   // 9. 窄屏视口：会话列表按钮不被主区覆盖（真实浏览器命中检查，防止响应式布局回归）
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 390, height: 844, deviceScaleFactor: 1, mobile: false,

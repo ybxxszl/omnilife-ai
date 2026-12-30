@@ -32,3 +32,4 @@
 | CR-20261229-docs-condense | 现行文档整理：结构重组、精简内容、提炼要点 | CR | done | 2026-12-29 | [CR-20261229-docs-condense.md](CR-20261229-docs-condense.md) |
 | CR-20261230-design-docs | 建立设计文档体系：产品原则、总体设计、风格设计与专项设计 | CR | done | 2026-12-30 | [CR-20261230-design-docs.md](CR-20261230-design-docs.md) |
 | CR-20261230-agent-runtime-design | Agent 平台与记忆系统设计（复刻 openclaw-workspace 能力） | CR | done | 2026-12-30 | [CR-20261230-agent-runtime-design.md](CR-20261230-agent-runtime-design.md) |
+| REQ-20261230-agent-persona | P1 助手人格与多助手对话（7 助手种子、会话归属、上下文装配、界面选择器） | REQ | done | 2026-12-30 | [REQ-20261230-agent-persona.md](REQ-20261230-agent-persona.md) |

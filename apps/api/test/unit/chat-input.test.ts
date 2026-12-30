@@ -6,6 +6,7 @@ import {
   TITLE_MAX_LENGTH,
   MESSAGE_MAX_LENGTH,
   deriveConversationTitle,
+  validateAgentId,
   validateConversationTitle,
   validateMessageContent,
 } from '../../src/chat/chat-input';
@@ -33,6 +34,14 @@ test('消息内容：去首尾空白后 1–8000 字符，保留换行与制表�
     'a\u007fb',
   ]) {
     assert.equal(validateMessageContent(value), null, `应拒绝：${JSON.stringify(value)?.slice(0, 30)}`);
+  }
+});
+
+test('助手 ID：去首尾空白后 1–100 字符，拒绝空串、非字符串与控制字符', () => {
+  assert.equal(validateAgentId('  agent-1  '), 'agent-1');
+  assert.equal(validateAgentId('a'.repeat(100)), 'a'.repeat(100));
+  for (const value of [undefined, null, 1, '', '   ', 'a'.repeat(101), 'a\nb', 'a\u0000b']) {
+    assert.equal(validateAgentId(value), null, `应拒绝：${JSON.stringify(value)?.slice(0, 30)}`);
   }
 });
 

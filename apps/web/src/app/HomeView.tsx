@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 
 import { BrandMark } from '@/components/BrandMark';
-import type { ChatMessage, ConversationSummary } from '@/lib/server-api';
+import type { AgentSummary, ChatMessage, ConversationSummary } from '@/lib/server-api';
 import { ChatDrawer } from './chat/ChatDrawer';
 import { LogoutButton } from './LogoutButton';
 
@@ -13,6 +13,8 @@ export interface HomeViewProps {
   workspace: { id: string; name: string };
   /** 模型服务是否已配置：null 表示未知（按已配置渲染）。 */
   modelConfigured: boolean | null;
+  /** 当前空间的启用助手（按排序）；用于对话抽屉的助手选择器。 */
+  agents: AgentSummary[];
   /** 初始是否展开对话抽屉（/chat 直达为 true；首页 / 为 false）。 */
   initialOpen: boolean;
   /** 会话列表与首条会话详情是否已由服务端预取。 */
@@ -26,6 +28,7 @@ export function HomeView({
   username,
   workspace,
   modelConfigured,
+  agents,
   initialOpen,
   initialLoaded,
   initialConversations,
@@ -192,6 +195,7 @@ export function HomeView({
           initialActiveId={snapshotUsable ? initialActiveId : null}
           initialMessages={snapshotUsable ? initialMessages : []}
           modelConfigured={modelConfigured}
+          agents={agents}
           onClose={closeChat}
         />
       ) : null}

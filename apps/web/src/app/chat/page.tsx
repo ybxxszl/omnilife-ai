@@ -5,6 +5,7 @@ import { HomeView } from '@/app/HomeView';
 import { ServiceUnavailable } from '@/components/ServiceUnavailable';
 import {
   ChatMessage,
+  fetchAgents,
   fetchChatStatus,
   fetchConversationDetail,
   fetchConversations,
@@ -28,12 +29,17 @@ export default async function ChatPage(props: {
   const searchParams = await props.searchParams;
   const rawId = Array.isArray(searchParams.c) ? searchParams.c[0] : searchParams.c;
 
-  const [conversationsResult, modelConfigured] = await Promise.all([
+  const [conversationsResult, modelConfigured, agentsResult] = await Promise.all([
     fetchConversations(cookieHeader),
     fetchChatStatus(cookieHeader),
+    fetchAgents(cookieHeader),
   ]);
   if (!conversationsResult.ok) {
     if (conversationsResult.failure === 'unavailable') return <ServiceUnavailable />;
+    redirect('/login?redirect=%2Fchat');
+  }
+  if (!agentsResult.ok) {
+    if (agentsResult.failure === 'unavailable') return <ServiceUnavailable />;
     redirect('/login?redirect=%2Fchat');
   }
   const conversations = conversationsResult.data;
@@ -61,6 +67,7 @@ export default async function ChatPage(props: {
       username={me.data.user.username}
       workspace={me.data.workspace}
       modelConfigured={modelConfigured}
+      agents={agentsResult.data}
       initialOpen
       initialLoaded
       initialConversations={conversations}

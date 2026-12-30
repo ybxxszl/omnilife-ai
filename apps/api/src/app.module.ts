@@ -2,6 +2,8 @@ import { DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 
 import { AdminInitError, ensureAdminInitialized } from './admin-init';
+import { AgentController } from './agents/agent.controller';
+import { AgentService } from './agents/agent.service';
 import { AppConfig } from './config';
 import { AuthGuard } from './auth/auth.guard';
 import { AuthController } from './auth/auth.controller';
@@ -33,6 +35,7 @@ export class AppModule {
         AuthController,
         WorkspaceController,
         ChatController,
+        AgentController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: deps.config },
@@ -51,6 +54,7 @@ export class AppModule {
         },
         AuthService,
         ChatService,
+        AgentService,
         OriginGuard,
         AuthGuard,
         // 顺序：先 Origin/CSRF 校验，再鉴权（默认拒绝）

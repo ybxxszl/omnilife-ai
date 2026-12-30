@@ -15,11 +15,29 @@ export interface Me {
   workspace: WorkspaceInfo;
 }
 
+export interface AgentSummary {
+  id: string;
+  slug: string;
+  name: string;
+  emoji: string;
+  theme: string;
+  isDefault: boolean;
+}
+
+export interface ConversationAgent {
+  id: string;
+  slug: string;
+  name: string;
+  emoji: string;
+}
+
 export interface ConversationSummary {
   id: string;
   title: string;
   createdAt: string;
   updatedAt: string;
+  agentId: string;
+  agent: ConversationAgent;
 }
 
 export interface ChatMessage {
@@ -75,6 +93,16 @@ export async function fetchMe(cookieHeader: string | undefined, options?: ApiFet
 export async function fetchChatStatus(cookieHeader: string | undefined, options?: ApiFetchOptions): Promise<boolean | null> {
   const result = await getJson<{ modelConfigured: boolean }>('/api/chat/status', cookieHeader, options);
   return result.ok && typeof result.data?.modelConfigured === 'boolean' ? result.data.modelConfigured : null;
+}
+
+export async function fetchAgents(
+  cookieHeader: string | undefined,
+  options?: ApiFetchOptions,
+): Promise<ApiResult<AgentSummary[]>> {
+  const result = await getJson<{ agents: AgentSummary[] }>('/api/agents', cookieHeader, options);
+  if (!result.ok) return result;
+  if (!Array.isArray(result.data?.agents)) return { ok: false, failure: 'unavailable' };
+  return { ok: true, data: result.data.agents };
 }
 
 export async function fetchConversations(

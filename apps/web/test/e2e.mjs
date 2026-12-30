@@ -295,6 +295,24 @@ async function main() {
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { status: 'ok' });
 
+  // 5.0 助手列表：未登录 401；登录返回 7 个助手（main 默认），不含人格正文
+  res = await fetch(`${webOrigin}/api/agents`);
+  assert.equal(res.status, 401);
+  res = await fetch(`${webOrigin}/api/agents`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const agentsText = await res.text();
+  const agentsBody = JSON.parse(agentsText);
+  assert.equal(agentsBody.agents.length, 7);
+  assert.equal(agentsBody.agents[0].slug, 'main');
+  assert.equal(agentsBody.agents[0].isDefault, true);
+  assert.deepEqual(
+    agentsBody.agents.map((agent) => agent.slug),
+    ['main', 'coder', 'listener', 'lifer', 'worker', 'lover', 'seer'],
+  );
+  assert.equal(agentsText.includes('核心准则'), false, '助手列表不得泄露人格正文');
+  const coderAgent = agentsBody.agents.find((agent) => agent.slug === 'coder');
+  assert.ok(coderAgent);
+
   // 5.1 域二（J-002 / J-003 / J-004）：环境变量配置模型 → status → 经 rewrite 流式对话 → 抽屉 SSR → /model 移除
   res = await fetch(`${webOrigin}/api/chat/status`, { headers: { cookie } });
   assert.equal(res.status, 200);
@@ -342,6 +360,9 @@ async function main() {
   assert.equal(res.status, 201);
   const conversation = (await res.json()).conversation;
   assert.equal(conversation.title, '新会话');
+  assert.equal(conversation.agent.slug, 'main');
+  assert.equal(conversation.agent.name, '豆沙包');
+  assert.equal(conversation.agentId, agentsBody.agents[0].id);
 
   // 经同源 rewrite 的流式消息：SSE 事件透传，上游按 env 的 baseUrl / Key / 模型名调用
   res = await fetch(`${webOrigin}/api/conversations/${conversation.id}/messages`, {
@@ -361,7 +382,40 @@ async function main() {
   assert.equal(streamRequest.headers.authorization, `Bearer ${MODEL_API_KEY}`);
   assert.equal(streamRequest.body.model, MODEL_NAME);
   assert.equal(streamRequest.body.stream, true);
-  assert.deepEqual(streamRequest.body.messages, [{ role: 'user', content: '你好，E2E 对话' }]);
+  assert.equal(streamRequest.body.messages[0].role, 'system');
+  assert.ok(streamRequest.body.messages[0].content.includes('# 当前助手：豆沙包 🥟'));
+  assert.ok(streamRequest.body.messages[0].content.includes('一不小心睡着了'));
+  assert.equal(streamRequest.body.messages[0].content.includes(MODEL_API_KEY), false);
+  assert.deepEqual(streamRequest.body.messages.slice(1), [{ role: 'user', content: '你好，E2E 对话' }]);
+
+  // 指定助手创建会话：上下文切换为代码助手人格
+  res = await fetch(`${webOrigin}/api/conversations`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ agentId: coderAgent.id }),
+  });
+  assert.equal(res.status, 201);
+  const coderConversation = (await res.json()).conversation;
+  assert.equal(coderConversation.agentId, coderAgent.id);
+  assert.equal(coderConversation.agent.slug, 'coder');
+  res = await fetch(`${webOrigin}/api/conversations/${coderConversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '帮我看看这段代码' }),
+  });
+  assert.equal(res.status, 200);
+  await res.text();
+  const coderRequest = fakeUpstream.requests.at(-1);
+  assert.equal(coderRequest.body.messages[0].role, 'system');
+  assert.ok(coderRequest.body.messages[0].content.includes('# 当前助手：代码助手 💻'));
+  assert.equal(coderRequest.body.messages[0].content.includes('豆沙包'), false);
+  assert.deepEqual(coderRequest.body.messages.slice(1), [{ role: 'user', content: '帮我看看这段代码' }]);
+  // 会话列表带归属，支持按助手过滤
+  res = await fetch(`${webOrigin}/api/conversations?agentId=${encodeURIComponent(coderAgent.id)}`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const filtered = (await res.json()).conversations;
+  assert.deepEqual(filtered.map((item) => item.id), [coderConversation.id]);
+  assert.equal(filtered[0].agent.slug, 'coder');
 
   // 会话直达 SSR（/chat?c=）：抽屉自动展开，标题自动生成 + 消息可见 + 页面不含模型 Key
   res = await fetch(`${webOrigin}/chat?c=${encodeURIComponent(conversation.id)}`, {
@@ -376,6 +430,9 @@ async function main() {
   assert.ok(detailHtml.includes('aria-label="关闭对话"'));
   assert.ok(detailHtml.includes('你好，E2E 对话'));
   assert.ok(detailHtml.includes('流式回复'));
+  assert.ok(detailHtml.includes('chat-agent-tag') && detailHtml.includes('豆沙包'), '会话头部应展示所属助手');
+  assert.ok(detailHtml.includes('agent-chip') && detailHtml.includes('代码助手'), '抽屉应渲染助手选择器');
+  assert.equal(detailHtml.includes('OPENAI-COMPATIBLE'), false, '界面不再展示技术标签');
   assert.equal(detailHtml.includes('href="/model"'), false);
   assert.equal(detailHtml.includes(MODEL_API_KEY), false);
 
@@ -386,7 +443,8 @@ async function main() {
   });
   assert.equal(res.status, 200);
   const fallbackHtml = await res.text();
-  assert.ok(fallbackHtml.includes('你好，E2E 对话'), '无效 c 应回退到最近会话');
+  assert.ok(fallbackHtml.includes('帮我看看这段代码'), '无效 c 应回退到最近会话');
+  assert.ok(fallbackHtml.includes('代码助手'), '回退会话应展示其所属助手');
   assert.equal(fallbackHtml.includes('还没有打开的会话'), false);
 
   // 未登录访问 /chat 重定向到登录页（保持 /chat 回跳）

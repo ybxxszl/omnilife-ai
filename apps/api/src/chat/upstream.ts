@@ -6,7 +6,7 @@ import { SseEvent, SseParser } from '@omnilife/shared';
  * 错误信息只含 HTTP 状态或通用描述，不回显 API Key 与上游原始响应体。
  */
 
-export type ChatRole = 'user' | 'assistant';
+export type ChatRole = 'system' | 'user' | 'assistant';
 
 export interface UpstreamMessage {
   role: ChatRole;

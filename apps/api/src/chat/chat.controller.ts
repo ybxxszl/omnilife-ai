@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 
 import { requireWorkspace } from '../auth/require-workspace';
 import { AppRequest } from '../types';
@@ -27,8 +27,8 @@ export class ChatController {
   }
 
   @Get('conversations')
-  list(@Req() req: AppRequest): Promise<unknown> {
-    return this.chat.listConversations(requireWorkspace(req).id);
+  list(@Req() req: AppRequest, @Query('agentId') agentId?: unknown): Promise<unknown> {
+    return this.chat.listConversations(requireWorkspace(req).id, agentId);
   }
 
   @Post('conversations')

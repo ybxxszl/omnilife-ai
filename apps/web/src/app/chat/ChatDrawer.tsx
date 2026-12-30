@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type { ChatMessage, ConversationSummary } from '@/lib/server-api';
+import type { AgentSummary, ChatMessage, ConversationSummary } from '@/lib/server-api';
 import { SseParser } from '@omnilife/shared';
 
 const ERROR_TEXT: Record<string, string> = {
@@ -68,6 +68,8 @@ export interface ChatDrawerProps {
   initialMessages: ChatMessage[];
   /** 模型服务是否已配置：null 表示未知，按已配置渲染（发送时由后端报 MODEL_NOT_CONFIGURED）。 */
   modelConfigured: boolean | null;
+  /** 当前空间的启用助手；空列表时隐藏助手选择器（仍可创建默认助手会话）。 */
+  agents: AgentSummary[];
   onClose(): void;
 }
 
@@ -77,10 +79,14 @@ export function ChatDrawer({
   initialActiveId,
   initialMessages,
   modelConfigured,
+  agents,
   onClose,
 }: ChatDrawerProps) {
   const [conversations, setConversations] = useState<ConversationSummary[]>(initialConversations);
   const [activeId, setActiveId] = useState<string | null>(initialActiveId);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
+    () => initialConversations.find((item) => item.id === initialActiveId)?.agentId ?? null,
+  );
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [hasModelConfig, setHasModelConfig] = useState(modelConfigured !== false);
   const [loaded, setLoaded] = useState(initialLoaded);
@@ -223,6 +229,7 @@ export function ChatDrawer({
         setLoadingList(false);
         if (list.length > 0 && !activeId) {
           setActiveId(list[0].id);
+          setSelectedAgentId(list[0].agentId);
           await loadDetail(list[0].id);
         }
       } catch {
@@ -253,21 +260,24 @@ export function ChatDrawer({
   async function selectConversation(id: string): Promise<void> {
     if (streaming || id === activeId) return;
     setActiveId(id);
+    const target = conversations.find((item) => item.id === id);
+    if (target) setSelectedAgentId(target.agentId);
     setError(null);
     setRenamingId(null);
     syncUrl(id);
     await loadDetail(id);
   }
 
-  async function createConversation(): Promise<void> {
+  async function createConversation(agentId?: string): Promise<void> {
     if (streaming) return;
     setError(null);
+    const targetAgentId = agentId ?? currentAgentId ?? undefined;
     try {
       const res = await fetch('/api/conversations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({}),
+        body: JSON.stringify(targetAgentId ? { agentId: targetAgentId } : {}),
       });
       if (res.status === 401) {
         redirectToLogin('/chat');
@@ -281,6 +291,7 @@ export function ChatDrawer({
       const created = data.conversation;
       // 使在途的旧详情请求作废，避免旧会话消息覆盖新会话的空消息区
       detailSeqRef.current += 1;
+      setSelectedAgentId(created.agentId);
       setConversations((prev) => [created, ...prev]);
       setActiveId(created.id);
       setMessages([]);
@@ -290,6 +301,17 @@ export function ChatDrawer({
     } catch {
       setError('网络错误，请稍后再试');
     }
+  }
+
+  /** 切换助手（D-046 / AI交互模式）：不修改既有会话归属，直接新建该助手的会话；旧会话保留在列表。 */
+  async function selectAgent(agent: AgentSummary): Promise<void> {
+    if (streaming) return;
+    if (activeId && activeConversation?.agentId === agent.id) {
+      setSelectedAgentId(agent.id);
+      inputRef.current?.focus();
+      return;
+    }
+    await createConversation(agent.id);
   }
 
   function startRename(conversation: ConversationSummary): void {
@@ -350,6 +372,7 @@ export function ChatDrawer({
         const next = remaining[0] ?? null;
         detailSeqRef.current += 1;
         setActiveId(next?.id ?? null);
+        if (next) setSelectedAgentId(next.agentId);
         setMessages([]);
         syncUrl(next?.id ?? null);
         if (next) await loadDetail(next.id);
@@ -504,6 +527,13 @@ export function ChatDrawer({
   }
 
   const activeConversation = conversations.find((item) => item.id === activeId) ?? null;
+  const activeAgent =
+    agents.find((agent) => agent.id === activeConversation?.agentId) ??
+    agents.find((agent) => agent.id === selectedAgentId) ??
+    agents.find((agent) => agent.isDefault) ??
+    agents[0] ??
+    null;
+  const currentAgentId = activeConversation?.agentId ?? activeAgent?.id ?? null;
   const configMissing = !hasModelConfig;
   const labelledBy = activeId && activeConversation ? 'chat-drawer-conv-title' : 'chat-drawer-title';
 
@@ -591,9 +621,12 @@ export function ChatDrawer({
                           type="button"
                           className="conv-select"
                           onClick={() => void selectConversation(conversation.id)}
-                          title={conversation.title}
+                          title={`${conversation.agent?.name ?? ''} · ${conversation.title}`}
                           disabled={streaming}
                         >
+                          <span className="conv-agent" aria-hidden="true">
+                            {conversation.agent?.emoji ?? '💬'}
+                          </span>
                           {conversation.title}
                         </button>
                         <span className="conv-actions">
@@ -625,6 +658,30 @@ export function ChatDrawer({
           </aside>
 
           <section className="chat-main" aria-label="对话">
+            {agents.length > 0 ? (
+              <div className="agent-bar" role="group" aria-label="选择助手">
+                {agents.map((agent) => {
+                  const isActive = currentAgentId === agent.id;
+                  return (
+                    <button
+                      key={agent.id}
+                      type="button"
+                      className={`agent-chip${isActive ? ' is-active' : ''}`}
+                      data-agent-slug={agent.slug}
+                      aria-pressed={isActive}
+                      title={agent.theme}
+                      disabled={streaming}
+                      onClick={() => void selectAgent(agent)}
+                    >
+                      <span className="agent-chip-emoji" aria-hidden="true">
+                        {agent.emoji}
+                      </span>
+                      <span className="agent-chip-name">{agent.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {configMissing ? (
               <div className="notice chat-notice" role="status">
                 {MODEL_UNCONFIGURED_HINT}
@@ -655,7 +712,11 @@ export function ChatDrawer({
               <>
                 <header className="chat-head">
                   <h1 id="chat-drawer-conv-title">{activeConversation?.title ?? '会话'}</h1>
-                  <span className="chat-meta">OPENAI-COMPATIBLE · STREAM</span>
+                  {activeAgent ? (
+                    <span className="chat-agent-tag">
+                      {activeAgent.emoji} {activeAgent.name}
+                    </span>
+                  ) : null}
                 </header>
 
                 <div className="chat-messages" aria-live="polite">
@@ -667,7 +728,9 @@ export function ChatDrawer({
                       streaming && message.role === 'assistant' && index === messages.length - 1;
                     return (
                       <article key={message.id} className={`msg msg--${message.role}`}>
-                        <span className="msg-role">{message.role === 'user' ? '你' : 'AI'}</span>
+                        <span className="msg-role">
+                          {message.role === 'user' ? '你' : activeAgent?.emoji ?? 'AI'}
+                        </span>
                         <p className={`msg-body${isStreamingTail ? ' msg-cursor' : ''}`}>{message.content}</p>
                       </article>
                     );

@@ -1268,6 +1268,67 @@ input {
   margin-bottom: 10px;
 }
 
+.agent-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 12px;
+  scrollbar-width: none;
+}
+
+.agent-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 5px 10px;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+
+.agent-chip:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.agent-chip.is-active {
+  color: var(--ink);
+  border-color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.agent-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.agent-chip-emoji {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.conv-agent {
+  margin-right: 6px;
+  font-size: 12px;
+}
+
+.chat-agent-tag {
+  flex: none;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
 .chat-head {
   display: flex;
   align-items: baseline;

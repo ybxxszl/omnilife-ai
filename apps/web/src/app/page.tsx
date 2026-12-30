@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation';
 
 import { HomeView } from '@/app/HomeView';
 import { ServiceUnavailable } from '@/components/ServiceUnavailable';
-import { fetchChatStatus, fetchMe, toCookieHeader } from '@/lib/server-api';
+import { fetchAgents, fetchChatStatus, fetchMe, toCookieHeader } from '@/lib/server-api';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,13 +16,21 @@ export default async function HomePage() {
     redirect('/login?redirect=%2F');
   }
 
-  const modelConfigured = await fetchChatStatus(cookieHeader);
+  const [modelConfigured, agentsResult] = await Promise.all([
+    fetchChatStatus(cookieHeader),
+    fetchAgents(cookieHeader),
+  ]);
+  if (!agentsResult.ok) {
+    if (agentsResult.failure === 'unavailable') return <ServiceUnavailable />;
+    redirect('/login?redirect=%2F');
+  }
 
   return (
     <HomeView
       username={me.data.user.username}
       workspace={me.data.workspace}
       modelConfigured={modelConfigured}
+      agents={agentsResult.data}
       initialOpen={false}
       initialLoaded={false}
       initialConversations={[]}

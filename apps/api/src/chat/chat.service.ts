@@ -1,25 +1,38 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { Conversation, Message, Prisma } from '@prisma/client';
+import { Agent, Conversation, Message, Prisma } from '@prisma/client';
 
 import { AppConfig } from '../config';
-import { ErrorCodes, modelNotConfigured, notFound, validationError } from '../errors';
+import { buildSystemPrompt } from '../agents/agent-context';
+import { ErrorCodes, internalError, modelNotConfigured, notFound, validationError } from '../errors';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import {
   DEFAULT_CONVERSATION_TITLE,
   deriveConversationTitle,
+  validateAgentId,
   validateConversationTitle,
   validateMessageContent,
 } from './chat-input';
 import { ChatAbortedError, streamChatCompletion, UpstreamError } from './upstream';
 import { acquireGenerationLock } from './generation-lock';
 
+export interface ConversationAgentView {
+  id: string;
+  slug: string;
+  name: string;
+  emoji: string;
+}
+
 export interface ConversationView {
   id: string;
   title: string;
   createdAt: string;
   updatedAt: string;
+  agentId: string;
+  agent: ConversationAgentView;
 }
+
+type ConversationWithAgent = Conversation & { agent: Agent };
 
 export interface MessageView {
   id: string;
@@ -36,12 +49,19 @@ export interface StreamHandlers {
   error(payload: { code: string; message: string }): void;
 }
 
-function toConversationView(row: Conversation): ConversationView {
+function toConversationView(row: ConversationWithAgent): ConversationView {
   return {
     id: row.id,
     title: row.title,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    agentId: row.agentId,
+    agent: {
+      id: row.agent.id,
+      slug: row.agent.slug,
+      name: row.agent.name,
+      emoji: row.agent.emoji,
+    },
   };
 }
 
@@ -70,9 +90,19 @@ export class ChatService {
     return { modelConfigured: this.config.modelSettings !== null };
   }
 
-  async listConversations(workspaceId: string): Promise<{ conversations: ConversationView[] }> {
+  async listConversations(
+    workspaceId: string,
+    agentId?: unknown,
+  ): Promise<{ conversations: ConversationView[] }> {
+    let agentFilter: string | undefined;
+    if (agentId !== undefined) {
+      const valid = validateAgentId(agentId);
+      if (!valid) throw validationError();
+      agentFilter = valid;
+    }
     const rows = await this.prisma.conversation.findMany({
-      where: { workspaceId },
+      where: { workspaceId, ...(agentFilter ? { agentId: agentFilter } : {}) },
+      include: { agent: true },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     });
     return { conversations: rows.map(toConversationView) };
@@ -86,7 +116,32 @@ export class ChatService {
       if (!valid) throw validationError();
       title = valid;
     }
-    const row = await this.prisma.conversation.create({ data: { workspaceId, title } });
+
+    let agent: Agent | null;
+    if (payload.agentId !== undefined) {
+      const agentId = validateAgentId(payload.agentId);
+      if (!agentId) throw validationError();
+      // 只允许当前空间的启用助手；不存在、停用或他空间统一按参数不合法处理，不泄露存在性
+      agent = await this.prisma.agent.findFirst({ where: { id: agentId, workspaceId, enabled: true } });
+      if (!agent) throw validationError();
+    } else {
+      agent = await this.prisma.agent.findFirst({
+        where: { workspaceId, enabled: true, isDefault: true },
+        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      });
+      if (!agent) {
+        agent = await this.prisma.agent.findFirst({
+          where: { workspaceId, enabled: true },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+        });
+      }
+      if (!agent) throw internalError();
+    }
+
+    const row = await this.prisma.conversation.create({
+      data: { workspaceId, agentId: agent.id, title },
+      include: { agent: true },
+    });
     return { conversation: toConversationView(row) };
   }
 
@@ -179,6 +234,12 @@ export class ChatService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { role: true, content: true },
       });
+      // 上下文由服务端装配（REQ-20261230-agent-persona）：系统消息置于历史消息之前
+      const profile = await this.prisma.userProfile.findUnique({ where: { workspaceId } });
+      const systemPrompt = buildSystemPrompt({
+        agent: conversation.agent,
+        profile: profile?.content ?? '',
+      });
 
       handlers.start();
 
@@ -190,7 +251,10 @@ export class ChatService {
           baseUrl: runtime.baseUrl,
           apiKey: runtime.apiKey,
           model: runtime.model,
-          messages: history.map((message) => ({ role: message.role, content: message.content })),
+          messages: [
+            { role: 'system', content: systemPrompt },
+            ...history.map((message) => ({ role: message.role, content: message.content })),
+          ],
           signal,
         })) {
           assistantText += delta;
@@ -272,16 +336,19 @@ export class ChatService {
     }
   }
 
-  private async findOwned(workspaceId: string, id: string): Promise<Conversation> {
-    const conversation = await this.prisma.conversation.findFirst({ where: { id, workspaceId } });
+  private async findOwned(workspaceId: string, id: string): Promise<ConversationWithAgent> {
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id, workspaceId },
+      include: { agent: true },
+    });
     if (!conversation) throw notFound();
     return conversation;
   }
 
   /** 更新会话活跃时间；会话已被并发删除时返回 null（不再抛 P2025 被归类为内部错误）。 */
-  private async touchConversation(id: string, at: Date): Promise<Conversation | null> {
+  private async touchConversation(id: string, at: Date): Promise<ConversationWithAgent | null> {
     const result = await this.prisma.conversation.updateMany({ where: { id }, data: { updatedAt: at } });
     if (result.count === 0) return null;
-    return this.prisma.conversation.findUnique({ where: { id } });
+    return this.prisma.conversation.findUnique({ where: { id }, include: { agent: true } });
   }
 }
