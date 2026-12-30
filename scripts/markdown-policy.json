@@ -289,6 +289,11 @@
       "path": "docs/交付/REQ-20261230-memory-io.md",
       "purpose": "P2 第四批次：记忆 Markdown 导入导出（openclaw-workspace 迁移导入、dry-run 报告、幂等与导出备份）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261230-AGENT-P2-MEMORY-IO"
+    },
+    {
+      "path": "docs/交付/REQ-20261230-memory-console.md",
+      "purpose": "P2 第五批次：记忆管理界面与知识库 API（条目/文档/日记/知识库浏览编辑、导入预览确认与导出下载）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261230-AGENT-P2-MEMORY-CONSOLE"
     }
   ]
 }
