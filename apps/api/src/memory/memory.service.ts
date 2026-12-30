@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   Agent,
   DailyNote,
+  KnowledgePage,
   MemoryDocument,
   MemoryEntry,
   MemoryEntryKind,
@@ -17,6 +18,8 @@ import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import { validateAgentId } from '../chat/chat-input';
 import {
+  KnowledgePageStatusValue,
+  KnowledgePageTypeValue,
   MemoryDocumentKindValue,
   MemoryEntryKindValue,
   MemoryEntryStatusValue,
@@ -27,6 +30,12 @@ import {
   validateConfidence,
   validateDailyNoteContent,
   validateDailyNoteDate,
+  validateKnowledgePageBody,
+  validateKnowledgePageSourceIds,
+  validateKnowledgePageStatus,
+  validateKnowledgePageTags,
+  validateKnowledgePageTitle,
+  validateKnowledgePageType,
   validateMemoryDocumentContent,
   validateMemoryDocumentKind,
   validateMemoryDocumentTitle,
@@ -74,6 +83,19 @@ export interface DailyNoteView {
   updatedAt: string;
 }
 
+export interface KnowledgePageView {
+  id: string;
+  pageType: string;
+  title: string;
+  tags: string[];
+  status: string;
+  body: string;
+  sourceIds: string[];
+  sourceKey: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 function toEntryView(row: MemoryEntry): MemoryEntryView {
   return {
     id: row.id,
@@ -114,6 +136,21 @@ function toDailyNoteView(row: DailyNote): DailyNoteView {
   };
 }
 
+function toKnowledgePageView(row: KnowledgePage): KnowledgePageView {
+  return {
+    id: row.id,
+    pageType: row.pageType,
+    title: row.title,
+    tags: row.tags,
+    status: row.status,
+    body: row.body,
+    sourceIds: row.sourceIds,
+    sourceKey: row.sourceKey,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 function asRecord(body: unknown): Record<string, unknown> {
   return (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
 }
@@ -130,6 +167,7 @@ const ENTRIES_LIST_LIMIT = 200;
 const RETRIEVAL_ENTRY_LIMIT = 200;
 const RETRIEVAL_DOCUMENT_LIMIT = 20;
 const RETRIEVAL_KNOWLEDGE_LIMIT = 100;
+const KNOWLEDGE_PAGES_LIST_LIMIT = 200;
 
 @Injectable()
 export class MemoryService {
@@ -435,6 +473,141 @@ export class MemoryService {
     const row = rows[0];
     if (!row) throw new Error('追加日记未返回记录');
     return { note: toDailyNoteView(row) };
+  }
+
+  // ---------- 知识库页面 ----------
+
+  async listKnowledgePages(
+    workspaceId: string,
+    query: Record<string, unknown>,
+  ): Promise<{ pages: KnowledgePageView[] }> {
+    const where: Prisma.KnowledgePageWhereInput = { workspaceId };
+    if (query.pageType !== undefined) {
+      const pageType = validateKnowledgePageType(query.pageType);
+      if (!pageType) throw validationError();
+      where.pageType = pageType;
+    }
+    if (query.status !== undefined) {
+      const status = validateKnowledgePageStatus(query.status);
+      if (!status) throw validationError();
+      where.status = status;
+    }
+    if (query.q !== undefined) {
+      const q = validateMemoryQuery(query.q);
+      if (q === null) throw validationError();
+      if (q !== undefined) {
+        where.OR = [
+          { title: { contains: q, mode: 'insensitive' } },
+          { body: { contains: q, mode: 'insensitive' } },
+          { tags: { has: q } },
+        ];
+      }
+    }
+    const rows = await this.prisma.knowledgePage.findMany({
+      where,
+      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+      take: KNOWLEDGE_PAGES_LIST_LIMIT,
+    });
+    return { pages: rows.map(toKnowledgePageView) };
+  }
+
+  async createKnowledgePage(workspaceId: string, body: unknown): Promise<{ page: KnowledgePageView }> {
+    const payload = asRecord(body);
+    const pageType: KnowledgePageTypeValue | null = validateKnowledgePageType(payload.pageType);
+    if (!pageType) throw validationError();
+    const title = validateKnowledgePageTitle(payload.title);
+    if (!title) throw validationError();
+    const content = validateKnowledgePageBody(payload.body);
+    if (!content) throw validationError();
+
+    let tags: string[] = [];
+    if (payload.tags !== undefined) {
+      const parsed = validateKnowledgePageTags(payload.tags);
+      if (!parsed) throw validationError();
+      tags = parsed;
+    }
+    let status: KnowledgePageStatusValue = 'active';
+    if (payload.status !== undefined) {
+      const parsed = validateKnowledgePageStatus(payload.status);
+      if (!parsed) throw validationError();
+      status = parsed;
+    }
+    let sourceIds: string[] = [];
+    if (payload.sourceIds !== undefined) {
+      const parsed = validateKnowledgePageSourceIds(payload.sourceIds);
+      if (!parsed) throw validationError();
+      sourceIds = parsed;
+    }
+    let sourceKey: string | null = null;
+    if (payload.sourceKey !== undefined && payload.sourceKey !== null) {
+      const valid = validateSourceKey(payload.sourceKey);
+      if (!valid) throw validationError();
+      sourceKey = valid;
+    }
+
+    try {
+      const row = await this.prisma.knowledgePage.create({
+        data: { workspaceId, pageType, title, tags, status, body: content, sourceIds, sourceKey },
+      });
+      return { page: toKnowledgePageView(row) };
+    } catch (error) {
+      // sourceKey 同空间唯一：重复按参数不合法处理，不泄露已有页面内容
+      if (isUniqueConstraintError(error)) throw validationError();
+      throw error;
+    }
+  }
+
+  async updateKnowledgePage(
+    workspaceId: string,
+    id: string,
+    body: unknown,
+  ): Promise<{ page: KnowledgePageView }> {
+    const payload = asRecord(body);
+    const data: Prisma.KnowledgePageUpdateInput = {};
+    if (payload.pageType !== undefined) {
+      const pageType = validateKnowledgePageType(payload.pageType);
+      if (!pageType) throw validationError();
+      data.pageType = pageType;
+    }
+    if (payload.title !== undefined) {
+      const title = validateKnowledgePageTitle(payload.title);
+      if (!title) throw validationError();
+      data.title = title;
+    }
+    if (payload.body !== undefined) {
+      const content = validateKnowledgePageBody(payload.body);
+      if (!content) throw validationError();
+      data.body = content;
+    }
+    if (payload.tags !== undefined) {
+      const tags = validateKnowledgePageTags(payload.tags);
+      if (!tags) throw validationError();
+      data.tags = tags;
+    }
+    if (payload.status !== undefined) {
+      const status = validateKnowledgePageStatus(payload.status);
+      if (!status) throw validationError();
+      data.status = status;
+    }
+    if (payload.sourceIds !== undefined) {
+      const sourceIds = validateKnowledgePageSourceIds(payload.sourceIds);
+      if (!sourceIds) throw validationError();
+      data.sourceIds = sourceIds;
+    }
+    if (Object.keys(data).length === 0) throw validationError();
+
+    try {
+      const row = await this.prisma.knowledgePage.update({ where: { id, workspaceId }, data });
+      return { page: toKnowledgePageView(row) };
+    } catch (error) {
+      if (isMissingRecordError(error)) throw notFound();
+      throw error;
+    }
+  }
+
+  async deleteKnowledgePage(workspaceId: string, id: string): Promise<void> {
+    const deleted = await this.prisma.knowledgePage.deleteMany({ where: { id, workspaceId } });
+    if (deleted.count === 0) throw notFound();
   }
 
   // ---------- 对话上下文注入 ----------

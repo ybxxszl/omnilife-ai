@@ -65,4 +65,31 @@ export class MemoryController {
   appendDailyNote(@Req() req: AppRequest, @Body() body: unknown): Promise<unknown> {
     return this.memory.appendDailyNote(requireWorkspace(req).id, body);
   }
+
+  // ---------- 知识库页面 ----------
+
+  @Get('knowledge-pages')
+  listKnowledgePages(@Req() req: AppRequest, @Query() query: Record<string, unknown>): Promise<unknown> {
+    return this.memory.listKnowledgePages(requireWorkspace(req).id, query ?? {});
+  }
+
+  @Post('knowledge-pages')
+  createKnowledgePage(@Req() req: AppRequest, @Body() body: unknown): Promise<unknown> {
+    return this.memory.createKnowledgePage(requireWorkspace(req).id, body);
+  }
+
+  @Patch('knowledge-pages/:id')
+  updateKnowledgePage(
+    @Req() req: AppRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    return this.memory.updateKnowledgePage(requireWorkspace(req).id, id, body);
+  }
+
+  @Delete('knowledge-pages/:id')
+  @HttpCode(204)
+  async deleteKnowledgePage(@Req() req: AppRequest, @Param('id') id: string): Promise<void> {
+    await this.memory.deleteKnowledgePage(requireWorkspace(req).id, id);
+  }
 }

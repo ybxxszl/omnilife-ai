@@ -276,6 +276,10 @@ async function main() {
   assert.ok(homeHtml.includes('aria-label="打开对话中心"'), '悬浮按钮应带可读名称');
   assert.ok(homeHtml.includes('aria-expanded="false"'), '首页抽屉默认关闭，触发按钮 aria-expanded 应为 false');
   assert.ok(homeHtml.includes('chat-fab-label') && homeHtml.includes('chat-fab-orb'));
+  assert.ok(homeHtml.includes('记忆管理'), '首页应提供记忆管理入口');
+  assert.ok(homeHtml.includes('打开记忆管理'), '首页卡片应提供记忆管理入口按钮');
+  assert.ok(homeHtml.includes('aria-controls="memory-drawer"'), '记忆管理入口应关联抽屉');
+  assert.equal(homeHtml.includes('id="memory-drawer"'), false, '首页默认不渲染记忆管理抽屉');
   assert.equal(homeHtml.includes('href="/model"'), false, '首页不应再有 /model 链接');
   assert.equal(homeHtml.includes('模型配置'), false, '首页不应再有模型配置入口');
   assert.equal(homeHtml.includes('role="dialog"'), false, '首页默认不渲染抽屉');
@@ -453,6 +457,72 @@ async function main() {
   const chatLoc = res.headers.get('location') ?? '';
   assert.ok(chatLoc.startsWith('/login?redirect='), `/chat 跳转地址异常：${chatLoc}`);
   assert.equal(decodeURIComponent(chatLoc.split('redirect=')[1]), '/chat');
+
+  // 5.1b 记忆管理：/memory 直达 SSR（抽屉自动展开、五标签页、对话抽屉不渲染）
+  res = await fetch(`${webOrigin}/memory`, { headers: { cookie }, redirect: 'manual' });
+  assert.equal(res.status, 200);
+  const memoryHtml = await res.text();
+  assert.ok(memoryHtml.includes('role="dialog"') && memoryHtml.includes('aria-modal="true"'));
+  assert.ok(memoryHtml.includes('aria-labelledby="memory-drawer-title"'), '记忆管理抽屉应由标题命名');
+  assert.ok(memoryHtml.includes('aria-label="关闭记忆管理"'), '关闭按钮应有可读名称');
+  for (const label of ['记忆条目', '记忆文档', '每日日记', '知识库', '导入导出']) {
+    assert.ok(memoryHtml.includes(label), `/memory 应包含标签页「${label}」`);
+  }
+  assert.equal(memoryHtml.includes('id="chat-drawer"'), false, '/memory 不应展开对话抽屉');
+  assert.match(memoryHtml, /<button[^>]*class="chat-fab"[^>]*\bhidden\b/, '记忆管理展开时悬浮对话按钮应隐藏');
+  assert.equal(memoryHtml.includes(MODEL_API_KEY), false);
+
+  // 未登录访问 /memory 重定向到登录页（保持 /memory 回跳）
+  res = await fetch(`${webOrigin}/memory`, { redirect: 'manual' });
+  assert.ok([302, 303, 307, 308].includes(res.status), `未登录 /memory 应重定向，实际 ${res.status}`);
+  const memoryLoc = res.headers.get('location') ?? '';
+  assert.ok(memoryLoc.startsWith('/login?redirect='), `/memory 跳转地址异常：${memoryLoc}`);
+  assert.equal(decodeURIComponent(memoryLoc.split('redirect=')[1]), '/memory');
+
+  // 5.1c 知识库 API（经同源 rewrite）：未登录 401、创建/筛选/导出衔接/更新/删除
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages`);
+  assert.equal(res.status, 401);
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).pages, []);
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ pageType: 'concept', title: 'E2E 知识页', body: '知识正文', tags: ['资料'] }),
+  });
+  assert.equal(res.status, 201);
+  const knowledgePage = (await res.json()).page;
+  assert.equal(knowledgePage.status, 'active');
+  assert.deepEqual(knowledgePage.tags, ['资料']);
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages/${knowledgePage.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ status: 'draft', title: 'E2E 知识页（改）' }),
+  });
+  assert.equal(res.status, 200);
+  const updatedPage = (await res.json()).page;
+  assert.equal(updatedPage.status, 'draft');
+  assert.equal(updatedPage.title, 'E2E 知识页（改）');
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages?status=draft`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(
+    ((await res.json()).pages).map((page) => page.id),
+    [knowledgePage.id],
+  );
+  res = await fetch(`${webOrigin}/api/memory/export`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const exportBody = await res.json();
+  assert.equal(exportBody.summary.knowledgePages, 1);
+  const exportedPage = exportBody.files.find((file) => file.path.startsWith('wiki/shared/concepts/'));
+  assert.ok(exportedPage, '导出应包含新建知识页');
+  assert.ok(exportedPage.content.includes('E2E 知识页（改）'));
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages/${knowledgePage.id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages`, { headers: { cookie } });
+  assert.deepEqual((await res.json()).pages, []);
 
   // 5.2 未配置模型（同端口切换为 MODEL_* 空串的 API）：status false、发送 400、/chat 显示提示并禁用输入
   configuredApiOutput = apiService.getOutput();

@@ -8,12 +8,16 @@ export const MEMORY_ENTRY_KINDS = ['fact', 'preference', 'lesson', 'decision'] a
 export const MEMORY_ENTRY_STATUSES = ['active', 'archived', 'superseded'] as const;
 export const MEMORY_PRIVACY_TIERS = ['private', 'shared'] as const;
 export const MEMORY_DOCUMENT_KINDS = ['memory', 'shared'] as const;
+export const KNOWLEDGE_PAGE_TYPES = ['source', 'entity', 'concept', 'synthesis', 'report'] as const;
+export const KNOWLEDGE_PAGE_STATUSES = ['active', 'draft', 'archived'] as const;
 
 export type MemoryTag = (typeof MEMORY_TAGS)[number];
 export type MemoryEntryKindValue = (typeof MEMORY_ENTRY_KINDS)[number];
 export type MemoryEntryStatusValue = (typeof MEMORY_ENTRY_STATUSES)[number];
 export type MemoryPrivacyTierValue = (typeof MEMORY_PRIVACY_TIERS)[number];
 export type MemoryDocumentKindValue = (typeof MEMORY_DOCUMENT_KINDS)[number];
+export type KnowledgePageTypeValue = (typeof KNOWLEDGE_PAGE_TYPES)[number];
+export type KnowledgePageStatusValue = (typeof KNOWLEDGE_PAGE_STATUSES)[number];
 
 export const MEMORY_ENTRY_CONTENT_MAX = 1000;
 export const MEMORY_DOCUMENT_TITLE_MAX = 120;
@@ -21,6 +25,12 @@ export const MEMORY_DOCUMENT_CONTENT_MAX = 20000;
 export const DAILY_NOTE_CONTENT_MAX = 2000;
 export const MEMORY_SOURCE_KEY_MAX = 200;
 export const MEMORY_QUERY_MAX = 100;
+export const KNOWLEDGE_PAGE_TITLE_MAX = 200;
+export const KNOWLEDGE_PAGE_BODY_MAX = 500000;
+export const KNOWLEDGE_PAGE_TAG_MAX = 32;
+export const KNOWLEDGE_PAGE_TAGS_MAX = 32;
+export const KNOWLEDGE_PAGE_SOURCE_ID_MAX = 200;
+export const KNOWLEDGE_PAGE_SOURCE_IDS_MAX = 100;
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 // 正文类内容保留换行、制表与回车，其余控制字符拒绝
@@ -104,6 +114,46 @@ export function validateMemoryQuery(value: unknown): string | null | undefined {
   if (typeof value !== 'string') return null;
   if (value.trim() === '') return undefined;
   return validateTrimmedText(value, MEMORY_QUERY_MAX, true);
+}
+
+function validateStringList(value: unknown, itemMax: number, maxCount: number): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<string>();
+  for (const item of value) {
+    const normalized = validateTrimmedText(item, itemMax, true);
+    if (!normalized) return null;
+    seen.add(normalized);
+    if (seen.size > maxCount) return null;
+  }
+  return [...seen];
+}
+
+export function validateKnowledgePageType(value: unknown): KnowledgePageTypeValue | null {
+  return validateEnum(value, KNOWLEDGE_PAGE_TYPES);
+}
+
+export function validateKnowledgePageStatus(value: unknown): KnowledgePageStatusValue | null {
+  return validateEnum(value, KNOWLEDGE_PAGE_STATUSES);
+}
+
+/** 知识页标题：去首尾空白后 1–200 字符，无控制字符。 */
+export function validateKnowledgePageTitle(value: unknown): string | null {
+  return validateTrimmedText(value, KNOWLEDGE_PAGE_TITLE_MAX, true);
+}
+
+/** 知识页正文：去首尾空白后 1–500000 字符，允许换行，拒绝 NUL 等控制字符。 */
+export function validateKnowledgePageBody(value: unknown): string | null {
+  return validateTrimmedText(value, KNOWLEDGE_PAGE_BODY_MAX, false);
+}
+
+/** 知识页标签：字符串数组，单项去空白后 1–32 字符、无控制字符，去重后最多 32 个。 */
+export function validateKnowledgePageTags(value: unknown): string[] | null {
+  return validateStringList(value, KNOWLEDGE_PAGE_TAG_MAX, KNOWLEDGE_PAGE_TAGS_MAX);
+}
+
+/** 知识页来源引用：字符串数组，单项去空白后 1–200 字符、无控制字符，去重后最多 100 个。 */
+export function validateKnowledgePageSourceIds(value: unknown): string[] | null {
+  return validateStringList(value, KNOWLEDGE_PAGE_SOURCE_ID_MAX, KNOWLEDGE_PAGE_SOURCE_IDS_MAX);
 }
 
 /** 日记日期：YYYY-MM-DD 且为真实存在的公历日期。 */

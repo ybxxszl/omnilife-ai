@@ -37,3 +37,4 @@
 | REQ-20261230-ai-gateway | P2 第二批：AI 网关收口与主备模型回退 | REQ | done | 2026-12-30 | [REQ-20261230-ai-gateway.md](REQ-20261230-ai-gateway.md) |
 | REQ-20261230-memory-autofill | P2 第三批：记忆自动提炼与每日自动填充（Job/JobRun、进程内调度、只读任务 API） | REQ | done | 2026-12-30 | [REQ-20261230-memory-autofill.md](REQ-20261230-memory-autofill.md) |
 | REQ-20261230-memory-io | P2 第四批：记忆 Markdown 导入导出（openclaw-workspace 迁移、dry-run 报告、幂等与导出备份） | REQ | done | 2026-12-30 | [REQ-20261230-memory-io.md](REQ-20261230-memory-io.md) |
+| REQ-20261230-memory-console | P2 第五批：记忆管理界面与知识库 API（浏览编辑、导入预览确认与导出下载） | REQ | done | 2026-12-30 | [REQ-20261230-memory-console.md](REQ-20261230-memory-console.md) |

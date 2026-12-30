@@ -3,7 +3,7 @@
 // 前置：可用的 PostgreSQL 测试库（TEST_DATABASE_URL）与本机 Chrome；缺失时明确报错并非零退出，不允许门禁把 SKIP 记成 PASS。
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import net from 'node:net';
@@ -337,6 +337,7 @@ async function startChrome(chromePath) {
 let fakeUpstream = null;
 let chromeDir = null;
 let cdp = null;
+let importFixtureDir = null;
 
 async function main() {
   // 前置缺失必须让门禁记为 fail：gate.mjs 按退出码判定，返回 0 的 SKIP 会被误记成 pass。
@@ -566,6 +567,101 @@ async function main() {
   assert.deepEqual(agentRequest.body.messages.slice(1), [{ role: 'user', content: '助手切换测试' }]);
   assert.equal(await cdp.evaluate('document.querySelectorAll(".conv-item").length'), 1, '切换助手新建会话，旧会话不残留');
 
+  // 8.6 记忆管理抽屉：顶栏入口、标签页、新建/删除条目、新建知识页、导入预览与执行、导出
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#chat-drawer")', 10_000, '关闭对话抽屉');
+  await cdp.click('.memory-trigger');
+  await cdp.waitFor('!!document.querySelector("#memory-drawer")', 10_000, '记忆管理抽屉');
+  assert.equal(await cdp.evaluate('document.querySelector("#memory-drawer").getAttribute("role")'), 'dialog');
+  assert.equal(await cdp.evaluate('document.querySelector("#memory-drawer").getAttribute("aria-modal")'), 'true');
+  assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '关闭记忆管理', '初始焦点应在关闭按钮');
+  assert.equal(await cdp.evaluate('document.querySelector(".memory-trigger").getAttribute("aria-expanded")'), 'true');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".memory-tab").length'), 5, '记忆管理应有五个标签页');
+  await cdp.waitFor(
+    'document.querySelector(".memory-body")?.innerText.includes("还没有符合条件的记忆条目")',
+    10_000,
+    '记忆条目加载',
+  );
+  // 新建并删除记忆条目（确认框）
+  await cdp.click('.mem-toolbar .btn:not(.btn--ghost)');
+  await cdp.waitFor('!!document.querySelector(".mem-form textarea")', 10_000, '新建记忆表单');
+  await cdp.fill('.mem-form textarea', '浏览器测试记忆条目');
+  await cdp.click('.mem-form .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector(".mem-list")?.innerText.includes("浏览器测试记忆条目")',
+    10_000,
+    '新建记忆出现',
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('.mem-item .icon-btn--danger');
+  await cdp.waitFor('!document.querySelector(".mem-list")', 10_000, '删除记忆后空列表');
+  cdp.dialogAccept = false;
+  // 知识库标签页：新建知识页
+  await cdp.click('#memory-tab-knowledge');
+  await cdp.waitFor(
+    'document.querySelector(".memory-body")?.innerText.includes("还没有符合条件的知识库页面")',
+    10_000,
+    '知识库加载',
+  );
+  await cdp.click('.mem-toolbar .btn:not(.btn--ghost)');
+  await cdp.waitFor('!!document.querySelector(".mem-form input.mem-input")', 10_000, '新建知识页表单');
+  await cdp.fill('.mem-form input.mem-input', '浏览器测试知识页');
+  await cdp.fill('.mem-form textarea', '这是浏览器测试写入的知识正文');
+  await cdp.click('.mem-form .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector(".mem-list")?.innerText.includes("浏览器测试知识页")',
+    10_000,
+    '新建知识页出现',
+  );
+  // 导入导出：预览导入 → 确认执行 → 导出
+  importFixtureDir = mkdtempSync(path.join(os.tmpdir(), 'omnilife-browser-import-'));
+  mkdirSync(path.join(importFixtureDir, 'workspace'), { recursive: true });
+  writeFileSync(path.join(importFixtureDir, 'workspace', 'MEMORY.md'), '# MEMORY.md\n\n- 浏览器导入记忆\n', 'utf8');
+  await cdp.click('#memory-tab-io');
+  await cdp.waitFor('!!document.querySelector(".mem-section input.mem-input")', 10_000, '导入导出标签');
+  await cdp.fill('.mem-section input.mem-input', importFixtureDir);
+  await cdp.click('.mem-section .mem-filters .btn[type="submit"]');
+  await cdp.waitFor(
+    'document.querySelector(".mem-report")?.innerText.includes("预览结果")',
+    15_000,
+    '导入预览报告',
+  );
+  const previewText = await cdp.evaluate('document.querySelector(".mem-report").innerText');
+  assert.ok(
+    previewText.includes('记忆文档') && previewText.includes('创建 1 · 跳过 0'),
+    `预览报告应显示将创建 1 篇记忆文档，实际：${previewText.slice(0, 200)}`,
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('.mem-section .mem-filters .btn--ghost');
+  await cdp.waitFor(
+    'document.querySelector(".mem-report")?.innerText.includes("导入结果")',
+    15_000,
+    '导入执行结果',
+  );
+  cdp.dialogAccept = false;
+  const execText = await cdp.evaluate('document.querySelector(".mem-report").innerText');
+  assert.ok(execText.includes('创建 1 · 跳过 0'), '执行后应创建 1 篇记忆文档');
+  await cdp.click('.mem-section .mem-section-head .btn');
+  await cdp.waitFor(
+    'document.querySelector(".mem-file-list")?.innerText.includes("workspace/MEMORY.md")',
+    15_000,
+    '导出文件列表',
+  );
+  const exportText = await cdp.evaluate('document.querySelector(".memory-body").innerText');
+  assert.ok(exportText.includes('下载整包（JSON）'), '导出结果应提供整包下载');
+  // Esc 关闭并归还焦点到顶栏记忆管理按钮
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#memory-drawer")', 10_000, '关闭记忆管理抽屉');
+  assert.equal(
+    await cdp.evaluate('document.activeElement?.classList.contains("memory-trigger")'),
+    true,
+    '关闭后焦点应归还记忆管理按钮',
+  );
+  // 重新打开对话抽屉，供后续窄屏用例使用
+  await cdp.click('.chat-fab');
+  await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '重新打开对话抽屉');
+  await cdp.waitFor('!!document.querySelector(".chat-side-head .btn--small")', 10_000, '会话侧栏');
+
   // 9. 窄屏视口：会话列表按钮不被主区覆盖（真实浏览器命中检查，防止响应式布局回归）
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 390, height: 844, deviceScaleFactor: 1, mobile: false,
@@ -598,7 +694,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、记忆管理、后端故障提示');
 }
 
 try {
@@ -617,6 +713,13 @@ try {
       rmSync(chromeDir, { recursive: true, force: true });
     } catch {
       console.warn(`[browser-e2e] 临时浏览器目录未能清理：${chromeDir}`);
+    }
+  }
+  if (importFixtureDir) {
+    try {
+      rmSync(importFixtureDir, { recursive: true, force: true });
+    } catch {
+      console.warn(`[browser-e2e] 临时导入夹具未能清理：${importFixtureDir}`);
     }
   }
 }

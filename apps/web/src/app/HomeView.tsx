@@ -6,6 +6,7 @@ import type { MouseEvent as ReactMouseEvent } from 'react';
 import { BrandMark } from '@/components/BrandMark';
 import type { AgentSummary, ChatMessage, ConversationSummary } from '@/lib/server-api';
 import { ChatDrawer } from './chat/ChatDrawer';
+import { MemoryDrawer } from './memory/MemoryDrawer';
 import { LogoutButton } from './LogoutButton';
 
 export interface HomeViewProps {
@@ -13,10 +14,12 @@ export interface HomeViewProps {
   workspace: { id: string; name: string };
   /** 模型服务是否已配置：null 表示未知（按已配置渲染）。 */
   modelConfigured: boolean | null;
-  /** 当前空间的启用助手（按排序）；用于对话抽屉的助手选择器。 */
+  /** 当前空间的启用助手（按排序）；用于对话抽屉的助手选择器与记忆管理。 */
   agents: AgentSummary[];
   /** 初始是否展开对话抽屉（/chat 直达为 true；首页 / 为 false）。 */
   initialOpen: boolean;
+  /** 初始是否展开记忆管理抽屉（/memory 直达为 true）。 */
+  initialMemoryOpen?: boolean;
   /** 会话列表与首条会话详情是否已由服务端预取。 */
   initialLoaded: boolean;
   initialConversations: ConversationSummary[];
@@ -30,22 +33,28 @@ export function HomeView({
   modelConfigured,
   agents,
   initialOpen,
+  initialMemoryOpen = false,
   initialLoaded,
   initialConversations,
   initialActiveId,
   initialMessages,
 }: HomeViewProps) {
   const [chatOpen, setChatOpen] = useState(initialOpen);
+  const [memoryOpen, setMemoryOpen] = useState(initialMemoryOpen);
   // SSR 预取的会话快照只用于首次打开；关闭后再次打开时改为客户端重新拉取，避免显示旧数据
   const [snapshotUsable, setSnapshotUsable] = useState(initialLoaded);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
   const navTriggerRef = useRef<HTMLButtonElement | null>(null);
   const wasOpenRef = useRef(initialOpen);
+  const lastMemoryTriggerRef = useRef<HTMLElement | null>(null);
+  const memoryNavTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const wasMemoryOpenRef = useRef(initialMemoryOpen);
 
   const initial = username.trim().charAt(0) || '?';
 
   const openChat = (event: ReactMouseEvent<HTMLElement>): void => {
     lastTriggerRef.current = event.currentTarget;
+    setMemoryOpen(false);
     setChatOpen(true);
   };
 
@@ -55,6 +64,23 @@ export function HomeView({
     }
     setSnapshotUsable(false);
     setChatOpen(false);
+  }, []);
+
+  const openMemory = (event: ReactMouseEvent<HTMLElement>): void => {
+    lastMemoryTriggerRef.current = event.currentTarget;
+    if (typeof window !== 'undefined' && window.location.pathname === '/chat') {
+      window.history.replaceState(null, '', '/');
+    }
+    setSnapshotUsable(false);
+    setChatOpen(false);
+    setMemoryOpen(true);
+  };
+
+  const closeMemory = useCallback((): void => {
+    if (typeof window !== 'undefined' && window.location.pathname === '/memory') {
+      window.history.replaceState(null, '', '/');
+    }
+    setMemoryOpen(false);
   }, []);
 
   // 关闭抽屉后把焦点归还给触发元素；/chat 直达无触发元素时回退到顶栏「对话中心」按钮
@@ -69,6 +95,19 @@ export function HomeView({
     }
     wasOpenRef.current = chatOpen;
   }, [chatOpen]);
+
+  // 记忆管理抽屉关闭后同样归还焦点；/memory 直达回退到顶栏「记忆管理」按钮
+  useEffect(() => {
+    if (wasMemoryOpenRef.current && !memoryOpen) {
+      const trigger = lastMemoryTriggerRef.current;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      } else {
+        memoryNavTriggerRef.current?.focus();
+      }
+    }
+    wasMemoryOpenRef.current = memoryOpen;
+  }, [memoryOpen]);
 
   return (
     <main className="home">
@@ -90,6 +129,17 @@ export function HomeView({
             onClick={openChat}
           >
             对话中心
+          </button>
+          <button
+            ref={memoryNavTriggerRef}
+            type="button"
+            className="nav-link memory-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={memoryOpen}
+            aria-controls="memory-drawer"
+            onClick={openMemory}
+          >
+            记忆管理
           </button>
           <span className="who">
             你好，<b>{username}</b>
@@ -159,6 +209,24 @@ export function HomeView({
               </div>
             </dl>
           </article>
+
+          <div className="entry entry--action">
+            <p className="idx">
+              <b>04</b> 记忆管理
+            </p>
+            <h2>记忆与知识</h2>
+            <p className="desc">查看和整理助手记住的事：条目、文档、每日日记与知识库，也能预览导入并导出备份。</p>
+            <button
+              type="button"
+              className="entry-go entry-go--button"
+              aria-haspopup="dialog"
+              aria-expanded={memoryOpen}
+              aria-controls="memory-drawer"
+              onClick={openMemory}
+            >
+              打开记忆管理 →
+            </button>
+          </div>
         </div>
       </div>
 
@@ -174,7 +242,7 @@ export function HomeView({
         aria-expanded={chatOpen}
         aria-controls="chat-drawer"
         aria-label="打开对话中心"
-        hidden={chatOpen}
+        hidden={chatOpen || memoryOpen}
         onClick={openChat}
       >
         <span className="chat-fab-orb" aria-hidden="true">
@@ -199,6 +267,8 @@ export function HomeView({
           onClose={closeChat}
         />
       ) : null}
+
+      {memoryOpen ? <MemoryDrawer agents={agents} onClose={closeMemory} /> : null}
     </main>
   );
 }

@@ -7,6 +7,12 @@ import {
   validateConfidence,
   validateDailyNoteContent,
   validateDailyNoteDate,
+  validateKnowledgePageBody,
+  validateKnowledgePageSourceIds,
+  validateKnowledgePageStatus,
+  validateKnowledgePageTags,
+  validateKnowledgePageTitle,
+  validateKnowledgePageType,
   validateMemoryDocumentContent,
   validateMemoryDocumentKind,
   validateMemoryDocumentTitle,
@@ -104,6 +110,38 @@ test('日记日期必须是真实存在的 YYYY-MM-DD', () => {
   assert.equal(validateDailyNoteDate('2026-1-1'), null);
   assert.equal(validateDailyNoteDate('2026-12-30T00:00:00Z'), null);
   assert.equal(validateDailyNoteDate(20261230), null);
+});
+
+test('知识库页面校验：类型/状态白名单、标题与正文边界、标签与来源去重上限', () => {
+  for (const value of ['source', 'entity', 'concept', 'synthesis', 'report']) {
+    assert.equal(validateKnowledgePageType(value), value);
+  }
+  assert.equal(validateKnowledgePageType('note'), null);
+  assert.equal(validateKnowledgePageStatus('active'), 'active');
+  assert.equal(validateKnowledgePageStatus('draft'), 'draft');
+  assert.equal(validateKnowledgePageStatus('archived'), 'archived');
+  assert.equal(validateKnowledgePageStatus('deleted'), null);
+
+  assert.equal(validateKnowledgePageTitle('  概念页  '), '概念页');
+  assert.equal(validateKnowledgePageTitle('a'.repeat(200)), 'a'.repeat(200));
+  assert.equal(validateKnowledgePageTitle('a'.repeat(201)), null);
+  assert.equal(validateKnowledgePageTitle('含\n换行'), null);
+  assert.equal(validateKnowledgePageBody('  正文\n第二行  '), '正文\n第二行');
+  assert.equal(validateKnowledgePageBody('a'.repeat(500000)), 'a'.repeat(500000));
+  assert.equal(validateKnowledgePageBody('a'.repeat(500001)), null);
+  assert.equal(validateKnowledgePageBody('含\u0000字符'), null);
+
+  assert.deepEqual(validateKnowledgePageTags([' 资料 ', '笔记', '资料']), ['资料', '笔记']);
+  assert.deepEqual(validateKnowledgePageTags([]), []);
+  assert.equal(validateKnowledgePageTags('资料'), null);
+  assert.equal(validateKnowledgePageTags(['a'.repeat(33)]), null);
+  assert.equal(validateKnowledgePageTags(['含\u0007控制']), null);
+  assert.equal(validateKnowledgePageTags(Array.from({ length: 33 }, (_, index) => `t${index}`)), null);
+
+  assert.deepEqual(validateKnowledgePageSourceIds([' source.a ', 'source.a', 'source.b']), ['source.a', 'source.b']);
+  assert.equal(validateKnowledgePageSourceIds('source.a'), null);
+  assert.equal(validateKnowledgePageSourceIds(['a'.repeat(201)]), null);
+  assert.equal(validateKnowledgePageSourceIds(Array.from({ length: 101 }, (_, index) => `s${index}`)), null);
 });
 
 test('Asia/Shanghai 日期与时间：UTC+8，跨日边界正确', () => {
