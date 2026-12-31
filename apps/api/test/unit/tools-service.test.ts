@@ -212,6 +212,38 @@ test('listTools：返回已注册工具与 enabled 开关，不含密钥或上�
   assert.equal(enabled.mcpEnabled, true);
 });
 
+test('listRegisteredTools：MCP_ENABLED=false 只返回内置工具；开启后并入已启用 MCP 服务的外部工具', async () => {
+  const { prisma } = createFakePrisma();
+  const remote = mcpToolDefinition('mcp__docs__search', 'docs', 'search');
+  const disabledMcp = createFakeMcp({ tools: [remote] });
+  const disabled = service(prisma, { TOOLS_ENABLED: 'true' }, undefined, disabledMcp.mcp);
+  const disabledList = await disabled.listRegisteredTools('personal');
+  assert.equal(disabledList.enabled, true);
+  assert.equal(disabledList.mcpEnabled, false);
+  assert.deepEqual(
+    disabledList.tools.map((tool) => tool.name),
+    ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
+  );
+  assert.equal(disabledMcp.calls.resolveWorkspace, undefined);
+
+  const enabledMcp = createFakeMcp({ tools: [remote] });
+  const enabled = service(prisma, { TOOLS_ENABLED: 'true', MCP_ENABLED: 'true' }, undefined, enabledMcp.mcp);
+  const enabledList = await enabled.listRegisteredTools('personal');
+  assert.equal(enabledList.mcpEnabled, true);
+  assert.deepEqual(
+    enabledList.tools.map((tool) => ({ name: tool.name, kind: tool.kind })),
+    [
+      { name: 'read_skill', kind: 'read' },
+      { name: 'search_memory', kind: 'read' },
+      { name: 'get_current_time', kind: 'read' },
+      { name: 'save_memory', kind: 'write' },
+      { name: 'append_daily_note', kind: 'write' },
+      { name: 'mcp__docs__search', kind: 'write' },
+    ],
+  );
+  assert.equal(enabledMcp.calls.resolveWorkspace, 'personal');
+});
+
 test('工具策略：默认策略与生效工具名；更新合并 allow/deny 并写回 Agent.toolPolicy', async () => {
   const agent: FakeAgent = { id: MAIN, workspaceId: 'personal', toolPolicy: null };
   const { prisma } = createFakePrisma({ agents: [agent] });

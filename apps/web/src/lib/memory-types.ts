@@ -203,6 +203,7 @@ export const MEMORY_ERROR_TEXT: Record<string, string> = {
   NOT_FOUND: '这条内容找不到了，可能已经被删掉了。',
   UNAUTHENTICATED: '登录已失效，请重新登录。',
   FORBIDDEN_ORIGIN: '页面来源校验没通过，刷新页面再试一次。',
+  UPSTREAM_ERROR: '外部服务调用失败：检查一下服务地址和网络，或者稍后再试。',
 };
 
 export const SERVICE_UNAVAILABLE_TEXT = '服务暂时不可用，你的登录还在。稍等几秒再试一次。';

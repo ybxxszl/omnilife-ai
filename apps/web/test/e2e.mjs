@@ -1223,6 +1223,121 @@ async function main() {
   });
   assert.equal(res.status, 204);
 
+  // 5.1f 助手管理与注册表（经同源 rewrite）：含停用列表、详情、创建、部分更新、默认助手不可停用、可注册工具清单
+  res = await fetch(`${webOrigin}/api/agents/manage`);
+  assert.equal(res.status, 401);
+  res = await fetch(`${webOrigin}/api/agents/manage`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const manageText = await res.text();
+  const manageBody = JSON.parse(manageText);
+  assert.equal(manageBody.agents.length, 7);
+  assert.equal(manageBody.agents[0].slug, 'main');
+  assert.equal(manageBody.agents[0].isDefault, true);
+  assert.equal(manageBody.agents[0].enabled, true);
+  assert.equal(typeof manageBody.agents[0].identityLength, 'number');
+  assert.equal(manageText.includes('核心准则'), false, '管理列表不得回传人格正文');
+
+  res = await fetch(`${webOrigin}/api/agents/${conversation.agentId}`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const agentDetail = (await res.json()).agent;
+  assert.ok(agentDetail.identity.length > 0 && agentDetail.soul.length > 0 && agentDetail.rules.length > 0);
+  res = await fetch(`${webOrigin}/api/agents/not-exist`, { headers: { cookie } });
+  assert.equal(res.status, 404);
+
+  res = await fetch(`${webOrigin}/api/agents`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: 'http://evil.example' },
+    body: JSON.stringify({ slug: 'e2e-helper', name: 'E2E 助手', emoji: '🧪', theme: '端到端测试助手' }),
+  });
+  assert.equal(res.status, 403);
+  res = await fetch(`${webOrigin}/api/agents`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ slug: 'Bad Slug', name: 'E2E 助手', emoji: '🧪', theme: '端到端测试助手' }),
+  });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/agents`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({
+      slug: 'e2e-helper',
+      name: 'E2E 助手',
+      emoji: '🧪',
+      theme: '端到端测试助手',
+      identity: '端到端身份',
+      soul: '端到端气质',
+      rules: '端到端规则',
+    }),
+  });
+  assert.equal(res.status, 201);
+  const e2eHelper = (await res.json()).agent;
+  assert.equal(e2eHelper.slug, 'e2e-helper');
+  assert.equal(e2eHelper.isDefault, false);
+  assert.equal(e2eHelper.enabled, true);
+  assert.equal(e2eHelper.sortOrder, 7);
+  res = await fetch(`${webOrigin}/api/agents`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ slug: 'e2e-helper', name: '重复', emoji: '🧪', theme: '重复' }),
+  });
+  assert.equal(res.status, 400);
+
+  res = await fetch(`${webOrigin}/api/agents/${e2eHelper.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ name: 'E2E 改名助手', enabled: false }),
+  });
+  assert.equal(res.status, 200);
+  const e2eUpdated = (await res.json()).agent;
+  assert.equal(e2eUpdated.name, 'E2E 改名助手');
+  assert.equal(e2eUpdated.enabled, false);
+  res = await fetch(`${webOrigin}/api/agents`, { headers: { cookie } });
+  assert.equal((await res.json()).agents.length, 7, '停用助手不出现在启用列表');
+  res = await fetch(`${webOrigin}/api/agents/manage`, { headers: { cookie } });
+  const manageAfter = (await res.json()).agents;
+  assert.equal(manageAfter.length, 8, '停用助手仍在管理列表');
+  assert.equal(manageAfter.find((agent) => agent.slug === 'e2e-helper')?.enabled, false);
+  res = await fetch(`${webOrigin}/api/agents/${e2eHelper.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(res.status, 200);
+  res = await fetch(`${webOrigin}/api/agents`, { headers: { cookie } });
+  assert.equal((await res.json()).agents.length, 8, '重新启用后回到启用列表');
+  res = await fetch(`${webOrigin}/api/agents/${conversation.agentId}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(res.status, 400, '默认助手不可停用');
+  res = await fetch(`${webOrigin}/api/agents/${e2eHelper.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ slug: 'renamed' }),
+  });
+  assert.equal(res.status, 400, 'slug 不可改');
+
+  res = await fetch(`${webOrigin}/api/tools/registered`);
+  assert.equal(res.status, 401);
+  res = await fetch(`${webOrigin}/api/tools/registered`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const registeredBody = await res.json();
+  assert.equal(registeredBody.enabled, true);
+  assert.equal(registeredBody.mcpEnabled, true);
+  assert.deepEqual(
+    registeredBody.tools.map((tool) => tool.name),
+    ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
+  );
+
+  // 清理：停用测试助手（保留记录，不硬删除）
+  res = await fetch(`${webOrigin}/api/agents/${e2eHelper.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(res.status, 200);
+
   // 5.2 未配置模型（同端口切换为 MODEL_* 空串的 API）：status false、发送 400、/chat 显示提示并禁用输入
   configuredApiOutput += apiService.getOutput();
   apiService.kill('SIGTERM');

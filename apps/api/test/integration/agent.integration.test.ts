@@ -323,3 +323,209 @@ test('场景 4（上下文装配）：不同助手的系统消息人格不同，
     await upstream.close();
   }
 });
+
+test('场景 5（管理 API）：含停用助手列表、详情、创建、部分更新与不可改字段、默认助手不可停用、隔离与 Origin', async () => {
+  await resetDatabase();
+  const ctx = await startTestApp(EMPTY_MODEL_ENV);
+  try {
+    // 未登录 401
+    for (const [method, endpoint] of [
+      ['GET', '/agents/manage'],
+      ['POST', '/agents'],
+      ['GET', '/agents/any'],
+      ['PATCH', '/agents/any'],
+    ] as const) {
+      const res = await request(ctx, method, endpoint, method === 'GET' ? {} : { body: {} });
+      assert.equal(res.status, 401, `${method} ${endpoint}`);
+    }
+
+    const login = await loginAsAdmin(ctx);
+    const cookie = cookiePair(login.setCookie);
+
+    // 管理列表：含停用助手、不含人格正文、含摘要字段
+    let res = await request(ctx, 'GET', '/agents/manage', { cookie });
+    assert.equal(res.status, 200);
+    const manageText = await res.text();
+    const manageBody = JSON.parse(manageText) as {
+      agents: {
+        id: string;
+        slug: string;
+        name: string;
+        emoji: string;
+        theme: string;
+        isDefault: boolean;
+        enabled: boolean;
+        sortOrder: number;
+        identityLength: number;
+        soulLength: number;
+        rulesLength: number;
+        updatedAt: string;
+      }[];
+    };
+    assert.deepEqual(
+      manageBody.agents.map((agent) => agent.slug),
+      ['main', 'coder', 'listener', 'lifer', 'worker', 'lover', 'seer'],
+    );
+    assert.equal(manageBody.agents.every((agent) => agent.enabled), true);
+    assert.equal(manageBody.agents[0]?.isDefault, true);
+    assert.equal(manageBody.agents[0]?.identityLength > 0, true);
+    assert.equal(manageBody.agents[0]?.soulLength > 0, true);
+    assert.equal(manageBody.agents[0]?.rulesLength > 0, true);
+    assert.equal(manageText.includes('核心准则'), false);
+    assert.equal(manageText.includes('你的定位是'), false);
+
+    const main = manageBody.agents[0];
+    assert.ok(main);
+
+    // 详情含人格三段；不存在 404
+    res = await request(ctx, 'GET', `/agents/${main.id}`, { cookie });
+    assert.equal(res.status, 200);
+    const mainDetail = (await res.json()) as { agent: { identity: string; soul: string; rules: string; slug: string } };
+    assert.equal(mainDetail.agent.slug, 'main');
+    assert.ok(mainDetail.agent.identity.includes('豆沙包'));
+    assert.ok(mainDetail.agent.soul.includes('核心准则'));
+    assert.ok(mainDetail.agent.rules.length > 0);
+    res = await request(ctx, 'GET', '/agents/not-exist', { cookie });
+    assert.equal(res.status, 404);
+    assert.equal(((await res.json()) as { code: string }).code, 'NOT_FOUND');
+
+    // 非法 Origin 403
+    res = await request(ctx, 'POST', '/agents', {
+      cookie,
+      origin: 'http://evil.example',
+      body: { slug: 'helper', name: '小助手', emoji: '🧭', theme: '帮忙整理资料' },
+    });
+    assert.equal(res.status, 403);
+    assert.equal(((await res.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
+
+    // 创建校验：非法入参统一 400
+    for (const body of [
+      {},
+      { slug: 'Bad', name: '小助手', emoji: '🧭', theme: '主题' },
+      { slug: 'helper', name: '', emoji: '🧭', theme: '主题' },
+      { slug: 'helper', name: '小助手', emoji: '🧭' },
+      { slug: 'helper', name: '小助手', emoji: '🧭', theme: '主题', isDefault: true },
+      { slug: 'helper', name: '小助手', emoji: '🧭', theme: '主题', unknown: 1 },
+      { slug: 'helper', name: '小助手', emoji: '🧭', theme: '主题', sortOrder: 1001 },
+    ]) {
+      res = await request(ctx, 'POST', '/agents', { cookie, body });
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal(((await res.json()) as { code: string }).code, 'VALIDATION_ERROR');
+    }
+
+    // 创建自定义助手：201、非默认、enabled 默认 true、sortOrder 递增
+    res = await request(ctx, 'POST', '/agents', {
+      cookie,
+      body: {
+        slug: 'helper',
+        name: '小助手',
+        emoji: '🧭',
+        theme: '帮忙整理资料',
+        identity: '你负责整理资料。',
+        soul: '安静、利落。',
+        rules: '只整理，不编造。',
+      },
+    });
+    assert.equal(res.status, 201);
+    const created = (await res.json()) as {
+      agent: {
+        id: string;
+        slug: string;
+        name: string;
+        emoji: string;
+        theme: string;
+        isDefault: boolean;
+        enabled: boolean;
+        sortOrder: number;
+        identity: string;
+        soul: string;
+        rules: string;
+      };
+    };
+    assert.equal(created.agent.slug, 'helper');
+    assert.equal(created.agent.isDefault, false);
+    assert.equal(created.agent.enabled, true);
+    assert.equal(created.agent.sortOrder, 7);
+    assert.equal(created.agent.identity, '你负责整理资料。');
+    const helperId = created.agent.id;
+
+    // 同空间 slug 重复 400
+    res = await request(ctx, 'POST', '/agents', {
+      cookie,
+      body: { slug: 'helper', name: '另一个', emoji: '🧭', theme: '主题' },
+    });
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { code: string }).code, 'VALIDATION_ERROR');
+
+    // 新助手出现在启用列表与管理列表
+    res = await request(ctx, 'GET', '/agents', { cookie });
+    assert.equal(((await res.json()) as { agents: { slug: string }[] }).agents.length, 8);
+    res = await request(ctx, 'GET', '/agents/manage', { cookie });
+    assert.equal(((await res.json()) as { agents: { slug: string }[] }).agents.length, 8);
+
+    // 部分更新：改名称/人格/停用；停用后不在启用列表但仍在管理列表，历史可读
+    res = await request(ctx, 'PATCH', `/agents/${helperId}`, {
+      cookie,
+      body: { name: '资料小助手', identity: '新的定位', enabled: false },
+    });
+    assert.equal(res.status, 200);
+    const updated = (await res.json()) as { agent: { name: string; identity: string; enabled: boolean } };
+    assert.equal(updated.agent.name, '资料小助手');
+    assert.equal(updated.agent.identity, '新的定位');
+    assert.equal(updated.agent.enabled, false);
+    res = await request(ctx, 'GET', '/agents', { cookie });
+    const enabledList = (await res.json()) as { agents: { slug: string }[] };
+    assert.equal(enabledList.agents.length, 7);
+    assert.equal(enabledList.agents.some((agent) => agent.slug === 'helper'), false);
+    res = await request(ctx, 'GET', '/agents/manage', { cookie });
+    const manageAfter = (await res.json()) as { agents: { slug: string; enabled: boolean }[] };
+    const helperRow = manageAfter.agents.find((agent) => agent.slug === 'helper');
+    assert.equal(helperRow?.enabled, false);
+    res = await request(ctx, 'GET', `/agents/${helperId}`, { cookie });
+    assert.equal(((await res.json()) as { agent: { name: string } }).agent.name, '资料小助手');
+
+    // 重新启用后回到启用列表
+    res = await request(ctx, 'PATCH', `/agents/${helperId}`, { cookie, body: { enabled: true } });
+    assert.equal(res.status, 200);
+    res = await request(ctx, 'GET', '/agents', { cookie });
+    assert.equal(((await res.json()) as { agents: { slug: string }[] }).agents.length, 8);
+
+    // 默认助手不可停用；空体、不可改字段、非法入参 400
+    res = await request(ctx, 'PATCH', `/agents/${main.id}`, { cookie, body: { enabled: false } });
+    assert.equal(res.status, 400);
+    assert.equal(((await res.json()) as { code: string }).code, 'VALIDATION_ERROR');
+    for (const body of [{}, { slug: 'renamed' }, { isDefault: true }, { toolPolicy: { allow: null, deny: [] } }, { name: '' }]) {
+      res = await request(ctx, 'PATCH', `/agents/${helperId}`, { cookie, body });
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.equal(((await res.json()) as { code: string }).code, 'VALIDATION_ERROR');
+    }
+    // 默认助手仍可改名称与人格
+    res = await request(ctx, 'PATCH', `/agents/${main.id}`, { cookie, body: { name: '豆沙包' } });
+    assert.equal(res.status, 200);
+
+    // 不存在或他空间 404
+    res = await request(ctx, 'PATCH', '/agents/not-exist', { cookie, body: { name: 'x' } });
+    assert.equal(res.status, 404);
+    await ctx.prisma.workspace.create({ data: { id: 'other', name: '另一个空间' } });
+    const otherAgent = await ctx.prisma.agent.create({
+      data: { workspaceId: 'other', slug: 'main', name: '别人的助手', emoji: '🤖', theme: '别处', isDefault: true },
+    });
+    res = await request(ctx, 'GET', `/agents/${otherAgent.id}`, { cookie });
+    assert.equal(res.status, 404);
+    res = await request(ctx, 'PATCH', `/agents/${otherAgent.id}`, { cookie, body: { name: '改别人的' } });
+    assert.equal(res.status, 404);
+    res = await request(ctx, 'GET', '/agents/manage', { cookie });
+    const isolated = (await res.json()) as { agents: { name: string }[] };
+    assert.equal(isolated.agents.some((agent) => agent.name === '别人的助手'), false);
+
+    // 新助手沿用默认工具策略
+    res = await request(ctx, 'GET', `/agents/${helperId}/tool-policy`, { cookie });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      toolPolicy: { allow: null, deny: [] },
+      tools: ['read_skill', 'search_memory', 'get_current_time'],
+    });
+  } finally {
+    await ctx.close();
+  }
+});

@@ -46,6 +46,15 @@ export interface ToolPolicyView {
   tools: string[];
 }
 
+function toToolInfoView(tool: ToolDefinition): ToolInfoView {
+  return {
+    name: tool.name,
+    description: tool.description,
+    kind: tool.kind,
+    parameters: tool.parameters,
+  };
+}
+
 export interface ToolCallInput {
   id: string;
   name: string;
@@ -114,12 +123,22 @@ export class ToolsService {
     return {
       enabled: this.config.toolsEnabled,
       mcpEnabled: this.config.mcpEnabled,
-      tools: BUILTIN_TOOLS.map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        kind: tool.kind,
-        parameters: tool.parameters,
-      })),
+      tools: BUILTIN_TOOLS.map(toToolInfoView),
+    };
+  }
+
+  /**
+   * 当前空间可注册工具清单（REQ-20261231-manage-console，D-061）：
+   * 内置工具 + MCP_ENABLED=true 时已启用 MCP 服务的外部工具（单服务发现失败跳过），供平台管理勾选授权。
+   */
+  async listRegisteredTools(
+    workspaceId: string,
+  ): Promise<{ enabled: boolean; mcpEnabled: boolean; tools: ToolInfoView[] }> {
+    const registered = await this.resolveRegisteredTools(workspaceId);
+    return {
+      enabled: this.config.toolsEnabled,
+      mcpEnabled: this.config.mcpEnabled,
+      tools: registered.map(toToolInfoView),
     };
   }
 

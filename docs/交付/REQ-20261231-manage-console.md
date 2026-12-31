@@ -1,9 +1,9 @@
 # REQ-20261231-manage-console 管理界面缺口补齐（平台管理抽屉与助手管理 API）
 
-状态：draft
+状态：done
 类型：REQ
 日期：2026-12-31
-流程级别：待主会话定级（A 简版 / A 完整 / B / C）
+流程级别：A 完整（含后端 API、前端抽屉、单元/集成/E2E/浏览器 E2E 与文档同步）
 
 ## 背景与目标
 
@@ -30,15 +30,15 @@
 
 ## 验收场景
 
-- [ ] 场景 1（助手管理 API 与校验）：未登录 401；`GET /api/agents/manage` 返回当前空间全部助手（含停用、按排序）且不含人格正文；`GET /api/agents/:id` 返回人格三段；创建自定义助手返回 201（默认 `enabled=true`、`isDefault=false`、`sortOrder` 递增），非法入参（slug 格式/长度、名称、emoji、主题、人格长度、`sortOrder`）400 `VALIDATION_ERROR`，同空间 slug 重复 400；部分更新可改字段、空体 400、含 `slug`/`isDefault` 等不可改字段 400；默认助手停用 400；停用后不出现在 `GET /api/agents` 但仍在 `GET /api/agents/manage`；不存在或他空间 404 `NOT_FOUND`；非法 Origin 403。
-- [ ] 场景 2（工具授权注册表）：`GET /api/tools/registered` 返回 `enabled`/`mcpEnabled` 与 `tools`（内置 5 个工具；`MCP_ENABLED=true` 时含已启用 MCP 服务的外部工具，发现失败的服务跳过）；按清单勾选保存 `allow` 后生效 `tools` 与勾选一致；恢复默认策略 `allow=null, deny=[]` 后只读工具可用、写入与外部工具不可用。
-- [ ] 场景 3（平台管理抽屉与入口）：首页顶栏「平台管理」按钮与 05 卡片打开 `#manage-drawer`（`role="dialog"`、`aria-modal`、焦点圈闭、Esc/遮罩关闭、焦点归还）；`/manage` 直达自动展开（未登录跳登录保留回跳）；与对话/记忆抽屉互斥；四个标签页可切换。
-- [ ] 场景 4（助手标签页）：列出 7 个内置助手（默认助手有标记）；新建助手后出现在助手列表与对话助手选择器；编辑名称/人格并保存后详情回读一致；停用后从对话助手选择器消失、仍可在平台管理看到并可重新启用；默认助手的停用入口不可用或提示原因。
-- [ ] 场景 5（技能标签页）：列表按范围/助手/启用/关键词过滤；新建技能（全局/助手级）后出现在列表；查看详情加载正文；编辑名称/描述/正文/附件并保存；启停切换；删除需确认且删除后不再出现；从目录预览导入不写库、执行导入后新增计数正确。
-- [ ] 场景 6（工具授权标签页）：选择助手后展示默认策略/自定义模式与工具勾选（含只读/写入/外部工具说明）；默认策略下只读勾选、写入未勾选且不可编辑；切换自定义勾选写入工具并保存后生效；切回默认策略恢复只读默认。
-- [ ] 场景 7（MCP 服务标签页）：列表展示服务名/地址/启用/令牌有无且不回显令牌；新建服务（含令牌）后列表显示「已保存令牌」；编辑时留空保持令牌、勾选清除后变为无令牌；探测显示工具清单（`mcp__…` 名称与说明），探测失败展示可读错误且不泄露令牌；启停切换；删除需确认。
-- [ ] 场景 8（反向 / 边界）：表单本地校验（必填、长度、slug 格式）给出可读提示并保留输入；401 跳登录并保留回跳；服务不可用显示服务不可用文案；MCP 开关未开启时显示提示说明配置暂不参与对话；工具调用开关未开启时显示提示说明授权保存后待开启生效。
-- [ ] 场景 9（越权 / 隔离）：助手管理、技能、工具授权、MCP 服务接口均按当前空间隔离（他空间数据 404/不可见）；未登录 401；写接口非法 Origin 403；MCP 令牌不出现在任何接口响应、页面 HTML 与日志中。
+- [x] 场景 1（助手管理 API 与校验）：未登录 401；`GET /api/agents/manage` 返回当前空间全部助手（含停用、按排序）且不含人格正文；`GET /api/agents/:id` 返回人格三段；创建自定义助手返回 201（默认 `enabled=true`、`isDefault=false`、`sortOrder` 递增），非法入参（slug 格式/长度、名称、emoji、主题、人格长度、`sortOrder`）400 `VALIDATION_ERROR`，同空间 slug 重复 400；部分更新可改字段、空体 400、含 `slug`/`isDefault` 等不可改字段 400；默认助手停用 400；停用后不出现在 `GET /api/agents` 但仍在 `GET /api/agents/manage`；不存在或他空间 404 `NOT_FOUND`；非法 Origin 403。
+- [x] 场景 2（工具授权注册表）：`GET /api/tools/registered` 返回 `enabled`/`mcpEnabled` 与 `tools`（内置 5 个工具；`MCP_ENABLED=true` 时含已启用 MCP 服务的外部工具，发现失败的服务跳过）；按清单勾选保存 `allow` 后生效 `tools` 与勾选一致；恢复默认策略 `allow=null, deny=[]` 后只读工具可用、写入与外部工具不可用。
+- [x] 场景 3（平台管理抽屉与入口）：首页顶栏「平台管理」按钮与 05 卡片打开 `#manage-drawer`（`role="dialog"`、`aria-modal`、焦点圈闭、Esc/遮罩关闭、焦点归还）；`/manage` 直达自动展开（未登录跳登录保留回跳）；与对话/记忆抽屉互斥；四个标签页可切换。
+- [x] 场景 4（助手标签页）：列出 7 个内置助手（默认助手有标记）；新建助手后出现在助手列表与对话助手选择器；编辑名称/人格并保存后详情回读一致；停用后从对话助手选择器消失、仍可在平台管理看到并可重新启用；默认助手的停用入口不可用或提示原因。
+- [x] 场景 5（技能标签页）：列表按范围/助手/启用/关键词过滤；新建技能（全局/助手级）后出现在列表；查看详情加载正文；编辑名称/描述/正文/附件并保存；启停切换；删除需确认且删除后不再出现；从目录预览导入不写库、执行导入后新增计数正确。
+- [x] 场景 6（工具授权标签页）：选择助手后展示默认策略/自定义模式与工具勾选（含只读/写入/外部工具说明）；默认策略下只读勾选、写入未勾选且不可编辑；切换自定义勾选写入工具并保存后生效；切回默认策略恢复只读默认。
+- [x] 场景 7（MCP 服务标签页）：列表展示服务名/地址/启用/令牌有无且不回显令牌；新建服务（含令牌）后列表显示「已保存令牌」；编辑时留空保持令牌、勾选清除后变为无令牌；探测显示工具清单（`mcp__…` 名称与说明），探测失败展示可读错误且不泄露令牌；启停切换；删除需确认。
+- [x] 场景 8（反向 / 边界）：表单本地校验（必填、长度、slug 格式）给出可读提示并保留输入；401 跳登录并保留回跳；服务不可用显示服务不可用文案；MCP 开关未开启时显示提示说明配置暂不参与对话；工具调用开关未开启时显示提示说明授权保存后待开启生效。
+- [x] 场景 9（越权 / 隔离）：助手管理、技能、工具授权、MCP 服务接口均按当前空间隔离（他空间数据 404/不可见）；未登录 401；写接口非法 Origin 403；MCP 令牌不出现在任何接口响应、页面 HTML 与日志中。
 
 ## 待确认问题（一次确认）
 
@@ -51,18 +51,18 @@
 
 ## 实现与测试位置
 
-- 代码：
-- 测试：
-- 文档更新：技术现状 / 旅程地图 / 决策台账 / 文档口径策略（`scripts/doc-policy.json`）
+- 代码：后端 `apps/api/src/agents/agent-input.ts`（管理入参校验常量与函数：`validateAgentSlug`/`validateAgentName`/`validateAgentEmoji`/`validateAgentTheme`/`validateAgentPersona`/`validateAgentEnabled`/`validateAgentSortOrder`、`validateAgentCreate`、`validateAgentPatch`；slug `^[a-z][a-z0-9_-]*$` 1–24、名称 1–24、emoji 1–8 码点、主题 1–200、人格 ≤8000、`sortOrder` 0–1000 整数，`slug`/`isDefault`/`toolPolicy` 等不可改字段 400）、`apps/api/src/agents/agent.service.ts`（`AgentManageView`/`AgentDetailView`、`listManageAgents` 含停用不含正文、`getAgent`、`createAgent` 自动 `sortOrder` 最大值 +1 且 `isDefault=false`、`updateAgent` 默认助手停用 400、P2002→400、P2025→404）、`apps/api/src/agents/agent.controller.ts`（路由顺序 `GET /api/agents`、`GET /api/agents/manage`、`GET/PATCH /api/agents/:id/tool-policy`、`GET /api/agents/:id`、`POST /api/agents`、`PATCH /api/agents/:id`）、`apps/api/src/tools/tools.service.ts`（`toToolInfoView`、`listRegisteredTools`：`MCP_ENABLED=false` 只内置工具，开启后并入已启用 MCP 服务外部工具、发现失败跳过）、`apps/api/src/tools/tools.controller.ts`（`GET /api/tools/registered`，`GET /api/tools` 与策略响应契约不变）；前端 `apps/web/src/lib/manage-types.ts`（管理类型、`TOOL_KIND_LABELS`、`SKILL_IMPORT_ACTION_LABELS`/`SKILL_IMPORT_REASON_LABELS`、`parseSkillAttachments`/`formatSkillAttachments`、`isCustomPolicy`/`buildPolicyPayload`/`defaultAllowedNames`/`initialSelectedTools`）、`apps/web/src/lib/memory-types.ts`（`UPSTREAM_ERROR` 可读文案）、`apps/web/src/app/manage/page.tsx`（`/manage` 直达与未登录回跳）、`ManageDrawer.tsx`（四标签页、焦点圈闭、Esc/遮罩关闭、互斥、`openPolicy`）、`AgentsPanel.tsx`、`SkillsPanel.tsx`、`ToolPolicyPanel.tsx`、`McpPanel.tsx`、`apps/web/src/app/HomeView.tsx`（`manageOpen`、顶栏「平台管理」按钮与 05 卡片、三抽屉互斥、`agentList` 本地状态与 `refreshAgents`）、`apps/web/src/app/globals.css`（`.manage-*` 与 `.mem-textarea--tall`，仅用 `:root` 令牌）。
+- 测试：单元 `apps/api/test/unit/agent-input.test.ts`（6：slug、名称/emoji/主题、人格、启用与排序号、创建体、部分更新体）、`tools-service.test.ts`（+1 `listRegisteredTools`：关闭只内置、开启并入外部工具）、`apps/web/test/manage-types.test.ts`（5：附件清单解析/格式化、`isCustomPolicy`、`buildPolicyPayload`、默认策略勾选、自定义授权勾选）；集成 `apps/api/test/integration/agent.integration.test.ts`（场景 5 管理 API：401、manage 列表含停用不含正文、详情含人格、404、非法 Origin 403、创建校验 7 种 400、创建 helper 201 与 `sortOrder` 递增、slug 重复 400、启用列表不含停用、部分更新改名/人格/停用、默认助手停用 400、空体/不可改字段/非法 400、默认助手改名 200、不存在或他空间 404、隔离、新助手默认策略与只读工具）、`tools.integration.test.ts`（场景 7 补 `/api/tools/registered` 401/200 与 5 个内置工具）、`mcp.integration.test.ts`（场景 4 补 `/api/tools/registered` 含 `mcp__docs__search` 与 `save_memory` 且响应不含令牌）；端到端 `apps/web/test/e2e.mjs`（5.1f 助手管理与注册表：401、manage/详情/404、非法 Origin 403、非法 slug 400、创建 `e2e-helper` 201、重复 400、PATCH 改名+停用、启用/管理列表差异、重新启用、默认助手停用 400、`slug` 不可改 400、`/api/tools/registered` 401/200 与 5 个内置工具、清理）；浏览器级 `apps/web/test/browser-e2e.mjs`（8.58 平台管理抽屉：入口与 ARIA/焦点、四标签页、新建助手并验证对话选择器、默认/自定义工具授权与恢复默认、新建/停用/编辑/删除技能、新建/探测/清除令牌/删除 MCP 服务、关闭归还焦点；`cdp.click` 先 `scrollIntoView` 再取坐标）。合计 API 单元 255、Web 单元 25、集成 91。
+- 文档更新：技术现状（新增「域十一：平台管理界面与助手管理 API（P4 管理界面补齐）」，更新总览目录结构/已知缺口与域二~域十证据与缺口）、旅程地图（更新 J-005/J-011/J-012/J-013/J-014，新增 J-015）、决策台账 D-061、术语表（新增平台管理、工具授权、可注册工具清单，更新助手）、Agent平台设计、总体设计、隐私与信任设计、错误与降级矩阵、设计系统、界面用词表、交付索引与工作日志。
 
 ## 审查记录
 
-- 需求审查：
-- 代码审查：
-- 未运行或跳过的检查及原因：
+- 需求审查：主会话自审通过（待确认 4 项按默认建议执行，2026-12-31「补齐管理界面缺口」），验收场景 9 项与批次范围一致；无 P0/P1。
+- 代码审查：主会话逐文件自审 + typecheck/lint/全量门禁，P0/P1 为 0；实现中修复：原计划在策略响应增加 `registered` 会破坏既有严格 `deepEqual` 断言，改为新增独立 `GET /api/tools/registered` 并同步需求骨架；`ToolPolicyPanel` 切换助手时旧响应短暂残留（拉取 effect 开头清空）；浏览器 E2E 长表单提交按钮在视口外导致点击落空，`cdp.click` 改为先滚动到可视区再取坐标；技能表单两个 textarea 用 placeholder 区分并补断言选择器。
+- 未运行或跳过的检查及原因：无（全量门禁 11 阶段与快速门禁全部运行并通过）。
 
 ## 验证结果
 
-- 证据等级（实测 / 文档核对 / 待核验）：
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：
+- 证据等级（实测 / 文档核对 / 待核验）：`实测`（2026-12-31 本机全量门禁 11 阶段 PASS：API 单元 255、Web 单元 25、集成 91、E2E、浏览器 E2E；临时 PostgreSQL 16 测试库 + 本机 Chrome）。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：全量 `gate-20261231T143640151Z.json`（11 阶段 PASS）；回填后快速门禁待回填。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `6e75526`、骨架 `8bab05f`、实现与文档（见提交信息含 `REQ-20261231-manage-console`）。

@@ -603,6 +603,21 @@ test('MCP 场景 4：显式允许 + 确认允许后调用远程工具并回传�
     await createServer(ctx, cookie, { name: 'docs', url: fakeMcp.url, token: 'tok-secret-1' });
     await allowTools(ctx, cookie, mainAgentId, ['mcp__docs__search']);
 
+    // 可注册工具清单（平台管理授权用）：含内置工具与已启用 MCP 服务的外部工具，不含令牌
+    const registeredRes = await request(ctx, 'GET', '/tools/registered', { cookie });
+    assert.equal(registeredRes.status, 200);
+    const registeredText = await registeredRes.text();
+    const registeredBody = JSON.parse(registeredText) as {
+      enabled: boolean;
+      mcpEnabled: boolean;
+      tools: { name: string; kind: string }[];
+    };
+    assert.equal(registeredBody.enabled, true);
+    assert.equal(registeredBody.mcpEnabled, true);
+    assert.equal(registeredBody.tools.some((tool) => tool.name === 'mcp__docs__search' && tool.kind === 'write'), true);
+    assert.equal(registeredBody.tools.some((tool) => tool.name === 'save_memory' && tool.kind === 'write'), true);
+    assert.equal(registeredText.includes('tok-secret-1'), false);
+
     // 允许路径
     const conversationId = await createConversation(ctx, cookie);
     upstream.state.steps = [

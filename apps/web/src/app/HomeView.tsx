@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 
 import { BrandMark } from '@/components/BrandMark';
+import { redirectToLogin } from '@/lib/memory-client';
 import type { AgentSummary, ChatMessage, ConversationSummary } from '@/lib/server-api';
 import { ChatDrawer } from './chat/ChatDrawer';
+import { ManageDrawer } from './manage/ManageDrawer';
 import { MemoryDrawer } from './memory/MemoryDrawer';
 import { LogoutButton } from './LogoutButton';
 
@@ -20,6 +22,8 @@ export interface HomeViewProps {
   initialOpen: boolean;
   /** 初始是否展开记忆管理抽屉（/memory 直达为 true）。 */
   initialMemoryOpen?: boolean;
+  /** 初始是否展开平台管理抽屉（/manage 直达为 true）。 */
+  initialManageOpen?: boolean;
   /** 会话列表与首条会话详情是否已由服务端预取。 */
   initialLoaded: boolean;
   initialConversations: ConversationSummary[];
@@ -34,6 +38,7 @@ export function HomeView({
   agents,
   initialOpen,
   initialMemoryOpen = false,
+  initialManageOpen = false,
   initialLoaded,
   initialConversations,
   initialActiveId,
@@ -41,6 +46,9 @@ export function HomeView({
 }: HomeViewProps) {
   const [chatOpen, setChatOpen] = useState(initialOpen);
   const [memoryOpen, setMemoryOpen] = useState(initialMemoryOpen);
+  const [manageOpen, setManageOpen] = useState(initialManageOpen);
+  // 助手列表在平台管理里增删改/启停后由客户端刷新，对话与记忆抽屉共用同一份
+  const [agentList, setAgentList] = useState<AgentSummary[]>(agents);
   // SSR 预取的会话快照只用于首次打开；关闭后再次打开时改为客户端重新拉取，避免显示旧数据
   const [snapshotUsable, setSnapshotUsable] = useState(initialLoaded);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
@@ -49,12 +57,19 @@ export function HomeView({
   const lastMemoryTriggerRef = useRef<HTMLElement | null>(null);
   const memoryNavTriggerRef = useRef<HTMLButtonElement | null>(null);
   const wasMemoryOpenRef = useRef(initialMemoryOpen);
+  const lastManageTriggerRef = useRef<HTMLElement | null>(null);
+  const manageNavTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const wasManageOpenRef = useRef(initialManageOpen);
 
   const initial = username.trim().charAt(0) || '?';
 
   const openChat = (event: ReactMouseEvent<HTMLElement>): void => {
     lastTriggerRef.current = event.currentTarget;
+    if (typeof window !== 'undefined' && (window.location.pathname === '/memory' || window.location.pathname === '/manage')) {
+      window.history.replaceState(null, '', '/');
+    }
     setMemoryOpen(false);
+    setManageOpen(false);
     setChatOpen(true);
   };
 
@@ -68,11 +83,12 @@ export function HomeView({
 
   const openMemory = (event: ReactMouseEvent<HTMLElement>): void => {
     lastMemoryTriggerRef.current = event.currentTarget;
-    if (typeof window !== 'undefined' && window.location.pathname === '/chat') {
+    if (typeof window !== 'undefined' && (window.location.pathname === '/chat' || window.location.pathname === '/manage')) {
       window.history.replaceState(null, '', '/');
     }
     setSnapshotUsable(false);
     setChatOpen(false);
+    setManageOpen(false);
     setMemoryOpen(true);
   };
 
@@ -81,6 +97,39 @@ export function HomeView({
       window.history.replaceState(null, '', '/');
     }
     setMemoryOpen(false);
+  }, []);
+
+  const openManage = (event: ReactMouseEvent<HTMLElement>): void => {
+    lastManageTriggerRef.current = event.currentTarget;
+    if (typeof window !== 'undefined' && (window.location.pathname === '/chat' || window.location.pathname === '/memory')) {
+      window.history.replaceState(null, '', '/');
+    }
+    setSnapshotUsable(false);
+    setChatOpen(false);
+    setMemoryOpen(false);
+    setManageOpen(true);
+  };
+
+  const closeManage = useCallback((): void => {
+    if (typeof window !== 'undefined' && window.location.pathname === '/manage') {
+      window.history.replaceState(null, '', '/');
+    }
+    setManageOpen(false);
+  }, []);
+
+  const refreshAgents = useCallback(async (): Promise<void> => {
+    try {
+      const res = await fetch('/api/agents', { credentials: 'same-origin', cache: 'no-store' });
+      if (res.status === 401) {
+        redirectToLogin();
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as { agents?: AgentSummary[] };
+      if (Array.isArray(data.agents)) setAgentList(data.agents);
+    } catch {
+      // 刷新失败不打断管理操作，下次重新打开页面会拿到最新列表
+    }
   }, []);
 
   // 关闭抽屉后把焦点归还给触发元素；/chat 直达无触发元素时回退到顶栏「对话中心」按钮
@@ -108,6 +157,19 @@ export function HomeView({
     }
     wasMemoryOpenRef.current = memoryOpen;
   }, [memoryOpen]);
+
+  // 平台管理抽屉关闭后同样归还焦点；/manage 直达回退到顶栏「平台管理」按钮
+  useEffect(() => {
+    if (wasManageOpenRef.current && !manageOpen) {
+      const trigger = lastManageTriggerRef.current;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      } else {
+        manageNavTriggerRef.current?.focus();
+      }
+    }
+    wasManageOpenRef.current = manageOpen;
+  }, [manageOpen]);
 
   return (
     <main className="home">
@@ -140,6 +202,17 @@ export function HomeView({
             onClick={openMemory}
           >
             记忆管理
+          </button>
+          <button
+            ref={manageNavTriggerRef}
+            type="button"
+            className="nav-link manage-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={manageOpen}
+            aria-controls="manage-drawer"
+            onClick={openManage}
+          >
+            平台管理
           </button>
           <span className="who">
             你好，<b>{username}</b>
@@ -227,6 +300,24 @@ export function HomeView({
               打开记忆管理 →
             </button>
           </div>
+
+          <div className="entry entry--action">
+            <p className="idx">
+              <b>05</b> 平台管理
+            </p>
+            <h2>助手与能力</h2>
+            <p className="desc">管理助手与人格、技能、按助手的工具授权，以及远程 MCP 服务；改完就在对话里生效。</p>
+            <button
+              type="button"
+              className="entry-go entry-go--button"
+              aria-haspopup="dialog"
+              aria-expanded={manageOpen}
+              aria-controls="manage-drawer"
+              onClick={openManage}
+            >
+              打开平台管理 →
+            </button>
+          </div>
         </div>
       </div>
 
@@ -242,7 +333,7 @@ export function HomeView({
         aria-expanded={chatOpen}
         aria-controls="chat-drawer"
         aria-label="打开对话中心"
-        hidden={chatOpen || memoryOpen}
+        hidden={chatOpen || memoryOpen || manageOpen}
         onClick={openChat}
       >
         <span className="chat-fab-orb" aria-hidden="true">
@@ -263,12 +354,14 @@ export function HomeView({
           initialActiveId={snapshotUsable ? initialActiveId : null}
           initialMessages={snapshotUsable ? initialMessages : []}
           modelConfigured={modelConfigured}
-          agents={agents}
+          agents={agentList}
           onClose={closeChat}
         />
       ) : null}
 
-      {memoryOpen ? <MemoryDrawer agents={agents} onClose={closeMemory} /> : null}
+      {memoryOpen ? <MemoryDrawer agents={agentList} onClose={closeMemory} /> : null}
+
+      {manageOpen ? <ManageDrawer onClose={closeManage} onAgentsRefresh={refreshAgents} /> : null}
     </main>
   );
 }

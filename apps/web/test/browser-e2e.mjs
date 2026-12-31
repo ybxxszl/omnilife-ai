@@ -454,6 +454,7 @@ class Cdp {
     const point = await this.evaluate(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return null;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
       const r = el.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`);
@@ -1104,6 +1105,210 @@ async function main() {
     true,
     '关闭后焦点应归还记忆管理按钮',
   );
+  // 8.58 平台管理抽屉（D-061）：助手 / 技能 / 工具授权 / MCP 服务四个标签页的关键路径
+  await cdp.click('.manage-trigger');
+  await cdp.waitFor('!!document.querySelector("#manage-drawer")', 10_000, '平台管理抽屉');
+  assert.equal(await cdp.evaluate('document.querySelector("#manage-drawer").getAttribute("role")'), 'dialog');
+  assert.equal(await cdp.evaluate('document.querySelector("#manage-drawer").getAttribute("aria-modal")'), 'true');
+  assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '关闭平台管理', '初始焦点应在关闭按钮');
+  assert.equal(await cdp.evaluate('document.querySelector(".manage-trigger").getAttribute("aria-expanded")'), 'true');
+  assert.equal(await cdp.evaluate('document.querySelectorAll("#manage-drawer .memory-tab").length'), 4, '平台管理应有四个标签页');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-agents")?.innerText.includes("豆沙包")',
+    10_000,
+    '助手列表加载',
+  );
+  assert.equal(await cdp.evaluate('document.querySelectorAll("#manage-panel-agents .mem-item").length'), 7, '默认 7 个助手');
+
+  // 新建助手：出现在管理列表与对话助手选择器
+  await cdp.click('#manage-panel-agents .mem-toolbar .btn:not(.btn--ghost)');
+  await cdp.waitFor('!!document.querySelector(\'#manage-panel-agents input[placeholder="helper"]\')', 10_000, '新建助手表单');
+  await cdp.fill('#manage-panel-agents input[placeholder="helper"]', 'browser-helper');
+  await cdp.fill('#manage-panel-agents input[placeholder="资料小助手"]', '浏览器助手');
+  await cdp.fill('#manage-panel-agents input[placeholder="🧭"]', '🧪');
+  await cdp.fill('#manage-panel-agents input[placeholder="靠谱的资料整理助手，帮你把零散记录归档成条目"]', '浏览器测试用的助手');
+  await cdp.click('#manage-panel-agents .mem-form .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-agents")?.innerText.includes("浏览器助手")',
+    10_000,
+    '新建助手出现在管理列表',
+  );
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#manage-drawer")', 10_000, '关闭平台管理抽屉');
+  assert.equal(
+    await cdp.evaluate('document.activeElement?.classList.contains("manage-trigger")'),
+    true,
+    '关闭后焦点应归还平台管理按钮',
+  );
+  await cdp.click('.chat-fab');
+  await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '打开对话抽屉验证助手');
+  await cdp.waitFor(
+    '[...document.querySelectorAll(".agent-chip-name")].some((el) => el.textContent.includes("浏览器助手"))',
+    10_000,
+    '新助手出现在对话助手选择器',
+  );
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#chat-drawer")', 10_000, '关闭对话抽屉');
+
+  // 工具授权：选中新助手，默认策略下只读勾选、写入不可勾；切自定义勾选 save_memory 并保存，再恢复默认
+  await cdp.click('.manage-trigger');
+  await cdp.waitFor('!!document.querySelector("#manage-drawer")', 10_000, '重新打开平台管理');
+  await cdp.click('#manage-tab-tools');
+  await cdp.waitFor(
+    'document.querySelectorAll("#manage-panel-tools .manage-tool-option").length === 5',
+    10_000,
+    '可注册工具清单加载',
+  );
+  const helperId = await cdp.evaluate(`(() => {
+    const select = document.querySelector('#manage-panel-tools select');
+    const option = [...select.options].find((item) => item.textContent.includes('浏览器助手'));
+    if (!option) return '';
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    setter.call(select, option.value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return option.value;
+  })()`);
+  assert.ok(helperId, '工具授权助手选择器应包含新助手');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tools .mem-form h3")?.innerText.includes("浏览器助手")',
+    10_000,
+    '工具授权加载新助手',
+  );
+  const defaultState = await cdp.evaluate(`(() => {
+    const readBox = document.querySelector('#manage-panel-tools .manage-tool-option[data-tool-name="read_skill"] input');
+    const writeBox = document.querySelector('#manage-panel-tools .manage-tool-option[data-tool-name="save_memory"] input');
+    return { readChecked: readBox.checked, writeChecked: writeBox.checked, writeDisabled: writeBox.disabled };
+  })()`);
+  assert.equal(defaultState.readChecked, true, '默认策略只读工具应勾选');
+  assert.equal(defaultState.writeChecked, false, '默认策略写入工具不应勾选');
+  assert.equal(defaultState.writeDisabled, true, '默认策略下工具勾选不可编辑');
+  await cdp.click('#manage-panel-tools .mem-checkboxes label:nth-child(2) input');
+  await cdp.click('#manage-panel-tools .manage-tool-option[data-tool-name="save_memory"] input');
+  await cdp.click('#manage-panel-tools .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tools .notice--ok")?.innerText.includes("当前助手可用 4 个工具")',
+    10_000,
+    '保存自定义工具授权',
+  );
+  await cdp.click('#manage-panel-tools .mem-form-actions .btn--ghost');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tools .notice--ok")?.innerText.includes("已恢复默认策略")',
+    10_000,
+    '恢复默认策略',
+  );
+
+  // 技能：新建 → 停用 → 编辑回读正文 → 删除
+  await cdp.click('#manage-tab-skills');
+  await cdp.waitFor('!!document.querySelector("#manage-panel-skills .mem-toolbar .btn:not(.btn--ghost)")', 10_000, '技能标签页');
+  await cdp.click('#manage-panel-skills .mem-toolbar .btn:not(.btn--ghost)');
+  await cdp.waitFor('!!document.querySelector(\'#manage-panel-skills input[placeholder="coffee-notes"]\')', 10_000, '新建技能表单');
+  await cdp.fill('#manage-panel-skills input[placeholder="coffee-notes"]', 'browser-skill');
+  await cdp.fill('#manage-panel-skills input[placeholder="咖啡笔记整理"]', '浏览器技能');
+  await cdp.fill('#manage-panel-skills textarea[placeholder="整理咖啡相关的笔记与冲煮记录"]', '浏览器技能描述');
+  await cdp.fill('#manage-panel-skills textarea[placeholder="写下技能的工作流步骤…"]', '浏览器技能正文');
+  await cdp.click('#manage-panel-skills .mem-form .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector(\'#manage-panel-skills [data-skill-slug="browser-skill"]\')?.innerText.includes("浏览器技能")',
+    10_000,
+    '新建技能出现在列表',
+  );
+  await cdp.click('button[aria-label="停用技能：浏览器技能"]');
+  await cdp.waitFor(
+    'document.querySelector(\'#manage-panel-skills [data-skill-slug="browser-skill"]\')?.innerText.includes("已停用")',
+    10_000,
+    '技能停用',
+  );
+  await cdp.click('button[aria-label="编辑技能：浏览器技能"]');
+  await cdp.waitFor(
+    'document.querySelector(\'#manage-panel-skills textarea[placeholder="写下技能的工作流步骤…"]\')?.value.includes("浏览器技能正文")',
+    10_000,
+    '编辑技能回读正文',
+  );
+  await cdp.click('#manage-panel-skills .mem-form-actions .btn--ghost');
+  await cdp.waitFor('!document.querySelector("#manage-panel-skills .mem-form")', 10_000, '收起技能表单');
+  cdp.dialogAccept = true;
+  await cdp.click('button[aria-label="删除技能：浏览器技能"]');
+  await cdp.waitFor('!document.querySelector(\'[data-skill-slug="browser-skill"]\')', 10_000, '删除技能');
+  cdp.dialogAccept = false;
+
+  // MCP 服务：新建（含令牌，不回显）→ 探测工具 → 编辑清除令牌 → 删除
+  await cdp.click('#manage-tab-mcp');
+  await cdp.waitFor('!!document.querySelector("#manage-panel-mcp .mem-toolbar .btn:not(.btn--ghost)")', 10_000, 'MCP 标签页');
+  await cdp.click('#manage-panel-mcp .mem-toolbar .btn:not(.btn--ghost)');
+  await cdp.waitFor('!!document.querySelector(\'#manage-panel-mcp input[placeholder="docs"]\')', 10_000, '新建 MCP 表单');
+  await cdp.fill('#manage-panel-mcp input[placeholder="docs"]', 'browsermcp');
+  await cdp.fill('#manage-panel-mcp input[placeholder="https://example.com/mcp"]', fakeMcp.url);
+  await cdp.fill('#manage-panel-mcp input[type="password"]', 'browser-ui-token');
+  await cdp.click('#manage-panel-mcp .mem-form .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector(\'#manage-panel-mcp [data-mcp-name="browsermcp"]\')?.innerText.includes("已保存令牌")',
+    10_000,
+    '新建 MCP 服务并显示已保存令牌',
+  );
+  assert.equal(
+    await cdp.evaluate('document.documentElement.outerHTML.includes("browser-ui-token")'),
+    false,
+    '页面不得回显 MCP 令牌',
+  );
+  await cdp.click('button[aria-label="探测工具：browsermcp"]');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-mcp .manage-probe-list")?.innerText.includes("mcp__browsermcp__search")',
+    10_000,
+    '探测返回命名空间工具',
+  );
+  const probeText = await cdp.evaluate('document.querySelector("#manage-panel-mcp .manage-probe-list").innerText');
+  assert.ok(probeText.includes('搜索外部文档'), `探测工具应展示远程说明，实际：${probeText.slice(0, 120)}`);
+  assert.equal(
+    await cdp.evaluate('document.documentElement.outerHTML.includes("browser-ui-token")'),
+    false,
+    '探测后页面仍不得出现 MCP 令牌',
+  );
+  await cdp.click('button[aria-label="编辑 MCP 服务：browsermcp"]');
+  await cdp.waitFor(
+    '[...document.querySelectorAll("#manage-panel-mcp label.mem-check")].some((el) => el.textContent.includes("清除已保存的令牌"))',
+    10_000,
+    '编辑 MCP 表单出现清除令牌选项',
+  );
+  const cleared = await cdp.evaluate(`(() => {
+    const label = [...document.querySelectorAll('#manage-panel-mcp label.mem-check')].find((el) => el.textContent.includes('清除已保存的令牌'));
+    label?.querySelector('input')?.click();
+    return Boolean(label);
+  })()`);
+  assert.equal(cleared, true);
+  await cdp.click('#manage-panel-mcp .mem-form .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector(\'#manage-panel-mcp [data-mcp-name="browsermcp"]\')?.innerText.includes("无令牌")',
+    10_000,
+    '清除 MCP 令牌',
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('button[aria-label="删除 MCP 服务：browsermcp"]');
+  await cdp.waitFor('!document.querySelector(\'[data-mcp-name="browsermcp"]\')', 10_000, '删除 MCP 服务');
+  cdp.dialogAccept = false;
+
+  // 停用测试助手（保留记录，不硬删），关闭抽屉并归还焦点
+  await cdp.click('#manage-tab-agents');
+  await cdp.waitFor(
+    '!!document.querySelector(\'[data-agent-slug="browser-helper"]\')',
+    10_000,
+    '回到助手标签页',
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('button[aria-label="停用助手：浏览器助手"]');
+  await cdp.waitFor(
+    'document.querySelector(\'[data-agent-slug="browser-helper"]\')?.innerText.includes("已停用")',
+    10_000,
+    '停用测试助手',
+  );
+  cdp.dialogAccept = false;
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#manage-drawer")', 10_000, '关闭平台管理抽屉');
+  assert.equal(
+    await cdp.evaluate('document.activeElement?.classList.contains("manage-trigger")'),
+    true,
+    '关闭后焦点应归还平台管理按钮',
+  );
+
   // 重新打开对话抽屉，供后续窄屏用例使用
   await cdp.click('.chat-fab');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '重新打开对话抽屉');
@@ -1148,7 +1353,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、后端故障提示');
 }
 
 try {

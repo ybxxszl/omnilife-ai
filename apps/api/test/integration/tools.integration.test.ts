@@ -955,6 +955,29 @@ test('场景 7：GET /api/tools 返回工具清单与 enabled，不泄露模型 
     assert.equal(text.includes(API_KEY), false);
     assert.equal(text.includes(MODEL_NAME), false);
     assert.equal(text.includes(upstream.baseUrl), false);
+
+    // 可注册工具清单（平台管理授权用）：需登录；MCP_ENABLED=false 时只含内置工具
+    res = await request(ctx, 'GET', '/tools/registered');
+    assert.equal(res.status, 401);
+    res = await request(ctx, 'GET', '/tools/registered', { cookie });
+    assert.equal(res.status, 200);
+    const registered = (await res.json()) as {
+      enabled: boolean;
+      mcpEnabled: boolean;
+      tools: { name: string; kind: string }[];
+    };
+    assert.equal(registered.enabled, true);
+    assert.equal(registered.mcpEnabled, false);
+    assert.deepEqual(
+      registered.tools.map((tool) => ({ name: tool.name, kind: tool.kind })),
+      [
+        { name: 'read_skill', kind: 'read' },
+        { name: 'search_memory', kind: 'read' },
+        { name: 'get_current_time', kind: 'read' },
+        { name: 'save_memory', kind: 'write' },
+        { name: 'append_daily_note', kind: 'write' },
+      ],
+    );
   } finally {
     await ctx.close();
     await upstream.close();
