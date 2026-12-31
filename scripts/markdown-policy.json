@@ -294,6 +294,16 @@
       "path": "docs/交付/REQ-20261230-memory-console.md",
       "purpose": "P2 第五批次：记忆管理界面与知识库 API（条目/文档/日记/知识库浏览编辑、导入预览确认与导出下载）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261230-AGENT-P2-MEMORY-CONSOLE"
+    },
+    {
+      "path": "docs/交付/REQ-20261231-skills.md",
+      "purpose": "P3 技能系统（技能存储与目录注入、按需读取正文、openclaw-workspace 96 个技能导入）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261231-AGENT-P3-SKILLS"
+    },
+    {
+      "path": ".workbuddy/memory/2026-12-31.md",
+      "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
+      "approval": "APPROVAL-USER-20261231-AGENT-P3-SKILLS"
     }
   ]
 }
