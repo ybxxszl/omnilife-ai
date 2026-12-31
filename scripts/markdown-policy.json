@@ -324,6 +324,11 @@
       "path": "docs/交付/REQ-20261231-manage-console.md",
       "purpose": "管理界面缺口补齐：平台管理抽屉（助手/技能/工具授权/MCP 服务四标签）与助手管理 API（助手列表含停用、详情、创建、部分更新与人格编辑）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261231-AGENT-MANAGE-CONSOLE"
+    },
+    {
+      "path": "docs/交付/REQ-20261231-gap-fill.md",
+      "purpose": "剩余小缺口补齐：共享记忆/知识库写入工具、用户画像编辑界面与 API、记忆与技能导入覆盖更新、会话导出与工具调用历史回放的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261231-GAP-FILL"
     }
   ]
 }
