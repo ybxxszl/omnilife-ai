@@ -304,6 +304,11 @@
       "path": ".workbuddy/memory/2026-12-31.md",
       "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
       "approval": "APPROVAL-USER-20261231-AGENT-P3-SKILLS"
+    },
+    {
+      "path": "docs/交付/REQ-20261231-tools.md",
+      "purpose": "P4 第一批：工具调用框架、内置只读工具与按助手授权（工具调用循环、SSE tool_call/tool_result、read_skill/search_memory/get_current_time、技能正文按需读取）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261231-AGENT-P4-TOOLS"
     }
   ]
 }
