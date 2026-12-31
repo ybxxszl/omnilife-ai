@@ -309,6 +309,11 @@
       "path": "docs/交付/REQ-20261231-tools.md",
       "purpose": "P4 第一批：工具调用框架、内置只读工具与按助手授权（工具调用循环、SSE tool_call/tool_result、read_skill/search_memory/get_current_time、技能正文按需读取）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261231-AGENT-P4-TOOLS"
+    },
+    {
+      "path": "docs/交付/REQ-20261231-tool-write.md",
+      "purpose": "P4 第二批：写入工具与用户确认交互（save_memory/append_daily_note、ToolConfirmation 待确认记录、SSE tool_confirmation 与确认 API、前端确认操作）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261231-AGENT-P4-TOOL-WRITE"
     }
   ]
 }
