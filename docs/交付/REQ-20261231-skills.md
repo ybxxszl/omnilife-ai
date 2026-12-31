@@ -87,5 +87,5 @@
 - 真实数据统计（`实测`）：`/Users/wangjunyan/CodeWorkspace/openclaw-workspace` 导入 96 个技能，计数 `global 5、coder 10、worker 6、lover 29、seer 9、main 25、lifer 10、listener 2`；单技能目录附件最多 80 个（`ui-ux-pro-max`）未超 200 上限；重复导入 96 个全部跳过。
 - 门禁运行记录：
   - 实现与测试后全量门禁 11 阶段 PASS（`gate-20261231T014521019Z.json`：API 单元 182、Web 单元 20、集成 63（auth 12 + chat 11 + startup 9 + agent 4 + memory 5 + gateway 3 + jobs 8 + memory-io 4 + knowledge 2 + skills 5）、E2E、浏览器 E2E；临时 PostgreSQL 16 容器提供测试库，结束后已删除；`实测`）。
-  - 回填提交哈希后复跑快速门禁 8 阶段 PASS（`gate-20261231T__QUICK__`：文档口径与时效、Markdown 新增审批、REQ 追溯、文档引用、踩坑台账、静态检查、类型检查、单元测试）；全量门禁未复跑（本批收尾仅改文档，推送后由 CI 执行）。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `1c6318d`、骨架 `01f0420`、实现与文档 `待回填`。
+  - 回填提交哈希后复跑快速门禁 8 阶段 PASS（`gate-20261231T042108874Z.json`：文档口径与时效、Markdown 新增审批、REQ 追溯、文档引用、踩坑台账、静态检查、类型检查、单元测试）；全量门禁未复跑（本批收尾仅改文档，推送后由 CI 执行）。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `1c6318d`、骨架 `01f0420`、实现与文档 `feb3e36`。
