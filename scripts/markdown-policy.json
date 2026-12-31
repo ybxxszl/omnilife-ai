@@ -319,6 +319,11 @@
       "path": "docs/交付/REQ-20261231-mcp.md",
       "purpose": "P4 第三批：MCP 客户端与外部工具接入（McpServer 配置与 CRUD API、远程 MCP 工具发现与调用、按助手策略授权与写入确认复用、工具名空间与测试）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261231-AGENT-P4-MCP"
+    },
+    {
+      "path": "docs/交付/REQ-20261231-manage-console.md",
+      "purpose": "管理界面缺口补齐：平台管理抽屉（助手/技能/工具授权/MCP 服务四标签）与助手管理 API（助手列表含停用、详情、创建、部分更新与人格编辑）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261231-AGENT-MANAGE-CONSOLE"
     }
   ]
 }
