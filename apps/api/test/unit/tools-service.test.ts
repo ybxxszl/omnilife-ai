@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import { ChatAbortedError } from '../../src/chat/upstream';
 import { loadConfig } from '../../src/config';
 import { MemoryService } from '../../src/memory/memory.service';
+import { McpClientError, McpToolCallResult } from '../../src/mcp/mcp-client';
+import { McpService } from '../../src/mcp/mcp.service';
 import { PrismaService } from '../../src/prisma.service';
+import { ToolDefinition } from '../../src/tools/tool-registry';
 import { ToolsService } from '../../src/tools/tools.service';
 import { TOOL_RESULT_MAX_CHARS } from '../../src/tools/tools-retrieval';
 
@@ -121,12 +124,56 @@ function createFakeMemory() {
   return { memory: memory as unknown as MemoryService, calls };
 }
 
+function createFakeMcp(options: {
+  tools?: ToolDefinition[];
+  callResult?: McpToolCallResult;
+  callError?: Error;
+} = {}) {
+  const calls: {
+    resolveWorkspace?: string;
+    call?: { workspaceId: string; serverName: string; remoteName: string; args: Record<string, unknown> };
+  } = {};
+  const service = {
+    resolveMcpTools: async (workspaceId: string) => {
+      calls.resolveWorkspace = workspaceId;
+      return options.tools ?? [];
+    },
+    callTool: async (
+      workspaceId: string,
+      serverName: string,
+      remoteName: string,
+      args: Record<string, unknown>,
+    ): Promise<McpToolCallResult> => {
+      calls.call = { workspaceId, serverName, remoteName, args };
+      if (options.callError) throw options.callError;
+      return options.callResult ?? { ok: true, text: '远程结果' };
+    },
+  };
+  return { mcp: service as unknown as McpService, calls };
+}
+
 function service(
   prisma: PrismaService,
   env: Record<string, string> = {},
   memory?: MemoryService,
+  mcp?: McpService,
 ): ToolsService {
-  return new ToolsService(prisma, loadConfig({ ...BASE_ENV, ...env }), memory ?? createFakeMemory().memory);
+  return new ToolsService(
+    prisma,
+    loadConfig({ ...BASE_ENV, ...env }),
+    memory ?? createFakeMemory().memory,
+    mcp ?? createFakeMcp().mcp,
+  );
+}
+
+function mcpToolDefinition(name: string, serverName: string, remoteName: string): ToolDefinition {
+  return {
+    name,
+    description: '外部搜索工具',
+    kind: 'write',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+    mcp: { serverName, remoteName },
+  };
 }
 
 const MAIN = 'agent-main';
@@ -157,9 +204,12 @@ test('listTools：返回已注册工具与 enabled 开关，不含密钥或上�
     disabled.tools.map((tool) => tool.kind),
     ['read', 'read', 'read', 'write', 'write'],
   );
+  assert.equal(disabled.mcpEnabled, false);
   const text = JSON.stringify(disabled);
   assert.equal(text.includes('sk-'), false);
-  assert.equal(service(prisma, { TOOLS_ENABLED: 'true' }).listTools().enabled, true);
+  const enabled = service(prisma, { TOOLS_ENABLED: 'true', MCP_ENABLED: 'true' }).listTools();
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.mcpEnabled, true);
 });
 
 test('工具策略：默认策略与生效工具名；更新合并 allow/deny 并写回 Agent.toolPolicy', async () => {
@@ -501,4 +551,135 @@ test('append_daily_note：经 MemoryService 追加当前助手今日日记；参
   assert.equal(denied.ok, false);
   assert.equal(denied.summary, '工具不可用');
   assert.equal(fakeMemory.calls.appendDailyNote, undefined);
+});
+
+test('MCP 工具：MCP_ENABLED=false 不解析；开启后并入注册表并按助手策略授权（外部工具默认拒绝）', async () => {
+  const remote = mcpToolDefinition('mcp__docs__search', 'docs', 'search');
+  const agent: FakeAgent = { id: MAIN, workspaceId: 'personal', toolPolicy: null };
+  const { prisma } = createFakePrisma({ agents: [agent] });
+
+  const disabledMcp = createFakeMcp({ tools: [remote] });
+  const disabled = service(prisma, { TOOLS_ENABLED: 'true' }, undefined, disabledMcp.mcp);
+  assert.equal(disabledMcp.calls.resolveWorkspace, undefined);
+  assert.deepEqual(
+    (await disabled.resolveAvailableTools('personal', MAIN)).map((tool) => tool.name),
+    ['read_skill', 'search_memory', 'get_current_time'],
+  );
+  const disabledPolicy = await disabled.getToolPolicy('personal', MAIN);
+  assert.deepEqual(disabledPolicy.tools, ['read_skill', 'search_memory', 'get_current_time']);
+
+  const enabledMcp = createFakeMcp({ tools: [remote] });
+  const enabled = service(prisma, { TOOLS_ENABLED: 'true', MCP_ENABLED: 'true' }, undefined, enabledMcp.mcp);
+  // 默认策略：外部工具 kind=write → 不出现
+  assert.deepEqual(
+    (await enabled.resolveAvailableTools('personal', MAIN)).map((tool) => tool.name),
+    ['read_skill', 'search_memory', 'get_current_time'],
+  );
+  assert.equal(enabledMcp.calls.resolveWorkspace, 'personal');
+  // 显式 allow 后可用
+  agent.toolPolicy = { allow: ['mcp__docs__search'], deny: [] };
+  const available = await enabled.resolveAvailableTools('personal', MAIN);
+  assert.deepEqual(available.map((tool) => tool.name), ['mcp__docs__search']);
+  assert.deepEqual(available[0].mcp, { serverName: 'docs', remoteName: 'search' });
+  const policy = await enabled.getToolPolicy('personal', MAIN);
+  assert.deepEqual(policy.tools, ['mcp__docs__search']);
+});
+
+test('执行器：外部 MCP 工具分派到 McpService；未绑定不可用；远程错误/协议错误/不可用均降级且不泄露细节', async () => {
+  const remote = mcpToolDefinition('mcp__docs__search', 'docs', 'search');
+  const { prisma } = createFakePrisma();
+  const fakeMcp = createFakeMcp({ callResult: { ok: true, text: '远程结果：命中 2 条' } });
+  const tools = service(prisma, {}, undefined, fakeMcp.mcp);
+  const execute = tools.createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['mcp__docs__search'],
+    mcpTools: [{ name: remote.name, serverName: 'docs', remoteName: 'search' }],
+  });
+
+  const ok = await execute({ id: 'c1', name: 'mcp__docs__search', arguments: '{"query":"咖啡"}' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.summary, '已完成外部工具调用');
+  assert.equal(ok.content, '远程结果：命中 2 条');
+  assert.deepEqual(fakeMcp.calls.call, {
+    workspaceId: 'personal',
+    serverName: 'docs',
+    remoteName: 'search',
+    args: { query: '咖啡' },
+  });
+
+  // 远程 isError：结果文本保留、摘要为外部工具返回错误
+  const remoteError = service(prisma, {}, undefined, createFakeMcp({ callResult: { ok: false, text: '参数缺失' } }).mcp);
+  const remoteErrorExecute = remoteError.createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['mcp__docs__search'],
+    mcpTools: [{ name: remote.name, serverName: 'docs', remoteName: 'search' }],
+  });
+  const isError = await remoteErrorExecute({ id: 'c2', name: 'mcp__docs__search', arguments: '{}' });
+  assert.equal(isError.ok, false);
+  assert.equal(isError.summary, '外部工具返回错误');
+  assert.equal(isError.content, '参数缺失');
+
+  // 协议/网络错误：统一外部工具调用失败，不回显令牌或 URL
+  const failing = service(
+    prisma,
+    {},
+    undefined,
+    createFakeMcp({ callError: new McpClientError('network') }).mcp,
+  );
+  const failingExecute = failing.createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['mcp__docs__search'],
+    mcpTools: [{ name: remote.name, serverName: 'docs', remoteName: 'search' }],
+  });
+  const originalError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map((item) => String(item)).join(' '));
+  };
+  try {
+    const failed = await failingExecute({ id: 'c3', name: 'mcp__docs__search', arguments: '{"query":"x"}' });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.summary, '外部工具调用失败');
+    assert.equal(failed.content, '外部工具调用失败，请稍后重试或直接回答。');
+    assert.ok(logged.some((line) => line.includes('MCP 工具调用失败 docs')));
+    assert.equal(logged.some((line) => line.includes('secret-token')), false);
+  } finally {
+    console.error = originalError;
+  }
+
+  // 服务已被删除/禁用：工具不可用
+  const unavailable = service(prisma, {}, undefined, createFakeMcp({ callError: new McpClientError('unavailable') }).mcp);
+  const unavailableExecute = unavailable.createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['mcp__docs__search'],
+    mcpTools: [{ name: remote.name, serverName: 'docs', remoteName: 'search' }],
+  });
+  const gone = await unavailableExecute({ id: 'c4', name: 'mcp__docs__search', arguments: '{}' });
+  assert.equal(gone.ok, false);
+  assert.equal(gone.summary, '工具不可用');
+
+  // 未提供绑定：即使名字在 allowed 中也不可用
+  const unbound = tools.createExecutor({ workspaceId: 'personal', agentId: MAIN, allowedTools: ['mcp__docs__search'] });
+  const missing = await unbound({ id: 'c5', name: 'mcp__docs__search', arguments: '{}' });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.summary, '工具不可用');
+  assert.equal(fakeMcp.calls.call?.remoteName, 'search');
+
+  // 中止信号：抛 ChatAbortedError 且不调用远程
+  const aborted = new AbortController();
+  aborted.abort();
+  const abortedMcp = createFakeMcp();
+  const abortedExecute = service(prisma, {}, undefined, abortedMcp.mcp).createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['mcp__docs__search'],
+    mcpTools: [{ name: remote.name, serverName: 'docs', remoteName: 'search' }],
+    signal: aborted.signal,
+  });
+  await assert.rejects(abortedExecute({ id: 'c6', name: 'mcp__docs__search', arguments: '{}' }), ChatAbortedError);
+  assert.equal(abortedMcp.calls.call, undefined);
 });

@@ -41,3 +41,4 @@
 | REQ-20261231-skills | P3 技能系统（技能存储与目录注入、按需读取、openclaw-workspace 技能导入） | REQ | done | 2026-12-31 | [REQ-20261231-skills.md](REQ-20261231-skills.md) |
 | REQ-20261231-tools | P4 第一批：工具调用框架、内置只读工具与按助手授权 | REQ | done | 2026-12-31 | [REQ-20261231-tools.md](REQ-20261231-tools.md) |
 | REQ-20261231-tool-write | P4 第二批：写入工具与用户确认交互（`save_memory`/`append_daily_note`、`ToolConfirmation`、SSE `tool_confirmation` 与确认 API、前端允许/拒绝） | REQ | done | 2026-12-31 | [REQ-20261231-tool-write.md](REQ-20261231-tool-write.md) |
+| REQ-20261231-mcp | P4 第三批：MCP 客户端与外部工具接入（`McpServer` 表与 CRUD/探测 API、远程 Streamable HTTP 客户端、`mcp__<服务器>__<工具>` 外部工具与确认流、前端参数 JSON 摘要预览） | REQ | done | 2026-12-31 | [REQ-20261231-mcp.md](REQ-20261231-mcp.md) |

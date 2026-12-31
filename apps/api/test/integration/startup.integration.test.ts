@@ -242,6 +242,23 @@ test('进程级启动失败：TOOL_CONFIRMATION_TTL_SEC 非法时非零退出且
   assert.match(zero.output, /TOOL_CONFIRMATION_TTL_SEC/);
 });
 
+test('进程级启动失败：MCP_ENABLED/MCP_TIMEOUT_MS 非法时非零退出且只报变量名', () => {
+  for (const raw of ['1', 'yes', '']) {
+    const bad = runMain({ MCP_ENABLED: raw });
+    assert.equal(bad.status, 1, `MCP_ENABLED=${raw}`);
+    assert.match(bad.output, /MCP_ENABLED/, raw);
+  }
+  for (const raw of ['999', '60001', '1.5', 'abc']) {
+    const bad = runMain({ MCP_TIMEOUT_MS: raw });
+    assert.equal(bad.status, 1, raw);
+    assert.match(bad.output, /MCP_TIMEOUT_MS/, raw);
+    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
+  const zero = runMain({ MCP_TIMEOUT_MS: '0' });
+  assert.equal(zero.status, 1);
+  assert.match(zero.output, /MCP_TIMEOUT_MS/);
+});
+
 test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {
   await resetDatabase();
 

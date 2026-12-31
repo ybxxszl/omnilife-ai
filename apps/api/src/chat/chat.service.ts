@@ -326,6 +326,13 @@ export class ChatService {
             workspaceId,
             agentId: conversation.agentId,
             allowedTools: availableTools.map((tool) => tool.name),
+            mcpTools: availableTools
+              .filter((tool) => tool.mcp !== undefined)
+              .map((tool) => ({
+                name: tool.name,
+                serverName: tool.mcp!.serverName,
+                remoteName: tool.mcp!.remoteName,
+              })),
             signal,
           });
           const writeTools = new Set(

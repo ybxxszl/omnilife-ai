@@ -31,6 +31,8 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.memoryAutofillHour, 1);
   assert.equal(config.toolsEnabled, false);
   assert.equal(config.toolConfirmationTtlSec, 120);
+  assert.equal(config.mcpEnabled, false);
+  assert.equal(config.mcpTimeoutMs, 10000);
 });
 
 test('上下文预算变量：接受 0 到 500000 的整数，非法值启动失败且只报变量名', () => {
@@ -159,5 +161,18 @@ test('TOOL_CONFIRMATION_TTL_SEC 只接受 1 到 600 的整数，非法值启动�
   assert.equal(loadConfig({ ...baseEnv, TOOL_CONFIRMATION_TTL_SEC: '600' }).toolConfirmationTtlSec, 600);
   for (const raw of ['0', '601', '-1', '1.5', 'abc', '']) {
     assert.throws(() => loadConfig({ ...baseEnv, TOOL_CONFIRMATION_TTL_SEC: raw }), /TOOL_CONFIRMATION_TTL_SEC/);
+  }
+});
+
+test('MCP_ENABLED 只接受 true/false；MCP_TIMEOUT_MS 只接受 1000 到 60000 的整数', () => {
+  assert.equal(loadConfig({ ...baseEnv, MCP_ENABLED: 'true' }).mcpEnabled, true);
+  assert.equal(loadConfig({ ...baseEnv, MCP_ENABLED: 'false' }).mcpEnabled, false);
+  for (const raw of ['1', 'yes', '']) {
+    assert.throws(() => loadConfig({ ...baseEnv, MCP_ENABLED: raw }), /MCP_ENABLED/);
+  }
+  assert.equal(loadConfig({ ...baseEnv, MCP_TIMEOUT_MS: '1000' }).mcpTimeoutMs, 1000);
+  assert.equal(loadConfig({ ...baseEnv, MCP_TIMEOUT_MS: '60000' }).mcpTimeoutMs, 60000);
+  for (const raw of ['999', '60001', '0', '-1', '1.5', 'abc', '']) {
+    assert.throws(() => loadConfig({ ...baseEnv, MCP_TIMEOUT_MS: raw }), /MCP_TIMEOUT_MS/);
   }
 });

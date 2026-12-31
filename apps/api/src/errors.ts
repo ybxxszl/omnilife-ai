@@ -61,6 +61,13 @@ export function modelNotConfigured(): HttpException {
   );
 }
 
+export function upstreamError(): HttpException {
+  return new HttpException(
+    { code: ErrorCodes.UPSTREAM_ERROR, message: '外部服务调用失败' },
+    HttpStatus.BAD_GATEWAY,
+  );
+}
+
 export function generationInProgress(): HttpException {
   return new HttpException(
     { code: ErrorCodes.GENERATION_IN_PROGRESS, message: '该会话正在生成回复，请稍后再试' },

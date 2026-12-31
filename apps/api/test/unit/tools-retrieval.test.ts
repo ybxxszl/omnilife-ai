@@ -6,6 +6,7 @@ import {
   SEARCH_MEMORY_DEFAULT_LIMIT,
   SearchMemoryEntry,
   SearchMemoryPage,
+  TOOLS_MCP_NOTE,
   TOOLS_SECTION_NOTE,
   TOOLS_SECTION_TITLE,
   TOOL_RESULT_MAX_CHARS,
@@ -131,4 +132,20 @@ test('formatMemorySearchResult：带来源标注，区分私有/共享与知识�
   assert.equal(empty.count, 0);
   assert.equal(empty.content, '没有找到与「咖啡」相关的记忆或知识库内容。');
   assert.equal(SEARCH_MEMORY_DEFAULT_LIMIT, 5);
+});
+
+test('buildToolsSection：含外部 MCP 工具时追加确认说明，纯内置工具不追加', () => {
+  const builtin = buildToolsSection(BUILTIN_TOOLS);
+  assert.equal(builtin.includes(TOOLS_MCP_NOTE), false);
+  const mcpTool = {
+    name: 'mcp__docs__search',
+    description: '外部搜索',
+    kind: 'write' as const,
+    parameters: {},
+    mcp: { serverName: 'docs', remoteName: 'search' },
+  };
+  const section = buildToolsSection([...BUILTIN_TOOLS, mcpTool]);
+  assert.ok(section.includes('- mcp__docs__search：外部搜索'));
+  assert.ok(section.endsWith(TOOLS_MCP_NOTE));
+  assert.ok(section.startsWith(`${TOOLS_SECTION_TITLE}\n\n${TOOLS_SECTION_NOTE}`));
 });

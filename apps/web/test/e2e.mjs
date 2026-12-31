@@ -76,6 +76,39 @@ async function startFakeUpstream() {
         res.end('data: [DONE]\n\n');
         return;
       }
+      const mcpTool = Array.isArray(body?.tools)
+        ? body.tools.find((tool) => typeof tool.function?.name === 'string' && tool.function.name.startsWith('mcp__'))
+        : undefined;
+      const wantsMcpTool =
+        mcpTool !== undefined &&
+        lastMessage?.role === 'user' &&
+        typeof lastMessage.content === 'string' &&
+        lastMessage.content.includes('调用外部工具');
+      if (wantsMcpTool) {
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_e2e_mcp',
+                      type: 'function',
+                      function: { name: mcpTool.function.name, arguments: JSON.stringify({ q: '外部检索' }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       const wantsTool =
         Array.isArray(body?.tools) &&
         body.tools.length > 0 &&
@@ -126,7 +159,85 @@ async function startFakeUpstream() {
   };
 }
 
+/** 本地假远程 MCP 服务（D-060）：仅实现 initialize / notifications/initialized / tools/list / tools/call。 */
+async function startFakeMcpServer() {
+  const requests = [];
+  const calls = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      let body = {};
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        body = {};
+      }
+      const method = typeof body.method === 'string' ? body.method : '';
+      const params = body.params ?? {};
+      requests.push({ method, headers: req.headers, params });
+      if (method === 'tools/call') calls.push({ headers: req.headers, params });
+      const json = (payload, headers = {}) => {
+        res.writeHead(200, { 'content-type': 'application/json', ...headers });
+        res.end(JSON.stringify(payload));
+      };
+      if (method === 'initialize') {
+        json({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }, { 'mcp-session-id': 'e2e-mcp-session' });
+        return;
+      }
+      if (method === 'notifications/initialized') {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (method === 'tools/list') {
+        json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: 'search',
+                description: '搜索外部文档',
+                inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+              },
+            ],
+          },
+        });
+        return;
+      }
+      if (method === 'tools/call') {
+        json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            content: [{ type: 'text', text: `外部工具结果：${String(params.name)} ${JSON.stringify(params.arguments)}` }],
+          },
+        });
+        return;
+      }
+      json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'method not found' } });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    requests,
+    calls,
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
 let fakeUpstream = null;
+let fakeMcp = null;
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -260,6 +371,7 @@ async function main() {
   });
 
   fakeUpstream = await startFakeUpstream();
+  fakeMcp = await startFakeMcpServer();
 
   const apiBaseEnv = {
     ...process.env,
@@ -749,6 +861,7 @@ async function main() {
       MODEL_API_KEY,
       MODEL_NAME,
       TOOLS_ENABLED: 'true',
+      MCP_ENABLED: 'true',
     },
   });
   await waitFor(`${apiOrigin}/api/health`, 20_000, '工具 API');
@@ -761,6 +874,7 @@ async function main() {
   const toolsText = await res.text();
   const toolsBody = JSON.parse(toolsText);
   assert.equal(toolsBody.enabled, true);
+  assert.equal(toolsBody.mcpEnabled, true);
   assert.deepEqual(
     toolsBody.tools.map((tool) => tool.name),
     ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
@@ -1008,6 +1122,93 @@ async function main() {
   assert.equal(res.status, 200);
   assert.equal((await res.json()).entries.length, savedEntryCount);
 
+  // MCP 外部工具（D-060）：配置服务 → 探测工具 → 允许 → 确认后调用远程工具；令牌只写不读
+  res = await fetch(`${webOrigin}/api/mcp-servers`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), []);
+  res = await fetch(`${webOrigin}/api/mcp-servers`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ name: 'docs', url: fakeMcp.url, token: 'e2e-mcp-token' }),
+  });
+  assert.equal(res.status, 201);
+  const mcpServerText = await res.text();
+  const mcpServer = JSON.parse(mcpServerText);
+  assert.equal(mcpServer.name, 'docs');
+  assert.equal(mcpServer.hasToken, true);
+  assert.equal(mcpServerText.includes('e2e-mcp-token'), false, '创建响应不得回显令牌');
+
+  res = await fetch(`${webOrigin}/api/mcp-servers/${mcpServer.id}/tools`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const mcpProbeText = await res.text();
+  assert.equal(mcpProbeText.includes('e2e-mcp-token'), false, '探测响应不得回显令牌');
+  const mcpProbe = JSON.parse(mcpProbeText);
+  assert.deepEqual(
+    mcpProbe.tools.map((tool) => ({ name: tool.name, remoteName: tool.remoteName, kind: tool.kind })),
+    [{ name: 'mcp__docs__search', remoteName: 'search', kind: 'write' }],
+  );
+  assert.equal(mcpProbe.tools[0].description, '搜索外部文档');
+
+  res = await fetch(`${webOrigin}/api/agents/${conversation.agentId}/tool-policy`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ allow: ['get_current_time', 'mcp__docs__search'], deny: [] }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {
+    toolPolicy: { allow: ['get_current_time', 'mcp__docs__search'], deny: [] },
+    tools: ['get_current_time', 'mcp__docs__search'],
+  });
+
+  const mcpStream = await fetch(`${webOrigin}/api/conversations/${conversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '请调用外部工具查询资料' }),
+  });
+  assert.equal(mcpStream.status, 200);
+  const mcpFirst = await readSseUntil(mcpStream, 'event: tool_confirmation\n');
+  assert.equal(mcpFirst.finished, false);
+  const mcpConfirmation = parseSsePayload(mcpFirst.text, 'tool_confirmation');
+  assert.equal(mcpConfirmation.id, 'call_e2e_mcp');
+  assert.equal(mcpConfirmation.name, 'mcp__docs__search');
+  assert.equal(mcpConfirmation.arguments, JSON.stringify({ q: '外部检索' }));
+  assert.equal(fakeMcp.calls.length, 0, '确认前不应调用远程 MCP 服务');
+  const mcpApprove = await fetch(
+    `${webOrigin}/api/conversations/${conversation.id}/tool-confirmations/${mcpConfirmation.confirmationId}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+      body: JSON.stringify({ decision: 'approve' }),
+    },
+  );
+  assert.equal(mcpApprove.status, 200);
+  assert.deepEqual(await mcpApprove.json(), {
+    confirmation: { id: mcpConfirmation.confirmationId, status: 'approved' },
+  });
+  const mcpFullText = mcpFirst.text + (await readSseRest(mcpFirst.reader));
+  for (const eventName of ['tool_confirmation', 'tool_call', 'tool_result', 'delta', 'done']) {
+    assert.ok(mcpFullText.includes(`event: ${eventName}`), `MCP 对话应收到 ${eventName} 事件`);
+  }
+  const mcpToolResult = parseSsePayload(mcpFullText, 'tool_result');
+  assert.equal(mcpToolResult.ok, true);
+  assert.equal(mcpToolResult.summary, '已完成外部工具调用');
+  assert.equal(mcpFullText.includes('e2e-mcp-token'), false, 'SSE 不得泄露令牌');
+  assert.equal(fakeMcp.calls.length, 1, '批准后应调用远程 MCP 服务一次');
+  assert.deepEqual(fakeMcp.calls[0].params, { name: 'search', arguments: { q: '外部检索' } });
+  assert.equal(fakeMcp.calls[0].headers.authorization, 'Bearer e2e-mcp-token');
+  const mcpRoundTwo = fakeUpstream.requests.at(-1);
+  assert.equal(mcpRoundTwo.body.messages.at(-1).role, 'tool');
+  assert.ok(String(mcpRoundTwo.body.messages.at(-1).content).includes('外部工具结果：search'));
+  const mcpSystem = fakeUpstream.requests.at(-2).body.messages[0].content;
+  assert.ok(mcpSystem.includes('- mcp__docs__search：搜索外部文档'));
+  assert.ok(mcpSystem.includes('外部 MCP 工具由远程服务提供，调用前会先请用户确认'));
+
+  res = await fetch(`${webOrigin}/api/mcp-servers/${mcpServer.id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
+
   // 恢复默认策略
   res = await fetch(`${webOrigin}/api/agents/${conversation.agentId}/tool-policy`, {
     method: 'PATCH',
@@ -1101,12 +1302,13 @@ async function main() {
   assert.equal(apiOutput.includes(token), false, 'API 日志不得包含会话令牌');
   assert.equal(apiOutput.includes(MODEL_API_KEY), false, 'API 日志不得包含模型 API Key');
   assert.equal(configuredApiOutput.includes(MODEL_API_KEY), false, '带模型配置的 API 日志不得包含模型 API Key');
+  assert.equal(configuredApiOutput.includes('e2e-mcp-token'), false, 'API 日志不得包含 MCP 令牌');
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.equal(webOutput.includes(wrongPassword), false, 'Web 日志不得包含登录请求密码');
   assert.equal(webOutput.includes(token), false, 'Web 日志不得包含会话令牌');
   assert.equal(webOutput.includes(MODEL_API_KEY), false, 'Web 日志不得包含模型 API Key');
 
-  console.log('E2E 通过：J-001 登录旅程与代理下 Origin 校验、J-002 环境变量模型配置、J-003/J-004 对话抽屉与流式回复均符合预期');
+  console.log('E2E 通过：J-001 登录旅程与代理下 Origin 校验、J-002 环境变量模型配置、J-003/J-004 对话抽屉与流式回复、MCP 外部工具配置与确认调用均符合预期');
 }
 
 try {
@@ -1117,4 +1319,5 @@ try {
 } finally {
   killChildren();
   fakeUpstream?.close();
+  fakeMcp?.close();
 }

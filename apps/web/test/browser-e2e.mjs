@@ -25,6 +25,8 @@ const STOP_MARKER = '停止生成测试';
 const TOOL_MARKER = '工具状态测试';
 const WRITE_MARKER = '写入确认测试';
 const DENY_MARKER = '写入拒绝测试';
+const MCP_MARKER = '外部工具测试';
+const MCP_DENY_MARKER = '外部工具拒绝测试';
 const NORMAL_DELTAS = ['浏览器', '流式', '渲染完成'];
 
 function findChrome() {
@@ -129,6 +131,40 @@ async function startFakeUpstream() {
       }
       requests.push({ url: req.url, body });
       const lastMessage = (body?.messages ?? []).at(-1);
+      const mcpToolName = Array.isArray(body?.tools)
+        ? body.tools
+            .map((tool) => tool.function?.name)
+            .find((name) => typeof name === 'string' && name.startsWith('mcp__'))
+        : null;
+      const wantsMcpTool =
+        typeof mcpToolName === 'string' &&
+        lastMessage?.role === 'user' &&
+        typeof lastMessage.content === 'string' &&
+        (lastMessage.content.includes(MCP_MARKER) || lastMessage.content.includes(MCP_DENY_MARKER));
+      if (wantsMcpTool) {
+        const args = JSON.stringify({ q: '浏览器外部检索' });
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_browser_mcp',
+                      type: 'function',
+                      function: { name: mcpToolName, arguments: args },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       const wantsWriteTool =
         Array.isArray(body?.tools) &&
         body.tools.some((tool) => tool.function?.name === 'save_memory') &&
@@ -220,6 +256,88 @@ async function startFakeUpstream() {
   return {
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     requests,
+    close() {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+/** 可控的假 MCP 服务：initialize / tools/list / tools/call，记录每次调用的请求头与参数。 */
+async function startFakeMcpServer() {
+  const requests = [];
+  const calls = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      let body = {};
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        body = {};
+      }
+      const method = typeof body.method === 'string' ? body.method : '';
+      const params = body.params ?? {};
+      requests.push({ method, headers: req.headers, params });
+      if (method === 'tools/call') calls.push({ headers: req.headers, params });
+      const json = (payload, headers = {}) => {
+        res.writeHead(200, { 'content-type': 'application/json', ...headers });
+        res.end(JSON.stringify(payload));
+      };
+      if (method === 'initialize') {
+        json(
+          { jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } },
+          { 'mcp-session-id': 'browser-mcp-session' },
+        );
+        return;
+      }
+      if (method === 'notifications/initialized') {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (method === 'tools/list') {
+        json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: 'search',
+                description: '搜索外部文档',
+                inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },
+              },
+            ],
+          },
+        });
+        return;
+      }
+      if (method === 'tools/call') {
+        json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            content: [
+              { type: 'text', text: `外部工具结果：${String(params.name)} ${JSON.stringify(params.arguments)}` },
+            ],
+          },
+        });
+        return;
+      }
+      json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'method not found' } });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    requests,
+    calls,
     close() {
       server.closeAllConnections();
       server.close();
@@ -401,6 +519,7 @@ async function startChrome(chromePath) {
 }
 
 let fakeUpstream = null;
+let fakeMcp = null;
 let chromeDir = null;
 let cdp = null;
 let importFixtureDir = null;
@@ -426,6 +545,7 @@ async function main() {
     env: { ...process.env, API_INTERNAL_URL: apiOrigin, APP_ORIGIN: webOrigin },
   });
   fakeUpstream = await startFakeUpstream();
+  fakeMcp = await startFakeMcpServer();
 
   const apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
     cwd: apiDir,
@@ -442,6 +562,7 @@ async function main() {
       MODEL_API_KEY,
       MODEL_NAME,
       TOOLS_ENABLED: 'true',
+      MCP_ENABLED: 'true',
     },
   });
   await waitFor(`${apiOrigin}/api/health`, 20_000, 'API');
@@ -768,6 +889,131 @@ async function main() {
   assert.equal(cleanupStatus.del, 204);
   assert.equal(cleanupStatus.patch, 200);
 
+  // 8.57 外部 MCP 工具确认交互（D-060）：探测工具、等待确认展示参数 JSON 摘要、允许后调用远程、拒绝不调用
+  const mcpSetup = await cdp.evaluate(`(async () => {
+    const createRes = await fetch('/api/mcp-servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ name: 'docs', url: ${JSON.stringify(fakeMcp.url)}, token: 'browser-mcp-token' }),
+    });
+    const createdText = await createRes.text();
+    const created = JSON.parse(createdText);
+    const probeRes = await fetch('/api/mcp-servers/' + created.id + '/tools', { credentials: 'same-origin', cache: 'no-store' });
+    const probeText = await probeRes.text();
+    const probe = JSON.parse(probeText);
+    const convRes = await fetch('/api/conversations', { credentials: 'same-origin', cache: 'no-store' });
+    const active = (await convRes.json()).conversations[0];
+    const patchRes = await fetch('/api/agents/' + encodeURIComponent(active.agentId) + '/tool-policy', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ allow: ['get_current_time', 'mcp__docs__search'], deny: [] }),
+    });
+    return {
+      createStatus: createRes.status,
+      created,
+      createdText,
+      probeStatus: probeRes.status,
+      probe,
+      probeText,
+      policyStatus: patchRes.status,
+      policy: await patchRes.json(),
+    };
+  })()`);
+  assert.equal(mcpSetup.createStatus, 201);
+  assert.equal(mcpSetup.created.name, 'docs');
+  assert.equal(mcpSetup.created.hasToken, true);
+  assert.equal(mcpSetup.createdText.includes('browser-mcp-token'), false, '创建响应不得回显令牌');
+  assert.equal(mcpSetup.probeStatus, 200);
+  assert.equal(mcpSetup.probeText.includes('browser-mcp-token'), false, '探测响应不得回显令牌');
+  assert.deepEqual(
+    mcpSetup.probe.tools.map((tool) => ({ name: tool.name, remoteName: tool.remoteName, kind: tool.kind })),
+    [{ name: 'mcp__docs__search', remoteName: 'search', kind: 'write' }],
+  );
+  assert.equal(mcpSetup.probe.tools[0].description, '搜索外部文档');
+  assert.equal(mcpSetup.policyStatus, 200);
+  assert.deepEqual(mcpSetup.policy.tools, ['get_current_time', 'mcp__docs__search']);
+
+  // 允许：等待确认 → 展示参数 JSON 摘要 → 点击允许 → 已完成 → 最终回复完成并清除工具状态
+  await cdp.click('.chat-input');
+  await cdp.typeText(`${MCP_MARKER} 调用外部工具`);
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  const mcpConfirming = await cdp.waitFor(`(() => {
+    const item = document.querySelector('.tool-status-item--confirming[data-tool-name="mcp__docs__search"]');
+    if (!item) return null;
+    return {
+      text: item.querySelector('.tool-status-text')?.textContent ?? '',
+      preview: item.querySelector('.tool-confirm-preview')?.textContent ?? '',
+      buttons: [...item.querySelectorAll('.tool-confirm-btn')].map((b) => b.textContent.trim()),
+    };
+  })()`, 15_000, '外部工具等待确认');
+  assert.equal(mcpConfirming.text, '等待确认：mcp__docs__search');
+  assert.equal(mcpConfirming.preview, '{"q":"浏览器外部检索"}', '外部工具确认预览应展示参数 JSON 摘要');
+  assert.deepEqual(mcpConfirming.buttons, ['允许', '拒绝']);
+  assert.equal(fakeMcp.calls.length, 0, '确认前不应调用远程 MCP 服务');
+  await cdp.click('.tool-status-item--confirming[data-tool-name="mcp__docs__search"] .tool-confirm-btn:not(.btn--ghost)');
+  const mcpAllowedDone = await cdp.waitFor(`(() => {
+    const item = document.querySelector('.tool-status-item--done[data-tool-name="mcp__docs__search"]');
+    return item ? item.querySelector('.tool-status-text')?.textContent ?? '' : null;
+  })()`, 15_000, '允许后外部工具完成状态');
+  assert.equal(mcpAllowedDone, '已完成：mcp__docs__search');
+  await cdp.waitFor(
+    '[...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送")) && [...document.querySelectorAll(".msg--assistant .msg-body")].at(-1)?.textContent?.includes("浏览器流式渲染完成")',
+    20_000,
+    '外部工具确认后最终回复完成',
+  );
+  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '外部工具对话结束后应清除工具状态');
+  assert.equal(fakeMcp.calls.length, 1, '允许后应调用远程 MCP 服务一次');
+  assert.deepEqual(fakeMcp.calls[0].params, { name: 'search', arguments: { q: '浏览器外部检索' } });
+  assert.equal(fakeMcp.calls[0].headers.authorization, 'Bearer browser-mcp-token');
+  assert.equal(
+    await cdp.evaluate('document.documentElement.outerHTML.includes("browser-mcp-token")'),
+    false,
+    '页面内容不得包含 MCP 令牌',
+  );
+
+  // 拒绝：等待确认 → 点击拒绝 → 已拒绝 → 不调用远程服务
+  await cdp.click('.chat-input');
+  await cdp.typeText(`${MCP_DENY_MARKER} 不要调用`);
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  await cdp.waitFor(
+    '!!document.querySelector(\'.tool-status-item--confirming[data-tool-name="mcp__docs__search"]\')',
+    15_000,
+    '第二次外部工具等待确认',
+  );
+  await cdp.click('.tool-status-item--confirming[data-tool-name="mcp__docs__search"] .tool-confirm-btn.btn--ghost');
+  const mcpDeniedStatus = await cdp.waitFor(`(() => {
+    const item = document.querySelector('.tool-status-item--denied[data-tool-name="mcp__docs__search"]');
+    return item ? item.querySelector('.tool-status-text')?.textContent ?? '' : null;
+  })()`, 15_000, '拒绝后外部工具状态');
+  assert.equal(mcpDeniedStatus, '已拒绝：mcp__docs__search');
+  await cdp.waitFor(
+    '[...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送")) && [...document.querySelectorAll(".msg--assistant .msg-body")].at(-1)?.textContent?.includes("浏览器流式渲染完成")',
+    20_000,
+    '拒绝外部工具后最终回复完成',
+  );
+  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '拒绝外部工具后应清除工具状态');
+  assert.equal(fakeMcp.calls.length, 1, '拒绝确认不应调用远程 MCP 服务');
+
+  // 清理：删除测试 MCP 服务并恢复默认工具策略
+  const mcpCleanup = await cdp.evaluate(`(async () => {
+    const delRes = await fetch('/api/mcp-servers/${mcpSetup.created.id}', { method: 'DELETE', credentials: 'same-origin' });
+    const convRes = await fetch('/api/conversations', { credentials: 'same-origin', cache: 'no-store' });
+    const active = (await convRes.json()).conversations[0];
+    const patchRes = await fetch('/api/agents/' + encodeURIComponent(active.agentId) + '/tool-policy', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ allow: null, deny: [] }),
+    });
+    return { del: delRes.status, patch: patchRes.status };
+  })()`);
+  assert.equal(mcpCleanup.del, 204);
+  assert.equal(mcpCleanup.patch, 200);
+
   // 8.6 记忆管理抽屉：顶栏入口、标签页、新建/删除条目、新建知识页、导入预览与执行、导出
   await cdp.pressKey('Escape');
   await cdp.waitFor('!document.querySelector("#chat-drawer")', 10_000, '关闭对话抽屉');
@@ -868,6 +1114,12 @@ async function main() {
     width: 390, height: 844, deviceScaleFactor: 1, mobile: false,
   });
   await sleep(300);
+  // 窄屏下抽屉整体滚动：重开抽屉会自动滚到最新消息，先把滚动容器回到顶部再检查侧栏按钮命中
+  await cdp.evaluate(`(() => {
+    const shell = document.querySelector('.chat-drawer .chat-shell');
+    if (shell) shell.scrollTop = 0;
+  })()`);
+  await sleep(100);
   const narrowHit = await cdp.evaluate(`(() => {
     const el = document.querySelector('.chat-side-head .btn--small');
     const r = el.getBoundingClientRect();
@@ -892,10 +1144,11 @@ async function main() {
   const webOutput = webService.getOutput();
   assert.equal(apiOutput.includes(ADMIN_PASSWORD), false, 'API 日志不得包含管理员密码');
   assert.equal(apiOutput.includes(MODEL_API_KEY), false, 'API 日志不得包含模型 Key');
+  assert.equal(apiOutput.includes('browser-mcp-token'), false, 'API 日志不得包含 MCP 令牌');
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、记忆管理、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、后端故障提示');
 }
 
 try {
@@ -907,6 +1160,7 @@ try {
   cdp?.close();
   killChildren();
   fakeUpstream?.close();
+  fakeMcp?.close();
   if (chromeDir) {
     // Chrome 退出后清理临时 user-data-dir（文件为本脚本创建，不属于用户目录）
     await sleep(300);

@@ -11,6 +11,8 @@ import {
   validateMemoryQuery,
 } from '../memory/memory-input';
 import { MemoryService } from '../memory/memory.service';
+import { McpClientError } from '../mcp/mcp-client';
+import { McpService } from '../mcp/mcp.service';
 import { PrismaService } from '../prisma.service';
 import { validateSkillSlug } from '../skills/skills-input';
 import { APP_CONFIG } from '../tokens';
@@ -58,12 +60,20 @@ export interface ToolExecutionOutcome {
   content: string;
 }
 
+export interface McpToolBinding {
+  name: string;
+  serverName: string;
+  remoteName: string;
+}
+
 export interface ToolExecutorContext {
   workspaceId: string;
   agentId: string;
   signal?: AbortSignal;
   /** 当前助手允许的工具名；缺省按默认策略（只读工具）计算。 */
   allowedTools?: string[];
+  /** 当前助手允许的外部 MCP 工具绑定（D-060）；缺省时外部工具不可用。 */
+  mcpTools?: McpToolBinding[];
 }
 
 const TOOL_ERROR_NAME_MAX = 64;
@@ -86,9 +96,10 @@ function formatShanghaiDateTime(at: Date): string {
 }
 
 /**
- * 工具服务（REQ-20261231-tools，D-058）：
- * 工具清单与按助手策略计算、策略查询与更新、内置只读工具执行（read_skill / search_memory / get_current_time）。
- * 工具执行只读当前空间数据库，不访问外部网络、不执行脚本、不读写文件。
+ * 工具服务（REQ-20261231-tools，D-058；REQ-20261231-tool-write，D-059；REQ-20261231-mcp，D-060）：
+ * 工具清单与按助手策略计算、策略查询与更新、内置工具执行（只读与写入）；
+ * MCP_ENABLED=true 时并入已启用远程 MCP 服务的工具（经 McpService 发现与调用）。
+ * 内置工具执行只读/只写当前空间数据库，不访问外部网络、不执行脚本、不读写文件。
  */
 @Injectable()
 export class ToolsService {
@@ -96,11 +107,13 @@ export class ToolsService {
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly memory: MemoryService,
+    private readonly mcp: McpService,
   ) {}
 
-  listTools(): { enabled: boolean; tools: ToolInfoView[] } {
+  listTools(): { enabled: boolean; mcpEnabled: boolean; tools: ToolInfoView[] } {
     return {
       enabled: this.config.toolsEnabled,
+      mcpEnabled: this.config.mcpEnabled,
       tools: BUILTIN_TOOLS.map((tool) => ({
         name: tool.name,
         description: tool.description,
@@ -114,9 +127,10 @@ export class ToolsService {
     const agent = await this.prisma.agent.findFirst({ where: { id: agentId, workspaceId } });
     if (!agent) throw notFound();
     const policy = normalizeToolPolicy(agent.toolPolicy);
+    const registered = await this.resolveRegisteredTools(workspaceId);
     return {
       toolPolicy: policy,
-      tools: resolveAvailableTools(BUILTIN_TOOLS, policy).map((tool) => tool.name),
+      tools: resolveAvailableTools(registered, policy).map((tool) => tool.name),
     };
   }
 
@@ -135,20 +149,29 @@ export class ToolsService {
       data: { toolPolicy: next as unknown as Prisma.InputJsonValue },
     });
     const policy = normalizeToolPolicy(updated.toolPolicy);
+    const registered = await this.resolveRegisteredTools(workspaceId);
     return {
       toolPolicy: policy,
-      tools: resolveAvailableTools(BUILTIN_TOOLS, policy).map((tool) => tool.name),
+      tools: resolveAvailableTools(registered, policy).map((tool) => tool.name),
     };
   }
 
-  /** 当前助手在工具策略下可用的工具；助手缺失时按默认策略（只读允许、写入拒绝）。 */
+  /** 当前助手在工具策略下可用的工具；助手缺失时按默认策略（只读允许、写入拒绝）；MCP_ENABLED=true 时并入外部工具。 */
   async resolveAvailableTools(workspaceId: string, agentId: string): Promise<ToolDefinition[]> {
     const agent = await this.prisma.agent.findFirst({
       where: { id: agentId, workspaceId },
       select: { toolPolicy: true },
     });
     const policy = agent ? normalizeToolPolicy(agent.toolPolicy) : defaultToolPolicy();
-    return resolveAvailableTools(BUILTIN_TOOLS, policy);
+    const registered = await this.resolveRegisteredTools(workspaceId);
+    return resolveAvailableTools(registered, policy);
+  }
+
+  /** 当前空间注册的工具：内置工具 +（MCP_ENABLED=true 时）已启用 MCP 服务发现的工具。 */
+  private async resolveRegisteredTools(workspaceId: string): Promise<ToolDefinition[]> {
+    if (!this.config.mcpEnabled) return BUILTIN_TOOLS;
+    const mcpTools = await this.mcp.resolveMcpTools(workspaceId);
+    return [...BUILTIN_TOOLS, ...mcpTools];
   }
 
   /**
@@ -162,30 +185,49 @@ export class ToolsService {
     );
     return async (call: ToolCallInput): Promise<ToolExecutionOutcome> => {
       if (context.signal?.aborted) throw new ChatAbortedError();
-      const definition = getBuiltinTool(call.name);
-      if (!definition || !allowed.has(definition.name)) {
+      const builtin = getBuiltinTool(call.name);
+      const binding = builtin ? undefined : context.mcpTools?.find((tool) => tool.name === call.name);
+      if ((!builtin && !binding) || !allowed.has(call.name)) {
         return this.finalize({
           ok: false,
           summary: '工具不可用',
           content: `工具 ${sanitizeToolName(call.name)} 当前不可用，请使用已提供的工具或直接回答。`,
         });
       }
+      const displayName = builtin ? builtin.name : binding!.name;
       const parsed = parseToolArguments(call.arguments);
       if (!parsed.ok) {
         return this.finalize({
           ok: false,
           summary: '参数不合法',
-          content: `工具 ${definition.name} 的参数不是合法的 JSON 对象，请修正后重试。`,
+          content: `工具 ${displayName} 的参数不是合法的 JSON 对象，请修正后重试。`,
         });
       }
       try {
-        const outcome = await this.executeBuiltin(definition.name, parsed.value, context);
+        const outcome = builtin
+          ? await this.executeBuiltin(builtin.name, parsed.value, context)
+          : await this.executeMcp(binding!, parsed.value, context);
         if (context.signal?.aborted) throw new ChatAbortedError();
         return this.finalize(outcome);
       } catch (error) {
         if (error instanceof ChatAbortedError) throw error;
+        if (error instanceof McpClientError) {
+          console.error(`[api] MCP 工具调用失败 ${binding?.serverName ?? 'unknown'} ${error.name}`);
+          if (error.kind === 'unavailable') {
+            return this.finalize({
+              ok: false,
+              summary: '工具不可用',
+              content: `工具 ${sanitizeToolName(displayName)} 当前不可用，请使用已提供的工具或直接回答。`,
+            });
+          }
+          return this.finalize({
+            ok: false,
+            summary: '外部工具调用失败',
+            content: '外部工具调用失败，请稍后重试或直接回答。',
+          });
+        }
         const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[api] 工具执行异常 ${definition.name} ${name}`);
+        console.error(`[api] 工具执行异常 ${displayName} ${name}`);
         return this.finalize({
           ok: false,
           summary: '工具执行失败',
@@ -197,6 +239,26 @@ export class ToolsService {
 
   private finalize(outcome: ToolExecutionOutcome): ToolExecutionOutcome {
     return { ...outcome, content: truncateToolResult(outcome.content) };
+  }
+
+  /** 外部 MCP 工具（D-060）：结果文本回传模型，远程 isError 视为失败，异常由外层统一降级。 */
+  private async executeMcp(
+    binding: McpToolBinding,
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    const result = await this.mcp.callTool(
+      context.workspaceId,
+      binding.serverName,
+      binding.remoteName,
+      args,
+      context.signal,
+    );
+    if (context.signal?.aborted) throw new ChatAbortedError();
+    if (!result.ok) {
+      return { ok: false, summary: '外部工具返回错误', content: result.text };
+    }
+    return { ok: true, summary: '已完成外部工具调用', content: result.text };
   }
 
   private async executeBuiltin(

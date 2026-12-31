@@ -22,6 +22,8 @@ import { MemoryController } from './memory/memory.controller';
 import { MemoryIoController } from './memory/memory-io.controller';
 import { MemoryIoService } from './memory/memory-io.service';
 import { MemoryService } from './memory/memory.service';
+import { McpController } from './mcp/mcp.controller';
+import { McpService } from './mcp/mcp.service';
 import { PrismaService } from './prisma.service';
 import { SkillsController } from './skills/skills.controller';
 import { SkillsIoController } from './skills/skills-io.controller';
@@ -56,6 +58,7 @@ export class AppModule {
         SkillsController,
         SkillsIoController,
         ToolsController,
+        McpController,
         JobsController,
       ],
       providers: [
@@ -83,6 +86,7 @@ export class AppModule {
         SkillsIoService,
         ToolsService,
         ToolConfirmationsService,
+        McpService,
         JobsService,
         JobsSchedulerService,
         OriginGuard,

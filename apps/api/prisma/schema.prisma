@@ -5,7 +5,7 @@
 // 助手运行时（D-044 / D-045 / D-051）：Agent、UserProfile（REQ-20261230-agent-persona）；记忆文档/条目/日记/知识库页面（REQ-20261230-memory-context）。
 // 后台任务（D-054）：Job、JobRun（REQ-20261230-memory-autofill）。
 // 技能（D-057）：Skill（REQ-20261231-skills）。
-// 工具调用框架（D-058）：Agent.toolPolicy（REQ-20261231-tools）；写入工具与确认（D-059）：ToolConfirmation、MemoryEntrySource.tool（REQ-20261231-tool-write）。
+// 工具调用框架（D-058）：Agent.toolPolicy（REQ-20261231-tools）；写入工具与确认（D-059）：ToolConfirmation、MemoryEntrySource.tool（REQ-20261231-tool-write）；MCP 外部工具（D-060）：McpServer（REQ-20261231-mcp）。
 
 generator client {
   provider = "prisma-client-js"
@@ -33,6 +33,7 @@ model Workspace {
   jobRuns         JobRun[]
   skills          Skill[]
   toolConfirmations ToolConfirmation[]
+  mcpServers        McpServer[]
 }
 
 /// 助手（D-044 / D-046）：空间内数据实体，人格分段存储；会话归属助手且创建后不可变
@@ -370,4 +371,21 @@ model ToolConfirmation {
 
   @@index([workspaceId, conversationId, status])
   @@index([expiresAt])
+}
+
+/// 远程 MCP 服务配置（D-060）：仅远程 HTTP（Streamable HTTP）传输；token 只写不读（接口不返回、不写日志）
+model McpServer {
+  id          String   @id @default(uuid())
+  workspaceId String
+  name        String
+  url         String
+  token       String?
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
 }

@@ -20,6 +20,10 @@ export interface AppConfig {
   toolsEnabled: boolean;
   /** 写入工具确认等待上限（D-059）：秒，默认 120，范围 1–600。 */
   toolConfirmationTtlSec: number;
+  /** MCP 外部工具开关（D-060）：默认关闭；开启且 TOOLS_ENABLED=true 时解析并调用已启用的远程 MCP 服务工具。 */
+  mcpEnabled: boolean;
+  /** 单次 MCP HTTP 请求超时（D-060）：毫秒，默认 10000，范围 1000–60000。 */
+  mcpTimeoutMs: number;
   /** 模型服务配置（D-031）：来自 MODEL_* 环境变量，null 表示未配置。 */
   modelSettings: ModelSettings | null;
   adminUsername?: string;
@@ -44,6 +48,10 @@ const MEMORY_AUTOFILL_HOUR_MAX = 23;
 const DEFAULT_TOOLS_ENABLED = 'false';
 const DEFAULT_TOOL_CONFIRMATION_TTL_SEC = '120';
 const TOOL_CONFIRMATION_TTL_MAX = 600;
+const DEFAULT_MCP_ENABLED = 'false';
+const DEFAULT_MCP_TIMEOUT_MS = '10000';
+const MCP_TIMEOUT_MS_MIN = 1000;
+const MCP_TIMEOUT_MS_MAX = 60000;
 
 function parseBoolean(name: string, raw: string): boolean {
   if (raw === 'true') return true;
@@ -60,6 +68,17 @@ function parsePositiveInt(name: string, raw: string, max?: number): number {
     throw new ConfigError(
       max === undefined ? `${name} 必须为正整数` : `${name} 必须为 1–${max} 的正整数`,
     );
+  }
+  return value;
+}
+
+function parseBoundedInt(name: string, raw: string, min: number, max: number): number {
+  if (!/^\d+$/.test(raw)) {
+    throw new ConfigError(`${name} 必须为 ${min}–${max} 的整数`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new ConfigError(`${name} 必须为 ${min}–${max} 的整数`);
   }
   return value;
 }
@@ -159,6 +178,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       'TOOL_CONFIRMATION_TTL_SEC',
       env.TOOL_CONFIRMATION_TTL_SEC ?? DEFAULT_TOOL_CONFIRMATION_TTL_SEC,
       TOOL_CONFIRMATION_TTL_MAX,
+    ),
+    mcpEnabled: parseBoolean('MCP_ENABLED', env.MCP_ENABLED ?? DEFAULT_MCP_ENABLED),
+    mcpTimeoutMs: parseBoundedInt(
+      'MCP_TIMEOUT_MS',
+      env.MCP_TIMEOUT_MS ?? DEFAULT_MCP_TIMEOUT_MS,
+      MCP_TIMEOUT_MS_MIN,
+      MCP_TIMEOUT_MS_MAX,
     ),
     modelSettings: parseModelSettingsOrThrow(env),
     adminUsername: env.ADMIN_USERNAME,

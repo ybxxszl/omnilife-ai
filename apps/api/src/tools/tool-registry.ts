@@ -1,7 +1,8 @@
 /**
- * 内置工具注册表（REQ-20261231-tools，D-058）：
- * 工具以名称、说明、读写分类（kind）与 JSON Schema 参数声明；本批只注册内置只读工具，
- * 写入类工具默认拒绝（须显式列入 allow 且未 deny 才可用），确认交互随写入工具后续落地。
+ * 工具注册表（REQ-20261231-tools，D-058；REQ-20261231-tool-write，D-059；REQ-20261231-mcp，D-060）：
+ * 工具以名称、说明、读写分类（kind）与 JSON Schema 参数声明；内置工具含只读（read_skill/search_memory/get_current_time）
+ * 与写入（save_memory/append_daily_note）；外部 MCP 工具由 McpService 动态注册（kind=write，带 mcp 来源信息），
+ * 写入类与外部工具默认拒绝（须显式列入 allow 且未 deny 才可用），调用前经用户确认。
  */
 
 export type ToolKind = 'read' | 'write';
@@ -12,18 +13,23 @@ export interface ToolParameterProperty {
   enum?: string[];
 }
 
-export interface ToolParametersSchema {
+export type ToolParametersSchema = {
   type: 'object';
   properties: Record<string, ToolParameterProperty>;
   required: string[];
   additionalProperties: false;
-}
+};
+
+/** 外部 MCP 工具的参数 schema 来自远程 inputSchema，形状不固定。 */
+export type ToolParameters = Record<string, unknown>;
 
 export interface ToolDefinition {
   name: string;
   description: string;
   kind: ToolKind;
-  parameters: ToolParametersSchema;
+  parameters: ToolParameters;
+  /** 外部 MCP 工具来源（D-060）；内置工具无此字段。 */
+  mcp?: { serverName: string; remoteName: string };
 }
 
 export const BUILTIN_TOOLS: ToolDefinition[] = [

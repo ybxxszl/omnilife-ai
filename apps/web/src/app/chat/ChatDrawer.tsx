@@ -53,14 +53,24 @@ function toolStatusText(status: ToolStatus): string {
 
 const TOOL_PREVIEW_MAX = 200;
 
-/** 写入内容预览（D-059）：优先取参数 JSON 的 content 字段，解析失败则原样截断展示。 */
+/**
+ * 确认内容预览（D-059 / D-060）：优先取参数 JSON 的 content 字段；
+ * 无 content 字段（如外部 MCP 工具）时展示参数 JSON 摘要；解析失败则原样截断展示。
+ */
 function toolPreview(argumentsText?: string): string {
-  let text = (argumentsText ?? '').trim();
+  const raw = (argumentsText ?? '').trim();
+  let text = raw;
   try {
-    const parsed = JSON.parse(text) as unknown;
+    const parsed = JSON.parse(raw) as unknown;
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      const content = (parsed as Record<string, unknown>).content;
-      if (typeof content === 'string') text = content.trim();
+      const record = parsed as Record<string, unknown>;
+      if (typeof record.content === 'string') {
+        text = record.content.trim();
+      } else if (Object.keys(record).length > 0) {
+        text = JSON.stringify(record);
+      } else {
+        text = '';
+      }
     }
   } catch {
     // 非法 JSON 按原文展示

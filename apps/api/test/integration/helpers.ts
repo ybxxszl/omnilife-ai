@@ -62,6 +62,8 @@ const DEFAULT_ENV: Record<string, string> = {
   MEMORY_AUTOFILL_HOUR: '1',
   // 工具调用默认关闭，避免既有用例受本机 .env 干扰（D-058）；需要时由用例显式覆盖
   TOOLS_ENABLED: 'false',
+  // MCP 外部工具默认关闭，避免既有用例受本机 .env 干扰（D-060）；需要时由用例显式覆盖
+  MCP_ENABLED: 'false',
 };
 
 export async function startTestApp(
