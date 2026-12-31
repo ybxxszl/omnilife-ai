@@ -259,6 +259,7 @@ export class SkillsService {
     agentId: string;
     query: string;
     budgetChars?: number;
+    directoryOnly?: boolean;
   }): Promise<string> {
     const budget = input.budgetChars ?? this.config.contextSkillsBudgetChars;
     if (budget <= 0) return '';
@@ -285,7 +286,12 @@ export class SkillsService {
       description: row.description,
       content: row.content,
     }));
-    return buildSkillsSection({ skills, query: input.query, budgetChars: budget });
+    return buildSkillsSection({
+      skills,
+      query: input.query,
+      budgetChars: budget,
+      directoryOnly: input.directoryOnly === true,
+    });
   }
 
   private async requireOwnedAgentId(workspaceId: string, raw: unknown): Promise<string> {

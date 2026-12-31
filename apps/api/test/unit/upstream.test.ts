@@ -4,15 +4,24 @@ import { test } from 'node:test';
 import {
   ChatAbortedError,
   UpstreamError,
+  UpstreamStreamEvent,
+  UpstreamToolSpec,
   chatCompletionsUrl,
   completeChatCompletion,
   streamChatCompletion,
+  streamChatCompletionWithTools,
 } from '../../src/chat/upstream';
 
 const encoder = new TextEncoder();
 
 async function collect(gen: AsyncGenerator<string>): Promise<string[]> {
   const out: string[] = [];
+  for await (const value of gen) out.push(value);
+  return out;
+}
+
+async function collectEvents(gen: AsyncGenerator<UpstreamStreamEvent>): Promise<UpstreamStreamEvent[]> {
+  const out: UpstreamStreamEvent[] = [];
   for await (const value of gen) out.push(value);
   return out;
 }
@@ -223,6 +232,82 @@ test('连接失败（非中止非超时）：抛出 UpstreamError（无法连接
       error.message === '无法连接模型服务' &&
       !error.message.includes('ECONNREFUSED'),
   );
+});
+
+test('带工具流式请求：请求体携带 tools；解析 delta.tool_calls 增量并在流结束后产出 tool_calls 事件', async () => {
+  let capturedInit: RequestInit | undefined;
+  const chunks = [
+    'data: {"choices":[{"delta":{"content":"先查一下"}}]}\n\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_skill","arguments":"{\\"sl"}}]}}]}\n\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ug\\":\\"alpha\\"}"}}]}}]}\n\n',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"get_current_time","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    capturedInit = init;
+    return sseResponse(chunks);
+  };
+  const tools: UpstreamToolSpec[] = [
+    {
+      type: 'function',
+      function: {
+        name: 'read_skill',
+        description: '读取技能',
+        parameters: {
+          type: 'object',
+          properties: { slug: { type: 'string', description: '技能 slug' } },
+          required: ['slug'],
+          additionalProperties: false,
+        },
+      },
+    },
+  ];
+  const messages = [{ role: 'user' as const, content: '帮我看看技能' }];
+  const events = await collectEvents(streamChatCompletionWithTools({ ...BASE, messages, tools, fetchImpl }));
+  assert.deepEqual(events, [
+    { type: 'text', text: '先查一下' },
+    {
+      type: 'tool_calls',
+      calls: [
+        { id: 'call_1', type: 'function', function: { name: 'read_skill', arguments: '{"slug":"alpha"}' } },
+        { id: 'call_2', type: 'function', function: { name: 'get_current_time', arguments: '{}' } },
+      ],
+    },
+  ]);
+  const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
+  assert.deepEqual(body.tools, tools);
+  assert.deepEqual(Object.keys(body).sort(), ['messages', 'model', 'stream', 'tools']);
+
+  // 既有 streamChatCompletion 忽略工具调用，只产出文本
+  const fetchImplAgain: typeof fetch = async () => sseResponse(chunks);
+  const texts = await collect(streamChatCompletion({ ...BASE, messages, tools, fetchImpl: fetchImplAgain }));
+  assert.deepEqual(texts, ['先查一下']);
+});
+
+test('带工具流式请求：未传 tools 时请求体不含 tools；缺失 id 的工具调用回退 call_<index>，非法条目被跳过', async () => {
+  let capturedBody: Record<string, unknown> = {};
+  const chunks = [
+    'data: {"choices":[{"delta":{"tool_calls":[null,{"index":0,"function":{"name":"get_current_time","arguments":"{}"}}]}}]}\n\n',
+    'data: [DONE]\n\n',
+  ];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return sseResponse(chunks);
+  };
+  const events = await collectEvents(
+    streamChatCompletionWithTools({
+      ...BASE,
+      messages: [{ role: 'user', content: '几点了' }],
+      fetchImpl,
+    }),
+  );
+  assert.equal('tools' in capturedBody, false);
+  assert.deepEqual(events, [
+    {
+      type: 'tool_calls',
+      calls: [{ id: 'call_0', type: 'function', function: { name: 'get_current_time', arguments: '{}' } }],
+    },
+  ]);
 });
 
 test('非流式补全：请求形状正确（Bearer Key、stream:false、可选 max_tokens/temperature 仅在传入时携带）并返回去空白后的内容', async () => {

@@ -1,0 +1,329 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+
+import { AppConfig } from '../config';
+import { ChatAbortedError } from '../chat/upstream';
+import { notFound, validationError } from '../errors';
+import { validateMemoryQuery } from '../memory/memory-input';
+import { PrismaService } from '../prisma.service';
+import { validateSkillSlug } from '../skills/skills-input';
+import { APP_CONFIG } from '../tokens';
+import { BUILTIN_TOOLS, ToolDefinition, getBuiltinTool } from './tool-registry';
+import {
+  ToolPolicy,
+  defaultToolPolicy,
+  normalizeToolPolicy,
+  resolveAvailableTools,
+  validateToolPolicyPatch,
+} from './tools-input';
+import {
+  SEARCH_MEMORY_DEFAULT_LIMIT,
+  SEARCH_MEMORY_MAX_LIMIT,
+  formatMemorySearchResult,
+  parseToolArguments,
+  rankMemorySearchEntries,
+  rankMemorySearchPages,
+  truncateToolResult,
+} from './tools-retrieval';
+
+export interface ToolInfoView {
+  name: string;
+  description: string;
+  kind: 'read' | 'write';
+  parameters: ToolDefinition['parameters'];
+}
+
+export interface ToolPolicyView {
+  toolPolicy: ToolPolicy;
+  tools: string[];
+}
+
+export interface ToolCallInput {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface ToolExecutionOutcome {
+  ok: boolean;
+  /** 给前端展示的短摘要（不落库）。 */
+  summary: string;
+  /** 回传给模型的完整工具结果文本（已截断）。 */
+  content: string;
+}
+
+export interface ToolExecutorContext {
+  workspaceId: string;
+  agentId: string;
+  signal?: AbortSignal;
+  /** 当前助手允许的工具名；缺省按默认策略（只读工具）计算。 */
+  allowedTools?: string[];
+}
+
+const TOOL_ERROR_NAME_MAX = 64;
+const SEARCH_ENTRY_LIMIT = 200;
+const SEARCH_KNOWLEDGE_LIMIT = 100;
+const SKILL_ATTACHMENT_DISPLAY_MAX = 50;
+
+function sanitizeToolName(name: string): string {
+  const cleaned = name.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (cleaned.length === 0) return '未知工具';
+  return cleaned.length > TOOL_ERROR_NAME_MAX ? `${cleaned.slice(0, TOOL_ERROR_NAME_MAX)}…` : cleaned;
+}
+
+function formatShanghaiDateTime(at: Date): string {
+  const shifted = new Date(at.getTime() + 8 * 60 * 60 * 1000);
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  const date = `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`;
+  const time = `${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
+  return `${date} ${time}`;
+}
+
+/**
+ * 工具服务（REQ-20261231-tools，D-058）：
+ * 工具清单与按助手策略计算、策略查询与更新、内置只读工具执行（read_skill / search_memory / get_current_time）。
+ * 工具执行只读当前空间数据库，不访问外部网络、不执行脚本、不读写文件。
+ */
+@Injectable()
+export class ToolsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
+
+  listTools(): { enabled: boolean; tools: ToolInfoView[] } {
+    return {
+      enabled: this.config.toolsEnabled,
+      tools: BUILTIN_TOOLS.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        kind: tool.kind,
+        parameters: tool.parameters,
+      })),
+    };
+  }
+
+  async getToolPolicy(workspaceId: string, agentId: string): Promise<ToolPolicyView> {
+    const agent = await this.prisma.agent.findFirst({ where: { id: agentId, workspaceId } });
+    if (!agent) throw notFound();
+    const policy = normalizeToolPolicy(agent.toolPolicy);
+    return {
+      toolPolicy: policy,
+      tools: resolveAvailableTools(BUILTIN_TOOLS, policy).map((tool) => tool.name),
+    };
+  }
+
+  async updateToolPolicy(workspaceId: string, agentId: string, body: unknown): Promise<ToolPolicyView> {
+    const patch = validateToolPolicyPatch(body);
+    if (!patch) throw validationError();
+    const agent = await this.prisma.agent.findFirst({ where: { id: agentId, workspaceId } });
+    if (!agent) throw notFound();
+    const current = normalizeToolPolicy(agent.toolPolicy);
+    const next: ToolPolicy = {
+      allow: patch.allow !== undefined ? patch.allow : current.allow,
+      deny: patch.deny !== undefined ? patch.deny : current.deny,
+    };
+    const updated = await this.prisma.agent.update({
+      where: { id: agent.id },
+      data: { toolPolicy: next as unknown as Prisma.InputJsonValue },
+    });
+    const policy = normalizeToolPolicy(updated.toolPolicy);
+    return {
+      toolPolicy: policy,
+      tools: resolveAvailableTools(BUILTIN_TOOLS, policy).map((tool) => tool.name),
+    };
+  }
+
+  /** 当前助手在工具策略下可用的工具；助手缺失时按默认策略（只读允许、写入拒绝）。 */
+  async resolveAvailableTools(workspaceId: string, agentId: string): Promise<ToolDefinition[]> {
+    const agent = await this.prisma.agent.findFirst({
+      where: { id: agentId, workspaceId },
+      select: { toolPolicy: true },
+    });
+    const policy = agent ? normalizeToolPolicy(agent.toolPolicy) : defaultToolPolicy();
+    return resolveAvailableTools(BUILTIN_TOOLS, policy);
+  }
+
+  /**
+   * 创建绑定当前对话上下文的工具执行器：未知/未授权工具、参数非法、执行异常均转为失败结果文本，
+   * 由模型继续生成而不是抛错；客户端中止时抛 ChatAbortedError 停止后续轮次。
+   */
+  createExecutor(context: ToolExecutorContext): (call: ToolCallInput) => Promise<ToolExecutionOutcome> {
+    const allowed = new Set(
+      context.allowedTools ??
+        resolveAvailableTools(BUILTIN_TOOLS, defaultToolPolicy()).map((tool) => tool.name),
+    );
+    return async (call: ToolCallInput): Promise<ToolExecutionOutcome> => {
+      if (context.signal?.aborted) throw new ChatAbortedError();
+      const definition = getBuiltinTool(call.name);
+      if (!definition || !allowed.has(definition.name)) {
+        return this.finalize({
+          ok: false,
+          summary: '工具不可用',
+          content: `工具 ${sanitizeToolName(call.name)} 当前不可用，请使用已提供的工具或直接回答。`,
+        });
+      }
+      const parsed = parseToolArguments(call.arguments);
+      if (!parsed.ok) {
+        return this.finalize({
+          ok: false,
+          summary: '参数不合法',
+          content: `工具 ${definition.name} 的参数不是合法的 JSON 对象，请修正后重试。`,
+        });
+      }
+      try {
+        const outcome = await this.executeBuiltin(definition.name, parsed.value, context);
+        if (context.signal?.aborted) throw new ChatAbortedError();
+        return this.finalize(outcome);
+      } catch (error) {
+        if (error instanceof ChatAbortedError) throw error;
+        const name = error instanceof Error ? error.name : 'UnknownError';
+        console.error(`[api] 工具执行异常 ${definition.name} ${name}`);
+        return this.finalize({
+          ok: false,
+          summary: '工具执行失败',
+          content: '工具执行失败，请稍后重试或直接回答。',
+        });
+      }
+    };
+  }
+
+  private finalize(outcome: ToolExecutionOutcome): ToolExecutionOutcome {
+    return { ...outcome, content: truncateToolResult(outcome.content) };
+  }
+
+  private async executeBuiltin(
+    name: string,
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    if (name === 'read_skill') return this.executeReadSkill(args, context);
+    if (name === 'search_memory') return this.executeSearchMemory(args, context);
+    if (name === 'get_current_time') return this.executeGetCurrentTime();
+    return { ok: false, summary: '工具不可用', content: `工具 ${sanitizeToolName(name)} 当前不可用。` };
+  }
+
+  private async executeReadSkill(
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    const slug = validateSkillSlug(args.slug);
+    if (!slug) {
+      return {
+        ok: false,
+        summary: '参数不合法',
+        content: '缺少或非法的 slug 参数（需为小写字母、数字与连字符组成的技能 slug）。',
+      };
+    }
+    const rows = await this.prisma.skill.findMany({
+      where: {
+        workspaceId: context.workspaceId,
+        slug,
+        enabled: true,
+        OR: [{ agentId: null }, { agentId: context.agentId }],
+      },
+      orderBy: [{ id: 'asc' }],
+    });
+    // 同 slug 助手级覆盖全局
+    const skill = rows.find((row) => row.agentId === context.agentId) ?? rows.find((row) => row.agentId === null);
+    if (!skill) {
+      return { ok: false, summary: '未找到技能', content: `未找到可用的技能：${slug}。` };
+    }
+    const attachments =
+      skill.attachments.length === 0
+        ? '（无）'
+        : skill.attachments.slice(0, SKILL_ATTACHMENT_DISPLAY_MAX).join('、');
+    const content = [
+      `## 技能 · ${skill.name}`,
+      `技能 slug：${skill.slug}`,
+      `描述：${skill.description}`,
+      `附件：${attachments}`,
+      '',
+      `[技能 · ${skill.name}] ${skill.content}`,
+    ].join('\n');
+    return { ok: true, summary: `已读取技能：${skill.name}`, content };
+  }
+
+  private async executeSearchMemory(
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    const query = validateMemoryQuery(args.query);
+    if (!query) {
+      return { ok: false, summary: '参数不合法', content: '缺少或非法的 query 参数（1–100 字符）。' };
+    }
+    let limit = SEARCH_MEMORY_DEFAULT_LIMIT;
+    if (args.limit !== undefined) {
+      if (
+        typeof args.limit !== 'number' ||
+        !Number.isInteger(args.limit) ||
+        args.limit < 1 ||
+        args.limit > SEARCH_MEMORY_MAX_LIMIT
+      ) {
+        return {
+          ok: false,
+          summary: '参数不合法',
+          content: `limit 需为 1–${SEARCH_MEMORY_MAX_LIMIT} 的整数。`,
+        };
+      }
+      limit = args.limit;
+    }
+
+    const [entryRows, pageRows] = await Promise.all([
+      this.prisma.memoryEntry.findMany({
+        where: {
+          workspaceId: context.workspaceId,
+          status: 'active',
+          OR: [
+            { agentId: context.agentId, privacyTier: 'private' },
+            { agentId: null, privacyTier: 'shared' },
+          ],
+        },
+        orderBy: [{ updatedAt: 'desc' }],
+        take: SEARCH_ENTRY_LIMIT,
+      }),
+      this.prisma.knowledgePage.findMany({
+        where: { workspaceId: context.workspaceId, status: 'active' },
+        orderBy: [{ updatedAt: 'desc' }],
+        take: SEARCH_KNOWLEDGE_LIMIT,
+      }),
+    ]);
+
+    const entries = rankMemorySearchEntries(
+      entryRows.map((row) => ({
+        id: row.id,
+        agentId: row.agentId,
+        content: row.content,
+        tags: row.tags,
+        privacyTier: row.privacyTier,
+        updatedAt: row.updatedAt,
+      })),
+      query,
+      limit,
+    );
+    const pages = rankMemorySearchPages(
+      pageRows.map((row) => ({
+        id: row.id,
+        title: row.title,
+        pageType: row.pageType,
+        tags: row.tags,
+        body: row.body,
+        updatedAt: row.updatedAt,
+      })),
+      query,
+      limit,
+    );
+    const { content, count } = formatMemorySearchResult(entries, pages, query);
+    return {
+      ok: true,
+      summary: count > 0 ? `找到 ${count} 条相关内容` : '未找到相关记忆',
+      content,
+    };
+  }
+
+  private executeGetCurrentTime(): ToolExecutionOutcome {
+    const now = new Date();
+    const text = formatShanghaiDateTime(now);
+    return { ok: true, summary: `当前时间 ${text}`, content: `当前时间（Asia/Shanghai）：${text}` };
+  }
+}

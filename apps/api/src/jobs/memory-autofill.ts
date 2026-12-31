@@ -4,7 +4,6 @@
  * 不依赖数据库与 Nest，便于单测；模型调用一律由 JobsService 经 AiGateway.complete。
  */
 
-import { UpstreamMessage } from '../chat/upstream';
 import {
   MEMORY_ENTRY_KINDS,
   MEMORY_TAGS,
@@ -169,7 +168,7 @@ export function parseAutofillResult(raw: string): AutofillResult {
   return { facts };
 }
 
-export function buildExtractionMessages(input: ExtractionPromptInput): UpstreamMessage[] {
+export function buildExtractionMessages(input: ExtractionPromptInput): { role: 'system' | 'user'; content: string }[] {
   const system = `你是 OmniLife AI 的记忆整理助手。你的任务是从一轮对话中提炼值得长期保存的记忆，并写一句当日日记摘要。
 规则：
 1. 只提炼用户明确表达的长期事实、偏好、教训或决定；寒暄、临时任务细节、你自己的推测不要记录。
@@ -196,7 +195,7 @@ ${truncateChars(input.assistantContent, EXTRACTION_INPUT_MAX_CHARS)}
   ];
 }
 
-export function buildAutofillMessages(input: AutofillPromptInput): UpstreamMessage[] {
+export function buildAutofillMessages(input: AutofillPromptInput): { role: 'system' | 'user'; content: string }[] {
   const system = `你是 OmniLife AI 的每日记忆整理助手。你的任务是从各助手某一天的日记与记忆变化中，提炼可以跨助手共享的长期事实。
 规则：
 1. 只提炼跨助手通用的事实：用户长期背景与通用偏好、环境与设备约定、长期项目与工作方式等。

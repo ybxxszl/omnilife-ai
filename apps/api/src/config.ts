@@ -16,6 +16,8 @@ export interface AppConfig {
   memoryAutoExtractEnabled: boolean;
   memoryAutofillEnabled: boolean;
   memoryAutofillHour: number;
+  /** 工具调用总开关（D-058）：默认关闭；关闭时与 P3 行为一致（不向上游发送 tools、技能正文仍预注入）。 */
+  toolsEnabled: boolean;
   /** 模型服务配置（D-031）：来自 MODEL_* 环境变量，null 表示未配置。 */
   modelSettings: ModelSettings | null;
   adminUsername?: string;
@@ -37,6 +39,7 @@ const DEFAULT_MEMORY_AUTO_EXTRACT_ENABLED = 'false';
 const DEFAULT_MEMORY_AUTOFILL_ENABLED = 'false';
 const DEFAULT_MEMORY_AUTOFILL_HOUR = '1';
 const MEMORY_AUTOFILL_HOUR_MAX = 23;
+const DEFAULT_TOOLS_ENABLED = 'false';
 
 function parseBoolean(name: string, raw: string): boolean {
   if (raw === 'true') return true;
@@ -147,6 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       env.MEMORY_AUTOFILL_HOUR ?? DEFAULT_MEMORY_AUTOFILL_HOUR,
       MEMORY_AUTOFILL_HOUR_MAX,
     ),
+    toolsEnabled: parseBoolean('TOOLS_ENABLED', env.TOOLS_ENABLED ?? DEFAULT_TOOLS_ENABLED),
     modelSettings: parseModelSettingsOrThrow(env),
     adminUsername: env.ADMIN_USERNAME,
     adminPassword: env.ADMIN_PASSWORD,

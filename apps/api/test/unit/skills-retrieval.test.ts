@@ -6,6 +6,8 @@ import {
   rankSkills,
   SKILL_DIRECTORY_DESC_MAX,
   SKILL_BODY_MAX_CHARS,
+  SKILLS_DIRECTORY_ONLY_NOTE,
+  SKILLS_READ_SKILL_HINT,
   SKILLS_SECTION_NOTE,
   SKILLS_SECTION_TITLE,
   SkillCandidate,
@@ -150,6 +152,46 @@ test('buildSkillsSection：正文按剩余预算截断并停止追加，目录�
   // 只加载命中前 3 个
   const blocks = section.match(/## 技能 · 技能\d/g) ?? [];
   assert.ok(blocks.length <= 3);
+});
+
+test('buildSkillsSection：目录模式（D-058）只注入带 slug 的目录与 read_skill 提示，不预注入命中正文', () => {
+  const section = buildSkillsSection({
+    skills: [
+      skill({ slug: 'qingsheng', name: '情圣', description: '恋爱话术与聊天分析', content: '情圣正文内容' }),
+      skill({ slug: 'docx', name: '文档', description: '处理 docx 文档', content: '文档正文' }),
+    ],
+    query: '帮我分析这段恋爱聊天',
+    budgetChars: 8000,
+    directoryOnly: true,
+  });
+  assert.ok(section.startsWith(`${SKILLS_SECTION_TITLE}\n\n${SKILLS_DIRECTORY_ONLY_NOTE}\n\n${SKILLS_READ_SKILL_HINT}`));
+  assert.ok(section.includes('## 技能目录'));
+  assert.ok(section.includes('- qingsheng · 情圣：恋爱话术与聊天分析'));
+  assert.ok(section.includes('- docx · 文档：处理 docx 文档'));
+  assert.equal(section.includes('## 技能 ·'), false);
+  assert.equal(section.includes('情圣正文内容'), false);
+  assert.equal(section.includes('文档正文'), false);
+
+  // 目录模式同样遵守预算，放不下时返回空串
+  assert.equal(
+    buildSkillsSection({
+      skills: [skill({ slug: 'alpha' })],
+      query: 'alpha',
+      budgetChars: 50,
+      directoryOnly: true,
+    }),
+    '',
+  );
+  const bounded = buildSkillsSection({
+    skills: Array.from({ length: 20 }, (_, i) =>
+      skill({ slug: `skill-${String(i).padStart(2, '0')}`, name: `技能${i}`, description: `描述${i} ${'很长'.repeat(30)}` }),
+    ),
+    query: '技能',
+    budgetChars: 600,
+    directoryOnly: true,
+  });
+  assert.ok(bounded.length <= 600);
+  assert.equal(bounded.includes('## 技能 ·'), false);
 });
 
 test('buildSkillsSection：描述与名称中的多余空白折叠为单行', () => {

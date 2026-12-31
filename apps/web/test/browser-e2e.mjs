@@ -22,6 +22,7 @@ const ADMIN_PASSWORD = 'browser-e2e-5r7k-2931';
 const MODEL_API_KEY = 'sk-browser-e2e-secret';
 const MODEL_NAME = 'browser-e2e-model';
 const STOP_MARKER = '停止生成测试';
+const TOOL_MARKER = '工具状态测试';
 const NORMAL_DELTAS = ['浏览器', '流式', '渲染完成'];
 
 function findChrome() {
@@ -125,11 +126,44 @@ async function startFakeUpstream() {
         body = null;
       }
       requests.push({ url: req.url, body });
+      const lastMessage = (body?.messages ?? []).at(-1);
+      const wantsTool =
+        Array.isArray(body?.tools) &&
+        body.tools.length > 0 &&
+        lastMessage?.role === 'user' &&
+        typeof lastMessage.content === 'string' &&
+        lastMessage.content.includes(TOOL_MARKER);
+      const toolFollowup = lastMessage?.role === 'tool';
+      if (wantsTool) {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_browser_1',
+                      type: 'function',
+                      function: { name: 'get_current_time', arguments: '{}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       const lastUser = [...(body?.messages ?? [])].reverse().find((item) => item.role === 'user');
       const slow = typeof lastUser?.content === 'string' && lastUser.content.includes(STOP_MARKER);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       const deltas = slow ? Array.from({ length: 20 }, (_, index) => `第${index + 1}段`) : NORMAL_DELTAS;
       const interval = slow ? 300 : 400;
+      // 工具轮次后的第二轮延迟首段文本，给浏览器留出渲染「已完成」工具状态的观察窗口
+      const initialDelay = toolFollowup ? 1200 : slow ? 120 : 200;
       let index = 0;
       let closed = false;
       // 连接关闭以响应对象为准；请求体的 close 在读完 body 时就会触发，不能用作断连信号
@@ -146,7 +180,7 @@ async function startFakeUpstream() {
         index += 1;
         setTimeout(tick, interval);
       };
-      setTimeout(tick, slow ? 120 : 200);
+      setTimeout(tick, initialDelay);
     });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -375,6 +409,7 @@ async function main() {
       MODEL_BASE_URL: fakeUpstream.baseUrl,
       MODEL_API_KEY,
       MODEL_NAME,
+      TOOLS_ENABLED: 'true',
     },
   });
   await waitFor(`${apiOrigin}/api/health`, 20_000, 'API');
@@ -567,6 +602,34 @@ async function main() {
   assert.deepEqual(agentRequest.body.messages.slice(1), [{ role: 'user', content: '助手切换测试' }]);
   assert.equal(await cdp.evaluate('document.querySelectorAll(".conv-item").length'), 1, '切换助手新建会话，旧会话不残留');
 
+  // 8.55 工具状态展示：模型返回 tool_calls 时，流式尾消息显示工具状态，完成后消失并渲染最终回复
+  await cdp.click('.chat-input');
+  await cdp.typeText(TOOL_MARKER);
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  const toolStatus = await cdp.waitFor(`(() => {
+    const list = document.querySelector('.tool-status[aria-label="工具调用"]');
+    const item = list?.querySelector('.tool-status-item--done[data-tool-name="get_current_time"]');
+    if (!item) return null;
+    return { text: item.textContent ?? "", hasDot: !!item.querySelector('.tool-status-dot'), count: list.children.length };
+  })()`, 15_000, '工具状态展示');
+  assert.equal(toolStatus.count, 1, '应展示一条工具调用状态');
+  assert.equal(toolStatus.hasDot, true, '工具状态项应带状态圆点');
+  assert.equal(toolStatus.text, '已完成：获取当前时间', '工具状态文案应友好可读');
+  const toolRequest = fakeUpstream.requests.at(-2);
+  assert.equal(toolRequest.body.messages.at(-1).role, 'user');
+  assert.deepEqual(
+    toolRequest.body.tools.map((tool) => tool.function.name),
+    ['read_skill', 'search_memory', 'get_current_time'],
+  );
+  assert.ok(toolRequest.body.messages[0].content.includes('# 工具'));
+  await cdp.waitFor(
+    '[...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送")) && [...document.querySelectorAll(".msg--assistant .msg-body")].at(-1)?.textContent?.includes("浏览器流式渲染完成")',
+    20_000,
+    '工具调用后最终回复完成',
+  );
+  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '流式结束后应清除工具状态');
+
   // 8.6 记忆管理抽屉：顶栏入口、标签页、新建/删除条目、新建知识页、导入预览与执行、导出
   await cdp.pressKey('Escape');
   await cdp.waitFor('!document.querySelector("#chat-drawer")', 10_000, '关闭对话抽屉');
@@ -694,7 +757,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、记忆管理、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、记忆管理、后端故障提示');
 }
 
 try {

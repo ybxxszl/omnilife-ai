@@ -29,6 +29,7 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.memoryAutoExtractEnabled, false);
   assert.equal(config.memoryAutofillEnabled, false);
   assert.equal(config.memoryAutofillHour, 1);
+  assert.equal(config.toolsEnabled, false);
 });
 
 test('上下文预算变量：接受 0 到 500000 的整数，非法值启动失败且只报变量名', () => {
@@ -130,6 +131,10 @@ test('布尔变量只接受 true/false', () => {
   });
   assert.equal(memoryFlags.memoryAutoExtractEnabled, true);
   assert.equal(memoryFlags.memoryAutofillEnabled, true);
+  assert.equal(loadConfig({ ...baseEnv, TOOLS_ENABLED: 'true' }).toolsEnabled, true);
+  assert.equal(loadConfig({ ...baseEnv, TOOLS_ENABLED: 'false' }).toolsEnabled, false);
+  assert.throws(() => loadConfig({ ...baseEnv, TOOLS_ENABLED: '1' }), /TOOLS_ENABLED/);
+  assert.throws(() => loadConfig({ ...baseEnv, TOOLS_ENABLED: 'yes' }), /TOOLS_ENABLED/);
 });
 
 test('MEMORY_AUTOFILL_HOUR 只接受 0 到 23 的整数', () => {

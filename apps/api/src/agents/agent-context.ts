@@ -1,6 +1,6 @@
 /**
- * 上下文装配（Agent平台设计「上下文装配」，REQ-20261230-agent-persona / REQ-20261230-memory-context / REQ-20261231-skills）：
- * 固定顺序：平台规则 → 助手人格（定位/IDENTITY/SOUL）→ 用户画像 → 助手规则 → 记忆 → 技能 → 上下文提示。
+ * 上下文装配（Agent平台设计「上下文装配」，REQ-20261230-agent-persona / REQ-20261230-memory-context / REQ-20261231-skills / REQ-20261231-tools）：
+ * 固定顺序：平台规则 → 助手人格（定位/IDENTITY/SOUL）→ 用户画像 → 助手规则 → 记忆 → 技能 → 工具 → 上下文提示。
  * 只由服务端装配；空段不输出空标题。
  */
 
@@ -27,8 +27,10 @@ export interface BuildSystemPromptInput {
   profile: string | null | undefined;
   /** 已装配好的 `# 记忆` 分区（含标题与来源标注）；空串/缺省不输出。 */
   memory?: string | null;
-  /** 已装配好的 `# 技能` 分区（目录 + 命中正文，D-057）；空串/缺省不输出。 */
+  /** 已装配好的 `# 技能` 分区（目录 + 命中正文，D-057；工具开启且允许 read_skill 时为目录 + 提示，D-058）；空串/缺省不输出。 */
   skills?: string | null;
+  /** 已装配好的 `# 工具` 分区（D-058）；空串/缺省不输出。 */
+  tools?: string | null;
   /** 因历史预算被省略的早期消息条数；大于 0 时在末尾注明。 */
   omittedMessages?: number;
 }
@@ -57,6 +59,9 @@ export function buildSystemPrompt(input: BuildSystemPromptInput): string {
 
   const skills = (input.skills ?? '').trim();
   if (skills) sections.push(skills);
+
+  const tools = (input.tools ?? '').trim();
+  if (tools) sections.push(tools);
 
   const omitted = input.omittedMessages ?? 0;
   if (omitted > 0) {

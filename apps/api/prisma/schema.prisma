@@ -5,6 +5,7 @@
 // 助手运行时（D-044 / D-045 / D-051）：Agent、UserProfile（REQ-20261230-agent-persona）；记忆文档/条目/日记/知识库页面（REQ-20261230-memory-context）。
 // 后台任务（D-054）：Job、JobRun（REQ-20261230-memory-autofill）。
 // 技能（D-057）：Skill（REQ-20261231-skills）。
+// 工具调用框架（D-058）：Agent.toolPolicy（REQ-20261231-tools）。
 
 generator client {
   provider = "prisma-client-js"
@@ -47,6 +48,8 @@ model Agent {
   isDefault   Boolean  @default(false)
   enabled     Boolean  @default(true)
   sortOrder   Int      @default(0)
+  /// 按助手工具授权策略（D-058）：{ allow: string[] | null, deny: string[] }；null 为默认策略（只读允许、写入拒绝）
+  toolPolicy  Json?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

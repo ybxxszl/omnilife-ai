@@ -18,6 +18,28 @@ const ERROR_TEXT: Record<string, string> = {
 const MODEL_UNCONFIGURED_HINT =
   '模型服务尚未配置：请在 API 环境变量中设置 MODEL_BASE_URL、MODEL_API_KEY、MODEL_NAME 后重启 API。';
 
+const TOOL_LABELS: Record<string, string> = {
+  read_skill: '读取技能',
+  search_memory: '检索记忆',
+  get_current_time: '获取当前时间',
+};
+
+interface ToolCallStatus {
+  id: string;
+  name: string;
+  status: 'running' | 'done' | 'failed';
+}
+
+function toolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name;
+}
+
+function toolStatusText(status: ToolCallStatus['status']): string {
+  if (status === 'running') return '正在调用工具';
+  if (status === 'done') return '已完成';
+  return '失败';
+}
+
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -95,6 +117,7 @@ export function ChatDrawer({
   const [reloadKey, setReloadKey] = useState(0);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [toolCalls, setToolCalls] = useState<ToolCallStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -115,7 +138,7 @@ export function ChatDrawer({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [messages, streaming]);
+  }, [messages, streaming, toolCalls]);
 
   // 打开期间：锁背景滚动、初始焦点移入关闭按钮、Esc 关闭、Tab 焦点圈闭（文档级监听，焦点落到抽屉外也拉回）；
   // 卸载（关闭或导航离开）时中止在途生成并恢复滚动
@@ -440,6 +463,7 @@ export function ChatDrawer({
     const controller = new AbortController();
     abortRef.current = controller;
     setStreaming(true);
+    setToolCalls([]);
     const conversationId = activeId;
     let accumulated = '';
     let gotDone = false;
@@ -478,6 +502,22 @@ export function ChatDrawer({
               message.id === localAssistantId ? { ...message, content: message.content + text } : message,
             ),
           );
+        } else if (event === 'tool_call') {
+          const id = typeof data.id === 'string' ? data.id : '';
+          const name = typeof data.name === 'string' ? data.name : '';
+          if (id && name) {
+            setToolCalls((prev) =>
+              prev.some((item) => item.id === id) ? prev : [...prev, { id, name, status: 'running' }],
+            );
+          }
+        } else if (event === 'tool_result') {
+          const id = typeof data.id === 'string' ? data.id : '';
+          const ok = data.ok === true;
+          if (id) {
+            setToolCalls((prev) =>
+              prev.map((item) => (item.id === id ? { ...item, status: ok ? 'done' : 'failed' } : item)),
+            );
+          }
         } else if (event === 'done') {
           gotDone = true;
           const message = data.message as ChatMessage | undefined;
@@ -517,6 +557,7 @@ export function ChatDrawer({
     } finally {
       sendingRef.current = false;
       setStreaming(false);
+      setToolCalls([]);
       abortRef.current = null;
       if (gotDone) inputRef.current?.focus();
     }
@@ -731,7 +772,25 @@ export function ChatDrawer({
                         <span className="msg-role">
                           {message.role === 'user' ? '你' : activeAgent?.emoji ?? 'AI'}
                         </span>
-                        <p className={`msg-body${isStreamingTail ? ' msg-cursor' : ''}`}>{message.content}</p>
+                        <div className="msg-content">
+                          <p className={`msg-body${isStreamingTail ? ' msg-cursor' : ''}`}>{message.content}</p>
+                          {isStreamingTail && toolCalls.length > 0 ? (
+                            <ul className="tool-status" aria-label="工具调用">
+                              {toolCalls.map((tool) => (
+                                <li
+                                  key={tool.id}
+                                  className={`tool-status-item tool-status-item--${tool.status}`}
+                                  data-tool-name={tool.name}
+                                >
+                                  <span className="tool-status-dot" aria-hidden="true" />
+                                  <span className="tool-status-text">
+                                    {toolStatusText(tool.status)}：{toolLabel(tool.name)}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
                       </article>
                     );
                   })}

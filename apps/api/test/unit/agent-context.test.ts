@@ -72,6 +72,28 @@ test('上下文装配：技能分区位于记忆之后、上下文提示之前�
   assert.equal(withoutSkills.includes('# 技能'), false);
 });
 
+test('上下文装配：工具分区位于技能之后、上下文提示之前；空工具不输出空标题', () => {
+  const memory = '# 记忆\n\n记忆说明';
+  const skills = '# 技能\n\n技能说明';
+  const tools = '# 工具\n\n工具说明\n\n- read_skill：读取技能';
+  const prompt = buildSystemPrompt({
+    agent: AGENT,
+    profile: '画像',
+    memory,
+    skills,
+    tools,
+    omittedMessages: 1,
+  });
+  const skillsIndex = prompt.indexOf('# 技能');
+  const toolsIndex = prompt.indexOf('# 工具');
+  const hintIndex = prompt.indexOf('# 上下文提示');
+  assert.ok(skillsIndex > 0 && toolsIndex > skillsIndex && hintIndex > toolsIndex);
+  assert.ok(prompt.includes('- read_skill：读取技能'));
+
+  const withoutTools = buildSystemPrompt({ agent: AGENT, profile: '画像', skills, tools: '   ' });
+  assert.equal(withoutTools.includes('# 工具'), false);
+});
+
 test('上下文装配：历史消息被裁剪时在末尾注明省略条数，未裁剪不输出', () => {
   const trimmed = buildSystemPrompt({ agent: AGENT, profile: '画像', omittedMessages: 3 });
   assert.ok(trimmed.includes('# 上下文提示'));

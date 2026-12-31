@@ -1406,6 +1406,52 @@ input {
   color: var(--ink);
 }
 
+.msg-content {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.tool-status {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  justify-self: start;
+}
+
+.tool-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  background: var(--chip-bg);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.tool-status-item--running {
+  border-color: var(--tag-border);
+  color: var(--accent-text);
+}
+
+.tool-status-item--failed {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.tool-status-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .msg--user .msg-body {
   color: var(--ink-2);
 }

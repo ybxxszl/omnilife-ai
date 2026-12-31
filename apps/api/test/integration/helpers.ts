@@ -60,6 +60,8 @@ const DEFAULT_ENV: Record<string, string> = {
   MEMORY_AUTO_EXTRACT_ENABLED: 'false',
   MEMORY_AUTOFILL_ENABLED: 'false',
   MEMORY_AUTOFILL_HOUR: '1',
+  // 工具调用默认关闭，避免既有用例受本机 .env 干扰（D-058）；需要时由用例显式覆盖
+  TOOLS_ENABLED: 'false',
 };
 
 export async function startTestApp(

@@ -1,18 +1,49 @@
 import { SseEvent, SseParser } from '@omnilife/shared';
 
 /**
- * OpenAI 兼容上游客户端（D-005 / D-023 / D-028 / D-053；配置来自环境变量 D-031）：
+ * OpenAI 兼容上游客户端（D-005 / D-023 / D-028 / D-053 / D-058；配置来自环境变量 D-031）：
  * - 流式对话：POST {baseUrl}/chat/completions，stream: true，解析 SSE 的 choices[0].delta.content；
+ *   携带 tools 时同时解析 choices[0].delta.tool_calls（按 index 累积 id/name/arguments 增量），流结束后产出 tool_calls 事件；
  * - 非流式补全：POST {baseUrl}/chat/completions，stream: false，解析 choices[0].message.content；
  * 错误信息只含 HTTP 状态或通用描述，不回显 API Key 与上游原始响应体。
  */
 
-export type ChatRole = 'system' | 'user' | 'assistant';
+export type ChatRole = 'system' | 'user' | 'assistant' | 'tool';
+
+export interface UpstreamToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface UpstreamToolSpec {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: 'object';
+      properties: Record<string, { type: string; description: string }>;
+      required: string[];
+      additionalProperties: boolean;
+    };
+  };
+}
 
 export interface UpstreamMessage {
   role: ChatRole;
-  content: string;
+  content: string | null;
+  tool_calls?: UpstreamToolCall[];
+  tool_call_id?: string;
 }
+
+/** 流式事件：文本增量或本轮工具调用（模型返回 tool_calls 时在流结束后产出一次）。 */
+export type UpstreamStreamEvent =
+  | { type: 'text'; text: string }
+  | { type: 'tool_calls'; calls: UpstreamToolCall[] };
 
 export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 30_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
@@ -41,6 +72,8 @@ export interface StreamChatOptions {
   apiKey: string;
   model: string;
   messages: UpstreamMessage[];
+  /** 可用工具清单（D-058）：未提供或为空时请求体不带 tools 字段。 */
+  tools?: UpstreamToolSpec[];
   signal?: AbortSignal;
   firstByteTimeoutMs?: number;
   idleTimeoutMs?: number;
@@ -61,7 +94,19 @@ function readErrorToError(reason: 'user' | 'first' | 'idle' | null): Error {
   return new UpstreamError('模型服务连接中断');
 }
 
-function extractDeltaText(event: SseEvent): string | null | typeof DONE {
+interface RawToolCallDelta {
+  index: number;
+  id?: string;
+  name?: string;
+  arguments?: string;
+}
+
+interface ExtractedStreamDelta {
+  text: string | null;
+  toolDeltas: RawToolCallDelta[];
+}
+
+function extractStreamDelta(event: SseEvent): ExtractedStreamDelta | null | typeof DONE {
   if (event.event === 'error') throw new UpstreamError('模型服务返回错误');
   const data = event.data.trim();
   if (data === '') return null;
@@ -76,14 +121,40 @@ function extractDeltaText(event: SseEvent): string | null | typeof DONE {
   const record = parsed as { error?: unknown; choices?: unknown };
   if (record.error) throw new UpstreamError('模型服务返回错误');
   if (!Array.isArray(record.choices) || record.choices.length === 0) return null;
-  const first = record.choices[0] as { delta?: { content?: unknown } } | null;
-  const content = first?.delta?.content;
-  if (typeof content === 'string' && content.length > 0) return content;
-  return null;
+  const first = record.choices[0] as { delta?: { content?: unknown; tool_calls?: unknown } } | null;
+  const delta = first?.delta;
+  if (typeof delta !== 'object' || delta === null) return null;
+
+  const toolDeltas: RawToolCallDelta[] = [];
+  if (Array.isArray(delta.tool_calls)) {
+    for (const item of delta.tool_calls) {
+      if (typeof item !== 'object' || item === null) continue;
+      const raw = item as { index?: unknown; id?: unknown; function?: unknown };
+      const index =
+        typeof raw.index === 'number' && Number.isInteger(raw.index) && raw.index >= 0
+          ? raw.index
+          : toolDeltas.length;
+      const fn =
+        typeof raw.function === 'object' && raw.function !== null
+          ? (raw.function as { name?: unknown; arguments?: unknown })
+          : {};
+      toolDeltas.push({
+        index,
+        id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : undefined,
+        name: typeof fn.name === 'string' && fn.name.length > 0 ? fn.name : undefined,
+        arguments: typeof fn.arguments === 'string' && fn.arguments.length > 0 ? fn.arguments : undefined,
+      });
+    }
+  }
+
+  const content = delta.content;
+  const text = typeof content === 'string' && content.length > 0 ? content : null;
+  if (text === null && toolDeltas.length === 0) return null;
+  return { text, toolDeltas };
 }
 
-/** 流式生成：逐段产出 assistant 文本；上游失败/超时抛 UpstreamError，调用方中止抛 ChatAbortedError。 */
-export async function* streamChatCompletion(options: StreamChatOptions): AsyncGenerator<string, void, void> {
+/** 底层流式解析：按到达顺序产出文本增量；流结束后如累积到工具调用则产出一次 tool_calls 事件。 */
+async function* streamChatEvents(options: StreamChatOptions): AsyncGenerator<UpstreamStreamEvent, void, void> {
   const firstByteTimeoutMs = options.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -104,8 +175,33 @@ export async function* streamChatCompletion(options: StreamChatOptions): AsyncGe
     timer = setTimeout(() => abortWith(reason), ms);
   };
 
+  const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+  const applyToolDeltas = (deltas: RawToolCallDelta[]): void => {
+    for (const delta of deltas) {
+      const acc = toolCalls.get(delta.index) ?? { id: '', name: '', arguments: '' };
+      if (delta.id) acc.id = delta.id;
+      if (delta.name) acc.name += delta.name;
+      if (delta.arguments) acc.arguments += delta.arguments;
+      toolCalls.set(delta.index, acc);
+    }
+  };
+  const buildToolCalls = (): UpstreamToolCall[] =>
+    [...toolCalls.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([index, acc]) => ({
+        id: acc.id || `call_${index}`,
+        type: 'function' as const,
+        function: { name: acc.name, arguments: acc.arguments },
+      }));
+
   try {
     armTimer(firstByteTimeoutMs, 'first');
+    const requestBody: Record<string, unknown> = {
+      model: options.model,
+      messages: options.messages,
+      stream: true,
+    };
+    if (options.tools && options.tools.length > 0) requestBody.tools = options.tools;
     let res: Response;
     try {
       res = await fetchImpl(chatCompletionsUrl(options.baseUrl), {
@@ -115,7 +211,7 @@ export async function* streamChatCompletion(options: StreamChatOptions): AsyncGe
           accept: 'text/event-stream',
           authorization: `Bearer ${options.apiKey}`,
         },
-        body: JSON.stringify({ model: options.model, messages: options.messages, stream: true }),
+        body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
     } catch {
@@ -137,6 +233,14 @@ export async function* streamChatCompletion(options: StreamChatOptions): AsyncGe
     const decoder = new TextDecoder('utf-8');
     const parser = new SseParser();
     let done = false;
+    const handleEvent = (event: SseEvent): UpstreamStreamEvent | typeof DONE | null => {
+      const extracted = extractStreamDelta(event);
+      if (extracted === DONE) return DONE;
+      if (extracted === null) return null;
+      if (extracted.toolDeltas.length > 0) applyToolDeltas(extracted.toolDeltas);
+      if (extracted.text !== null) return { type: 'text', text: extracted.text };
+      return null;
+    };
     try {
       while (!done) {
         armTimer(idleTimeoutMs, 'idle');
@@ -148,28 +252,44 @@ export async function* streamChatCompletion(options: StreamChatOptions): AsyncGe
         }
         if (chunk.done) break;
         for (const event of parser.push(decoder.decode(chunk.value, { stream: true }))) {
-          const text = extractDeltaText(event);
-          if (text === DONE) {
+          const out = handleEvent(event);
+          if (out === DONE) {
             done = true;
             break;
           }
-          if (text !== null) yield text;
+          if (out !== null) yield out;
         }
       }
       if (!done) {
         for (const event of [...parser.push(decoder.decode()), ...parser.end()]) {
-          const text = extractDeltaText(event);
-          if (text === DONE) break;
-          if (text !== null) yield text;
+          const out = handleEvent(event);
+          if (out === DONE) break;
+          if (out !== null) yield out;
         }
       }
     } finally {
       await reader.cancel().catch(() => undefined);
     }
+
+    if (toolCalls.size > 0) yield { type: 'tool_calls', calls: buildToolCalls() };
   } finally {
     if (timer) clearTimeout(timer);
     options.signal?.removeEventListener('abort', onUserAbort);
   }
+}
+
+/** 流式生成：逐段产出 assistant 文本（忽略工具调用）；上游失败/超时抛 UpstreamError，调用方中止抛 ChatAbortedError。 */
+export async function* streamChatCompletion(options: StreamChatOptions): AsyncGenerator<string, void, void> {
+  for await (const event of streamChatEvents(options)) {
+    if (event.type === 'text') yield event.text;
+  }
+}
+
+/** 带工具的流式生成（D-058）：产出文本增量与流结束时的工具调用事件。 */
+export async function* streamChatCompletionWithTools(
+  options: StreamChatOptions,
+): AsyncGenerator<UpstreamStreamEvent, void, void> {
+  yield* streamChatEvents(options);
 }
 
 export interface CompleteChatOptions {

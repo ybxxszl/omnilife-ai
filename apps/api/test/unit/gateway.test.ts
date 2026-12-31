@@ -4,9 +4,9 @@ import { test } from 'node:test';
 
 import { HttpException } from '@nestjs/common';
 
-import { ChatAbortedError, UpstreamError } from '../../src/chat/upstream';
+import { ChatAbortedError, UpstreamError, UpstreamToolSpec } from '../../src/chat/upstream';
 import { loadConfig } from '../../src/config';
-import { AiGateway } from '../../src/gateway/ai-gateway';
+import { AiGateway, GatewayToolChatEvent, GatewayToolExecutionOutcome } from '../../src/gateway/ai-gateway';
 
 const BASE_ENV = {
   DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:5432/omnilife_test',
@@ -109,6 +109,66 @@ async function collect(gen: AsyncGenerator<string>): Promise<string[]> {
   const out: string[] = [];
   for await (const value of gen) out.push(value);
   return out;
+}
+
+async function collectToolEvents(gen: AsyncGenerator<GatewayToolChatEvent>): Promise<GatewayToolChatEvent[]> {
+  const out: GatewayToolChatEvent[] = [];
+  for await (const value of gen) out.push(value);
+  return out;
+}
+
+const TOOLS: UpstreamToolSpec[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'read_skill',
+      description: '读取技能',
+      parameters: {
+        type: 'object',
+        properties: { slug: { type: 'string', description: '技能 slug' } },
+        required: ['slug'],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+function toolCallDelta(call: { index: number; id?: string; name: string; arguments: string }): string {
+  return `data: ${JSON.stringify({
+    choices: [
+      {
+        delta: {
+          tool_calls: [
+            {
+              index: call.index,
+              ...(call.id ? { id: call.id } : {}),
+              type: 'function',
+              function: { name: call.name, arguments: call.arguments },
+            },
+          ],
+        },
+      },
+    ],
+  })}\n\n`;
+}
+
+function sseToolCalls(calls: { index: number; id?: string; name: string; arguments: string }[], text?: string): Route {
+  return (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    if (text) res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+    for (const call of calls) res.write(toolCallDelta(call));
+    res.end('data: [DONE]\n\n');
+  };
+}
+
+function sseText(texts: string[]): Route {
+  return (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    for (const text of texts) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+    }
+    res.end('data: [DONE]\n\n');
+  };
 }
 
 function isModelNotConfigured(error: unknown): boolean {
@@ -237,6 +297,259 @@ test('streamChat：两套模型都失败抛最后的脱敏 UpstreamError，不�
       '/primary/chat/completions',
       '/fallback/chat/completions',
     ]);
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：模型返回 tool_calls 后执行工具并以 role=tool 回传，第二轮产出文本；事件顺序正确', async () => {
+  let requestCount = 0;
+  const upstream = await startUpstream({
+    '/primary': (req, res, body) => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        sseToolCalls([{ index: 0, id: 'call_1', name: 'read_skill', arguments: '{"slug":"alpha"}' }])(req, res, body);
+        return;
+      }
+      sseText(['最终', '回复'])(req, res, body);
+    },
+    '/fallback': sseText(['不应出现']),
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`, `${upstream.baseUrl}/fallback`);
+    const executed: { id: string; name: string; arguments: string }[] = [];
+    const executeTool = async (call: { id: string; name: string; arguments: string }): Promise<GatewayToolExecutionOutcome> => {
+      executed.push(call);
+      return { ok: true, summary: '已读取技能', content: '技能正文内容' };
+    };
+    const events = await collectToolEvents(
+      gateway.streamChatWithTools({
+        messages: [{ role: 'user', content: '帮我看看 alpha 技能' }],
+        tools: TOOLS,
+        executeTool,
+      }),
+    );
+    assert.deepEqual(executed, [{ id: 'call_1', name: 'read_skill', arguments: '{"slug":"alpha"}' }]);
+    assert.deepEqual(events, [
+      { type: 'tool_call', id: 'call_1', name: 'read_skill', arguments: '{"slug":"alpha"}' },
+      { type: 'tool_result', id: 'call_1', name: 'read_skill', ok: true, summary: '已读取技能' },
+      { type: 'text', text: '最终' },
+      { type: 'text', text: '回复' },
+    ]);
+    assert.deepEqual(upstream.requests.map((item) => item.path), [
+      '/primary/chat/completions',
+      '/primary/chat/completions',
+    ]);
+    const firstBody = upstream.requests[0].body as { tools?: unknown; messages?: unknown };
+    assert.deepEqual(firstBody.tools, TOOLS);
+    assert.deepEqual(firstBody.messages, [{ role: 'user', content: '帮我看看 alpha 技能' }]);
+    const secondBody = upstream.requests[1].body as { tools?: unknown; messages?: Record<string, unknown>[] };
+    assert.deepEqual(secondBody.tools, TOOLS);
+    assert.deepEqual(secondBody.messages, [
+      { role: 'user', content: '帮我看看 alpha 技能' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          { id: 'call_1', type: 'function', function: { name: 'read_skill', arguments: '{"slug":"alpha"}' } },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: '技能正文内容' },
+    ]);
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：同一轮多个工具调用按顺序执行，assistant 文本随 tool_calls 一起保留在第二轮消息中', async () => {
+  let requestCount = 0;
+  const upstream = await startUpstream({
+    '/primary': (req, res, body) => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        sseToolCalls(
+          [
+            { index: 0, id: 'call_a', name: 'read_skill', arguments: '{"slug":"a"}' },
+            { index: 1, id: 'call_b', name: 'read_skill', arguments: '{"slug":"b"}' },
+          ],
+          '先查两个技能',
+        )(req, res, body);
+        return;
+      }
+      sseText(['完成'])(req, res, body);
+    },
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    const order: string[] = [];
+    const executeTool = async (call: { id: string }): Promise<GatewayToolExecutionOutcome> => {
+      order.push(call.id);
+      return { ok: call.id === 'call_a', summary: call.id === 'call_a' ? '成功' : '失败', content: `结果-${call.id}` };
+    };
+    const events = await collectToolEvents(
+      gateway.streamChatWithTools({
+        messages: [{ role: 'user', content: '查两个' }],
+        tools: TOOLS,
+        executeTool,
+      }),
+    );
+    assert.deepEqual(order, ['call_a', 'call_b']);
+    assert.deepEqual(events, [
+      { type: 'text', text: '先查两个技能' },
+      { type: 'tool_call', id: 'call_a', name: 'read_skill', arguments: '{"slug":"a"}' },
+      { type: 'tool_result', id: 'call_a', name: 'read_skill', ok: true, summary: '成功' },
+      { type: 'tool_call', id: 'call_b', name: 'read_skill', arguments: '{"slug":"b"}' },
+      { type: 'tool_result', id: 'call_b', name: 'read_skill', ok: false, summary: '失败' },
+      { type: 'text', text: '完成' },
+    ]);
+    const secondMessages = (upstream.requests[1].body as { messages: Record<string, unknown>[] }).messages;
+    assert.equal(secondMessages[1].role, 'assistant');
+    assert.equal(secondMessages[1].content, '先查两个技能');
+    assert.equal((secondMessages[1].tool_calls as unknown[]).length, 2);
+    assert.deepEqual(secondMessages.slice(2), [
+      { role: 'tool', tool_call_id: 'call_a', content: '结果-call_a' },
+      { role: 'tool', tool_call_id: 'call_b', content: '结果-call_b' },
+    ]);
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：轮次超过上限抛 UpstreamError（已产出文本已返回），不执行超限轮次的工具', async () => {
+  const upstream = await startUpstream({
+    '/primary': sseToolCalls([{ index: 0, id: 'call_1', name: 'read_skill', arguments: '{"slug":"a"}' }], '思考中'),
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    let executions = 0;
+    const received: GatewayToolChatEvent[] = [];
+    await assert.rejects(
+      (async () => {
+        for await (const event of gateway.streamChatWithTools({
+          messages: [{ role: 'user', content: '循环' }],
+          tools: TOOLS,
+          maxRounds: 2,
+          executeTool: async () => {
+            executions += 1;
+            return { ok: true, summary: 'ok', content: '结果' };
+          },
+        })) {
+          received.push(event);
+        }
+      })(),
+      (error: unknown) => error instanceof UpstreamError && error.message === '工具调用轮次超过上限',
+    );
+    assert.equal(executions, 1);
+    assert.equal(upstream.requests.length, 2);
+    assert.deepEqual(
+      received.map((event) => event.type),
+      ['text', 'tool_call', 'tool_result', 'text'],
+    );
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：主备回退仅在首轮尚无输出与工具执行前生效', async () => {
+  // 主模型首轮失败 → 回退备用并完整跑完工具循环
+  const fallbackCalls: Record<string, unknown>[] = [];
+  const upstream = await startUpstream({
+    '/primary': httpError(500),
+    '/fallback': (req, res, body) => {
+      fallbackCalls.push(body ?? {});
+      if (fallbackCalls.length === 1) {
+        sseToolCalls([{ index: 0, id: 'call_f', name: 'read_skill', arguments: '{"slug":"a"}' }])(req, res, body);
+        return;
+      }
+      sseText(['备用完成'])(req, res, body);
+    },
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`, `${upstream.baseUrl}/fallback`);
+    const events = await collectToolEvents(
+      gateway.streamChatWithTools({
+        messages: [{ role: 'user', content: '回退' }],
+        tools: TOOLS,
+        executeTool: async () => ({ ok: true, summary: 'ok', content: '结果' }),
+      }),
+    );
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ['tool_call', 'tool_result', 'text'],
+    );
+    assert.deepEqual(upstream.requests.map((item) => item.path), [
+      '/primary/chat/completions',
+      '/fallback/chat/completions',
+      '/fallback/chat/completions',
+    ]);
+  } finally {
+    await upstream.close();
+  }
+
+  // 主模型已返回工具调用并执行后第二轮失败：不回退备用
+  let round = 0;
+  const noFallback = await startUpstream({
+    '/primary': (req, res, body) => {
+      round += 1;
+      if (round === 1) {
+        sseToolCalls([{ index: 0, id: 'call_p', name: 'read_skill', arguments: '{"slug":"a"}' }])(req, res, body);
+        return;
+      }
+      httpError(500)(req, res, body);
+    },
+    '/fallback': sseText(['不应出现']),
+  });
+  try {
+    const gateway = gatewayFor(`${noFallback.baseUrl}/primary`, `${noFallback.baseUrl}/fallback`);
+    const received: GatewayToolChatEvent[] = [];
+    await assert.rejects(
+      (async () => {
+        for await (const event of gateway.streamChatWithTools({
+          messages: [{ role: 'user', content: '第二轮失败' }],
+          tools: TOOLS,
+          executeTool: async () => ({ ok: true, summary: 'ok', content: '结果' }),
+        })) {
+          received.push(event);
+        }
+      })(),
+      (error: unknown) => error instanceof UpstreamError && error.message === '模型服务返回错误（HTTP 500）',
+    );
+    assert.deepEqual(
+      received.map((event) => event.type),
+      ['tool_call', 'tool_result'],
+    );
+    assert.deepEqual(noFallback.requests.map((item) => item.path), [
+      '/primary/chat/completions',
+      '/primary/chat/completions',
+    ]);
+  } finally {
+    await noFallback.close();
+  }
+});
+
+test('streamChatWithTools：工具执行期间客户端中止抛 ChatAbortedError，不再发起下一轮', async () => {
+  const upstream = await startUpstream({
+    '/primary': sseToolCalls([{ index: 0, id: 'call_1', name: 'read_skill', arguments: '{"slug":"a"}' }]),
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    const controller = new AbortController();
+    const gen = gateway.streamChatWithTools({
+      messages: [{ role: 'user', content: '中止' }],
+      tools: TOOLS,
+      signal: controller.signal,
+      executeTool: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return { ok: true, summary: 'ok', content: '结果' };
+      },
+    });
+    const first = await gen.next();
+    assert.equal(first.value?.type, 'tool_call');
+    const pending = gen.next();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort();
+    await assert.rejects(pending, ChatAbortedError);
+    assert.equal(upstream.requests.length, 1);
   } finally {
     await upstream.close();
   }

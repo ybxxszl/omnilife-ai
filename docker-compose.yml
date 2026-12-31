@@ -44,6 +44,8 @@ services:
       MEMORY_AUTO_EXTRACT_ENABLED: ${MEMORY_AUTO_EXTRACT_ENABLED:-false}
       MEMORY_AUTOFILL_ENABLED: ${MEMORY_AUTOFILL_ENABLED:-false}
       MEMORY_AUTOFILL_HOUR: ${MEMORY_AUTOFILL_HOUR:-1}
+      # 工具调用总开关（D-058）：默认关闭；开启后向上游发送 tools，技能正文改由 read_skill 按需读取
+      TOOLS_ENABLED: ${TOOLS_ENABLED:-false}
     depends_on:
       db:
         condition: service_healthy

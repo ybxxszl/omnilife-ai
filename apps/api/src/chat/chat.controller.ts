@@ -95,6 +95,8 @@ export class ChatController {
           res.flushHeaders?.();
         },
         delta: (text) => write('delta', { text }),
+        toolCall: (payload) => write('tool_call', payload),
+        toolResult: (payload) => write('tool_result', payload),
         done: (payload) => write('done', payload),
         error: (payload) => write('error', payload),
       });

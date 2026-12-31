@@ -58,6 +58,7 @@ function runMain(overrides: Record<string, string | undefined> = {}): {
     MEMORY_AUTO_EXTRACT_ENABLED: 'false',
     MEMORY_AUTOFILL_ENABLED: 'false',
     MEMORY_AUTOFILL_HOUR: '1',
+    TOOLS_ENABLED: 'false',
   };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete env[key];
@@ -110,6 +111,7 @@ test('进程级启动：MODEL_* 全空可正常启动并等待 /api/health 通�
       MEMORY_AUTO_EXTRACT_ENABLED: 'false',
       MEMORY_AUTOFILL_ENABLED: 'false',
       MEMORY_AUTOFILL_HOUR: '1',
+      TOOLS_ENABLED: 'false',
       // 旧主密钥键不再读取：非法残留不应阻止启动
       MODEL_KEY_ENCRYPTION_KEY: 'not-base64-key-@@@-legacy',
     },
@@ -216,6 +218,15 @@ test('进程级启动失败：CONTEXT_SKILLS_BUDGET_CHARS 非法时非零退出�
     assert.equal(bad.status, 1, raw);
     assert.match(bad.output, /CONTEXT_SKILLS_BUDGET_CHARS/, raw);
     assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
+});
+
+test('进程级启动失败：TOOLS_ENABLED 非法时非零退出且只报变量名', () => {
+  for (const raw of ['1', 'yes', 'TRUE', '']) {
+    const bad = runMain({ TOOLS_ENABLED: raw });
+    assert.equal(bad.status, 1, raw);
+    assert.match(bad.output, /TOOLS_ENABLED/, raw);
+    if (raw) assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
 });
 

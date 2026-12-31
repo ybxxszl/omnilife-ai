@@ -10,6 +10,9 @@ import { JobsService } from '../jobs/jobs.service';
 import { PrismaService } from '../prisma.service';
 import { SkillsService } from '../skills/skills.service';
 import { APP_CONFIG } from '../tokens';
+import { ToolDefinition } from '../tools/tool-registry';
+import { buildToolsSection } from '../tools/tools-retrieval';
+import { ToolsService } from '../tools/tools.service';
 import { trimHistoryToBudget } from './context-budget';
 import {
   DEFAULT_CONVERSATION_TITLE,
@@ -50,6 +53,10 @@ export interface MessageView {
 export interface StreamHandlers {
   start(): void;
   delta(text: string): void;
+  /** 工具调用开始（D-058）：仅 SSE 展示，不落库。 */
+  toolCall?(payload: { id: string; name: string; arguments: string }): void;
+  /** 工具执行结束（D-058）：ok=false 表示工具不可用、参数非法或执行失败。 */
+  toolResult?(payload: { id: string; name: string; ok: boolean; summary: string }): void;
   done(payload: { message: MessageView; conversation: ConversationView }): void;
   error(payload: { code: string; message: string }): void;
 }
@@ -90,6 +97,7 @@ export class ChatService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly memory: MemoryService,
     private readonly skills: SkillsService,
+    private readonly tools: ToolsService,
     private readonly gateway: AiGateway,
     private readonly jobs: JobsService,
   ) {}
@@ -243,9 +251,16 @@ export class ChatService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { role: true, content: true },
       });
-      // 上下文由服务端装配（REQ-20261230-agent-persona / REQ-20261230-memory-context / REQ-20261231-skills）：
+      // 上下文由服务端装配（REQ-20261230-agent-persona / REQ-20261230-memory-context / REQ-20261231-skills / REQ-20261231-tools）：
       // 系统消息置于历史消息之前；记忆按「当前助手私有 + 共享」检索并带来源标注注入；
-      // 技能按「全局 + 当前助手启用」注入目录并按用户消息关键词加载正文；历史消息按字符预算从旧到新裁剪，当前用户消息始终保留（D-052）
+      // 技能按「全局 + 当前助手启用」注入目录并按用户消息关键词加载正文（工具开启且允许 read_skill 时只注入目录与提示，D-058）；
+      // 工具调用开启且当前助手有可用工具时追加 `# 工具` 分区并向上游发送 tools；历史消息按字符预算从旧到新裁剪，当前用户消息始终保留（D-052）
+      let availableTools: ToolDefinition[] = [];
+      if (this.config.toolsEnabled) {
+        availableTools = await this.tools.resolveAvailableTools(workspaceId, conversation.agentId);
+      }
+      const useTools = availableTools.length > 0;
+      const skillsDirectoryOnly = useTools && availableTools.some((tool) => tool.name === 'read_skill');
       const [profile, memorySection, skillsSection] = await Promise.all([
         this.prisma.userProfile.findUnique({ where: { workspaceId } }),
         this.memory.buildMemoryContext({
@@ -259,17 +274,20 @@ export class ChatService {
           agentId: conversation.agentId,
           query: content,
           budgetChars: this.config.contextSkillsBudgetChars,
+          directoryOnly: skillsDirectoryOnly,
         }),
       ]);
       const { messages: budgetedHistory, omitted } = trimHistoryToBudget(
         history,
         this.config.contextHistoryBudgetChars,
       );
+      const toolsSection = useTools ? buildToolsSection(availableTools) : '';
       const systemPrompt = buildSystemPrompt({
         agent: conversation.agent,
         profile: profile?.content ?? '',
         memory: memorySection,
         skills: skillsSection,
+        tools: toolsSection,
         omittedMessages: omitted,
       });
 
@@ -279,15 +297,40 @@ export class ChatService {
       let upstreamFailure: { code: string; message: string } | null = null;
       let aborted = signal.aborted;
       try {
-        for await (const delta of this.gateway.streamChat({
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...budgetedHistory.map((message) => ({ role: message.role, content: message.content })),
-          ],
-          signal,
-        })) {
-          assistantText += delta;
-          handlers.delta(delta);
+        const messages = [
+          { role: 'system' as const, content: systemPrompt },
+          ...budgetedHistory.map((message) => ({ role: message.role, content: message.content })),
+        ];
+        if (useTools) {
+          const executeTool = this.tools.createExecutor({
+            workspaceId,
+            agentId: conversation.agentId,
+            allowedTools: availableTools.map((tool) => tool.name),
+            signal,
+          });
+          for await (const event of this.gateway.streamChatWithTools({
+            messages,
+            tools: availableTools.map((tool) => ({
+              type: 'function' as const,
+              function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+            })),
+            executeTool,
+            signal,
+          })) {
+            if (event.type === 'text') {
+              assistantText += event.text;
+              handlers.delta(event.text);
+            } else if (event.type === 'tool_call') {
+              handlers.toolCall?.({ id: event.id, name: event.name, arguments: event.arguments });
+            } else {
+              handlers.toolResult?.({ id: event.id, name: event.name, ok: event.ok, summary: event.summary });
+            }
+          }
+        } else {
+          for await (const delta of this.gateway.streamChat({ messages, signal })) {
+            assistantText += delta;
+            handlers.delta(delta);
+          }
         }
       } catch (error) {
         if (error instanceof ChatAbortedError) {
