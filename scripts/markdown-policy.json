@@ -314,6 +314,11 @@
       "path": "docs/交付/REQ-20261231-tool-write.md",
       "purpose": "P4 第二批：写入工具与用户确认交互（save_memory/append_daily_note、ToolConfirmation 待确认记录、SSE tool_confirmation 与确认 API、前端确认操作）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261231-AGENT-P4-TOOL-WRITE"
+    },
+    {
+      "path": "docs/交付/REQ-20261231-mcp.md",
+      "purpose": "P4 第三批：MCP 客户端与外部工具接入（McpServer 配置与 CRUD API、远程 MCP 工具发现与调用、按助手策略授权与写入确认复用、工具名空间与测试）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20261231-AGENT-P4-MCP"
     }
   ]
 }
