@@ -949,6 +949,8 @@ test('场景 7：GET /api/tools 返回工具清单与 enabled，不泄露模型 
         { name: 'get_current_time', kind: 'read', type: 'object' },
         { name: 'save_memory', kind: 'write', type: 'object' },
         { name: 'append_daily_note', kind: 'write', type: 'object' },
+        { name: 'save_shared_memory', kind: 'write', type: 'object' },
+        { name: 'save_knowledge_page', kind: 'write', type: 'object' },
       ],
     );
     assert.equal(body.tools.every((tool) => tool.description.length > 0), true);
@@ -976,6 +978,8 @@ test('场景 7：GET /api/tools 返回工具清单与 enabled，不泄露模型 
         { name: 'get_current_time', kind: 'read' },
         { name: 'save_memory', kind: 'write' },
         { name: 'append_daily_note', kind: 'write' },
+        { name: 'save_shared_memory', kind: 'write' },
+        { name: 'save_knowledge_page', kind: 'write' },
       ],
     );
   } finally {
@@ -1502,6 +1506,462 @@ test('写入场景 6：append_daily_note 确认后追加今日日记带 ### HH:m
       where: { workspaceId: 'personal', agentId: mainAgentId },
     });
     assert.equal(noteAfterInvalid?.content, noteAfterSecond.content);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('缺口场景 1：共享记忆与知识库写入工具默认不可用、显式授权后确认流写入、拒绝/非法参数不写库、其他助手可见', async () => {
+  const { ctx, cookie, upstream, mainAgentId, coderAgentId } = await setup();
+  try {
+    // 默认策略：强行调用 save_shared_memory → 工具不可用，不触发确认、不写库
+    const conv0 = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_default', name: 'save_shared_memory', arguments: '{"content":"默认不可用"}' }] },
+      { content: ['好'] },
+    ];
+    let res = await sendMessage(ctx, cookie, conv0, '强行写入');
+    assert.equal(res.status, 200);
+    let events = await readAll(res);
+    assert.deepEqual(events.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(events[1].data.ok, false);
+    assert.equal(events[1].data.summary, '工具不可用');
+    assert.equal(events.some((item) => item.event === 'tool_confirmation'), false);
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 0);
+    assert.equal(await ctx.prisma.knowledgePage.count({ where: { workspaceId: 'personal' } }), 0);
+    assert.equal(await ctx.prisma.toolConfirmation.count(), 0);
+
+    // 显式授权两个新写入工具
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['save_shared_memory', 'save_knowledge_page'] },
+    });
+    assert.equal(patchRes.status, 200);
+
+    // 共享记忆：确认后写入（agentId=null、privacyTier=shared、source=tool）
+    const conv1 = await createConversation(ctx, cookie);
+    const sharedArgs = '{"content":"用户偏好：喜欢手冲咖啡","kind":"preference"}';
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_shared', name: 'save_shared_memory', arguments: sharedArgs }] },
+      { content: ['已记到共享记忆'] },
+    ];
+    res = await sendMessage(ctx, cookie, conv1, '记住这个偏好');
+    assert.equal(res.status, 200);
+    let reader = createSseReader(res);
+    let before = await readUntilEvent(reader, 'tool_confirmation');
+    assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+    const conf1 = before[0].data as { id: string; confirmationId: string; name: string; arguments: string };
+    assert.equal(conf1.id, 'call_shared');
+    assert.equal(conf1.name, 'save_shared_memory');
+    assert.equal(conf1.arguments, sharedArgs);
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 0);
+    const approved1 = await confirmTool(ctx, cookie, conv1, conf1.confirmationId, 'approve');
+    assert.equal(approved1.status, 200);
+    assert.deepEqual(approved1.body, { confirmation: { id: conf1.confirmationId, status: 'approved' } });
+    let after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(after[1].data.ok, true);
+    assert.equal(after[1].data.summary, '已保存共享记忆');
+    const done1 = (after.at(-1)?.data as {
+      message: { toolCalls?: { id: string; name: string; kind: string; status: string; arguments: string; summary: string }[] };
+    }).message;
+    assert.deepEqual(
+      done1.toolCalls?.map((item) => ({
+        id: item.id,
+        name: item.name,
+        kind: item.kind,
+        status: item.status,
+        arguments: item.arguments,
+        summary: item.summary,
+      })),
+      [
+        {
+          id: 'call_shared',
+          name: 'save_shared_memory',
+          kind: 'write',
+          status: 'done',
+          arguments: sharedArgs,
+          summary: '已保存共享记忆',
+        },
+      ],
+    );
+    const entries = await ctx.prisma.memoryEntry.findMany({ where: { workspaceId: 'personal' } });
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].agentId, null);
+    assert.equal(entries[0].privacyTier, 'shared');
+    assert.equal(entries[0].kind, 'preference');
+    assert.equal(entries[0].content, '用户偏好：喜欢手冲咖啡');
+    assert.deepEqual(entries[0].tags, []);
+    assert.equal(entries[0].source, 'tool');
+    assert.equal(entries[0].confidence, 1);
+    assert.equal(entries[0].status, 'active');
+
+    // 知识页：确认后写入（默认 pageType=synthesis、tags 去重、sourceKey=null）
+    const conv2 = await createConversation(ctx, cookie);
+    const pageArgs = '{"title":"咖啡笔记","body":"手冲温度 92 度","tags":["咖啡","咖啡","手冲"]}';
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_page', name: 'save_knowledge_page', arguments: pageArgs }] },
+      { content: ['已记到知识库'] },
+    ];
+    res = await sendMessage(ctx, cookie, conv2, '记到知识库');
+    assert.equal(res.status, 200);
+    reader = createSseReader(res);
+    before = await readUntilEvent(reader, 'tool_confirmation');
+    assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+    const conf2 = before[0].data as { id: string; name: string; arguments: string; confirmationId: string };
+    assert.equal(conf2.id, 'call_page');
+    assert.equal(conf2.name, 'save_knowledge_page');
+    assert.equal(conf2.arguments, pageArgs);
+    const approved2 = await confirmTool(ctx, cookie, conv2, conf2.confirmationId, 'approve');
+    assert.equal(approved2.status, 200);
+    after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(after[1].data.ok, true);
+    assert.equal(after[1].data.summary, '已保存知识页');
+    const pages = await ctx.prisma.knowledgePage.findMany({ where: { workspaceId: 'personal' } });
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].pageType, 'synthesis');
+    assert.equal(pages[0].title, '咖啡笔记');
+    assert.equal(pages[0].body, '手冲温度 92 度');
+    assert.deepEqual(pages[0].tags, ['咖啡', '手冲']);
+    assert.equal(pages[0].status, 'active');
+    assert.deepEqual(pages[0].sourceIds, []);
+    assert.equal(pages[0].sourceKey, null);
+
+    // 拒绝：不写入；记录状态 denied
+    const conv3 = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_denied', name: 'save_shared_memory', arguments: '{"content":"不应写入的共享记忆"}' }] },
+      { content: ['好，不保存'] },
+    ];
+    res = await sendMessage(ctx, cookie, conv3, '保存这个');
+    assert.equal(res.status, 200);
+    reader = createSseReader(res);
+    before = await readUntilEvent(reader, 'tool_confirmation');
+    assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+    const conf3 = before[0].data as { confirmationId: string };
+    const denied = await confirmTool(ctx, cookie, conv3, conf3.confirmationId, 'deny');
+    assert.equal(denied.status, 200);
+    after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_result', 'delta', 'done']);
+    assert.equal(after[0].data.ok, false);
+    assert.equal(after[0].data.summary, '用户拒绝');
+    assert.equal(after[0].data.reason, 'denied');
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 1);
+    const doneDenied = (after.at(-1)?.data as {
+      message: { toolCalls?: { kind: string; status: string; summary: string }[] };
+    }).message;
+    assert.equal(doneDenied.toolCalls?.[0].kind, 'write');
+    assert.equal(doneDenied.toolCalls?.[0].status, 'denied');
+    assert.equal(doneDenied.toolCalls?.[0].summary, '用户拒绝');
+
+    // 参数非法：确认后 ok:false 且不写库；记录状态 failed
+    const conv4 = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_bad', name: 'save_knowledge_page', arguments: '{"title":"缺正文"}' }] },
+      { content: ['参数不对'] },
+    ];
+    res = await sendMessage(ctx, cookie, conv4, '保存坏知识页');
+    assert.equal(res.status, 200);
+    reader = createSseReader(res);
+    before = await readUntilEvent(reader, 'tool_confirmation');
+    const conf4 = before[0].data as { confirmationId: string };
+    const approved4 = await confirmTool(ctx, cookie, conv4, conf4.confirmationId, 'approve');
+    assert.equal(approved4.status, 200);
+    after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(after[1].data.ok, false);
+    assert.equal(after[1].data.summary, '参数不合法');
+    assert.equal(await ctx.prisma.knowledgePage.count({ where: { workspaceId: 'personal' } }), 1);
+    const doneBad = (after.at(-1)?.data as {
+      message: { toolCalls?: { status: string; summary: string }[] };
+    }).message;
+    assert.equal(doneBad.toolCalls?.[0].status, 'failed');
+    assert.equal(doneBad.toolCalls?.[0].summary, '参数不合法');
+
+    // 其他助手（coder）通过 search_memory 可检索到共享记忆与知识页
+    const conv5 = await createConversation(ctx, cookie, coderAgentId);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_search', name: 'search_memory', arguments: '{"query":"咖啡"}' }] },
+      { content: ['查到了'] },
+    ];
+    res = await sendMessage(ctx, cookie, conv5, '搜一下咖啡');
+    assert.equal(res.status, 200);
+    events = await readAll(res);
+    assert.deepEqual(events.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(events[1].data.ok, true);
+    assert.match(String(events[1].data.summary), /^找到 \d+ 条相关内容$/);
+    const toolMessage = requestMessages(upstream.state.requests[upstream.state.requests.length - 1]).find(
+      (message) => message.role === 'tool',
+    );
+    assert.ok(String(toolMessage?.content).includes('用户偏好：喜欢手冲咖啡'));
+    assert.ok(String(toolMessage?.content).includes('咖啡笔记'));
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('缺口场景 6 + 7：工具调用记录持久化与回放（只读完成/写入完成/拒绝/超时/失败）、用户消息无、导出含回放、空间隔离、记录写入失败不影响 done', async () => {
+  const { ctx, cookie, upstream, mainAgentId } = await setup({ overrides: { TOOL_CONFIRMATION_TTL_SEC: '1' } });
+  try {
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['get_current_time', 'search_memory', 'save_memory'] },
+    });
+    assert.equal(patchRes.status, 200);
+    const conversationId = await createConversation(ctx, cookie, mainAgentId);
+
+    const runToolMessage = async (
+      prompt: string,
+      steps: FakeStep[],
+      onConfirmation?: (confirmationId: string) => Promise<'approve' | 'deny' | 'timeout'>,
+    ): Promise<{ events: ParsedEvent[]; done: { id: string; content: string; toolCalls?: { id: string; name: string; kind: string; status: string; arguments: string; summary: string; createdAt: string }[] } }> => {
+      upstream.state.steps = steps;
+      const res = await sendMessage(ctx, cookie, conversationId, prompt);
+      assert.equal(res.status, 200);
+      const reader = createSseReader(res);
+      if (onConfirmation) {
+        const before = await readUntilEvent(reader, 'tool_confirmation');
+        assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+        const confirmationId = (before[0].data as { confirmationId: string }).confirmationId;
+        const decision = await onConfirmation(confirmationId);
+        if (decision !== 'timeout') {
+          const confirmed = await confirmTool(ctx, cookie, conversationId, confirmationId, decision);
+          assert.equal(confirmed.status, 200);
+        }
+      }
+      const events = await reader.all();
+      const done = (
+        events.at(-1)?.data as {
+          message: {
+            id: string;
+            content: string;
+            toolCalls?: { id: string; name: string; kind: string; status: string; arguments: string; summary: string; createdAt: string }[];
+          };
+        }
+      ).message;
+      return { events, done };
+    };
+
+    // 1. 只读完成
+    const readRun = await runToolMessage('现在几点', [
+      { toolCalls: [{ id: 'call_time', name: 'get_current_time', arguments: '{}' }] },
+      { content: ['现在几点'] },
+    ]);
+    assert.deepEqual(readRun.events.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(readRun.events[1].data.ok, true);
+    const readCall = readRun.done.toolCalls?.[0];
+    assert.ok(readCall);
+    assert.equal(readCall.id, 'call_time');
+    assert.equal(readCall.name, 'get_current_time');
+    assert.equal(readCall.kind, 'read');
+    assert.equal(readCall.status, 'done');
+    assert.equal(readCall.arguments, '{}');
+    assert.match(readCall.summary, /^当前时间 /);
+    assert.ok(!Number.isNaN(Date.parse(readCall.createdAt)));
+
+    // 2. 写入允许完成
+    const writeRun = await runToolMessage(
+      '记住我喜欢手冲咖啡',
+      [
+        { toolCalls: [{ id: 'call_save', name: 'save_memory', arguments: '{"content":"我喜欢手冲咖啡"}' }] },
+        { content: ['已记住'] },
+      ],
+      async () => 'approve',
+    );
+    assert.deepEqual(writeRun.events.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    const writeCall = writeRun.done.toolCalls?.[0];
+    assert.ok(writeCall);
+    assert.equal(writeCall.id, 'call_save');
+    assert.equal(writeCall.kind, 'write');
+    assert.equal(writeCall.status, 'done');
+    assert.equal(writeCall.arguments, '{"content":"我喜欢手冲咖啡"}');
+    assert.equal(writeCall.summary, '已保存记忆');
+
+    // 3. 用户拒绝
+    const denyRun = await runToolMessage(
+      '不要保存这条',
+      [
+        { toolCalls: [{ id: 'call_deny', name: 'save_memory', arguments: '{"content":"不应保存"}' }] },
+        { content: ['好，不保存'] },
+      ],
+      async () => 'deny',
+    );
+    assert.deepEqual(denyRun.events.map((item) => item.event), ['tool_result', 'delta', 'done']);
+    const denyCall = denyRun.done.toolCalls?.[0];
+    assert.ok(denyCall);
+    assert.equal(denyCall.id, 'call_deny');
+    assert.equal(denyCall.kind, 'write');
+    assert.equal(denyCall.status, 'denied');
+    assert.equal(denyCall.arguments, '{"content":"不应保存"}');
+    assert.equal(denyCall.summary, '用户拒绝');
+
+    // 4. 确认超时（TTL 1 秒）
+    const timeoutRun = await runToolMessage(
+      '超时保存',
+      [
+        { toolCalls: [{ id: 'call_timeout', name: 'save_memory', arguments: '{"content":"超时不保存"}' }] },
+        { content: ['超时了'] },
+      ],
+      async () => 'timeout',
+    );
+    assert.deepEqual(timeoutRun.events.map((item) => item.event), ['tool_result', 'delta', 'done']);
+    assert.equal(timeoutRun.events[0].data.reason, 'timeout');
+    const timeoutCall = timeoutRun.done.toolCalls?.[0];
+    assert.ok(timeoutCall);
+    assert.equal(timeoutCall.id, 'call_timeout');
+    assert.equal(timeoutCall.kind, 'write');
+    assert.equal(timeoutCall.status, 'timeout');
+    assert.equal(timeoutCall.summary, '确认超时');
+
+    // 5. 失败（未授权工具被强行调用 → 工具不可用）
+    const failRun = await runToolMessage('强行调用日记工具', [
+      { toolCalls: [{ id: 'call_fail', name: 'append_daily_note', arguments: '{"content":"不应写入"}' }] },
+      { content: ['工具不可用'] },
+    ]);
+    assert.deepEqual(failRun.events.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(failRun.events[1].data.ok, false);
+    const failCall = failRun.done.toolCalls?.[0];
+    assert.ok(failCall);
+    assert.equal(failCall.id, 'call_fail');
+    assert.equal(failCall.kind, 'write');
+    assert.equal(failCall.status, 'failed');
+    assert.equal(failCall.arguments, '{"content":"不应写入"}');
+    assert.equal(failCall.summary, '工具不可用');
+
+    // 落库记录：5 条，按发生顺序，仅存参数与摘要
+    const records = await ctx.prisma.toolCallRecord.findMany({
+      where: { conversationId, workspaceId: 'personal' },
+      orderBy: [{ createdAt: 'asc' }, { toolCallId: 'asc' }],
+    });
+    assert.deepEqual(
+      records.map((row) => ({ toolCallId: row.toolCallId, toolName: row.toolName, kind: row.kind, status: row.status, arguments: row.arguments, summary: row.summary })),
+      [
+        { toolCallId: 'call_time', toolName: 'get_current_time', kind: 'read', status: 'done', arguments: '{}', summary: readCall.summary },
+        { toolCallId: 'call_save', toolName: 'save_memory', kind: 'write', status: 'done', arguments: '{"content":"我喜欢手冲咖啡"}', summary: '已保存记忆' },
+        { toolCallId: 'call_deny', toolName: 'save_memory', kind: 'write', status: 'denied', arguments: '{"content":"不应保存"}', summary: '用户拒绝' },
+        { toolCallId: 'call_timeout', toolName: 'save_memory', kind: 'write', status: 'timeout', arguments: '{"content":"超时不保存"}', summary: '确认超时' },
+        { toolCallId: 'call_fail', toolName: 'append_daily_note', kind: 'write', status: 'failed', arguments: '{"content":"不应写入"}', summary: '工具不可用' },
+      ],
+    );
+    assert.equal(records.every((row) => row.messageId.length > 0), true);
+
+    // 他空间记录不应出现在本空间详情与导出
+    await ctx.prisma.workspace.create({ data: { id: 'other', name: '他空间' } });
+    const otherAgent = await ctx.prisma.agent.create({
+      data: { workspaceId: 'other', slug: 'main', name: '别人的助手', emoji: '🤖', theme: '别处', isDefault: true, sortOrder: 0 },
+    });
+    const otherConversation = await ctx.prisma.conversation.create({
+      data: { workspaceId: 'other', agentId: otherAgent.id, title: '别人的秘密会话' },
+    });
+    const otherMessage = await ctx.prisma.message.create({
+      data: { conversationId: otherConversation.id, workspaceId: 'other', role: 'assistant', content: '别人的秘密回复' },
+    });
+    await ctx.prisma.toolCallRecord.create({
+      data: {
+        workspaceId: 'other',
+        conversationId: otherConversation.id,
+        messageId: otherMessage.id,
+        toolCallId: 'call_other',
+        toolName: 'other_secret_tool',
+        kind: 'read',
+        arguments: '{"secret":"令牌"}',
+        status: 'done',
+        summary: '别人的秘密工具摘要',
+      },
+    });
+
+    // 详情回放：助手消息附 toolCalls，用户消息无 toolCalls
+    let res = await request(ctx, 'GET', `/conversations/${conversationId}`, { cookie });
+    assert.equal(res.status, 200);
+    const detail = (await res.json()) as {
+      messages: {
+        role: string;
+        content: string;
+        toolCalls?: { id: string; name: string; kind: string; status: string; arguments: string; summary: string }[];
+      }[];
+    };
+    assert.equal(detail.messages.length, 10);
+    const userMessages = detail.messages.filter((message) => message.role === 'user');
+    const assistantMessages = detail.messages.filter((message) => message.role === 'assistant');
+    assert.equal(userMessages.length, 5);
+    assert.equal(userMessages.every((message) => message.toolCalls === undefined), true);
+    assert.deepEqual(
+      assistantMessages.map((message) => message.toolCalls?.map((call) => `${call.id}:${call.kind}:${call.status}`)),
+      [
+        ['call_time:read:done'],
+        ['call_save:write:done'],
+        ['call_deny:write:denied'],
+        ['call_timeout:write:timeout'],
+        ['call_fail:write:failed'],
+      ],
+    );
+    assert.equal(JSON.stringify(detail).includes('别人的秘密'), false);
+    assert.equal(JSON.stringify(detail).includes('other_secret_tool'), false);
+
+    // 导出含工具回放（状态、工具名、摘要、参数预览），不含他空间数据
+    res = await request(ctx, 'GET', `/conversations/${conversationId}/export`, { cookie });
+    assert.equal(res.status, 200);
+    const exportText = await res.text();
+    const exportBody = JSON.parse(exportText) as { markdown: string };
+    for (const expected of [
+      '- [已完成] get_current_time（只读）：当前时间',
+      '- [已完成] save_memory（写入）：已保存记忆',
+      '- [已拒绝] save_memory（写入）：用户拒绝',
+      '- [确认超时] save_memory（写入）：确认超时',
+      '- [失败] append_daily_note（写入）：工具不可用',
+      '参数：{"content":"我喜欢手冲咖啡"}',
+      '### 工具调用',
+    ]) {
+      assert.ok(exportBody.markdown.includes(expected), `导出缺少：${expected}`);
+    }
+    assert.equal(exportBody.markdown.includes('允许'), false);
+    assert.equal(exportBody.markdown.includes('拒绝执行'), false);
+    assert.equal(exportText.includes('别人的秘密'), false);
+    assert.equal(exportText.includes('other_secret_tool'), false);
+
+    // 全部会话导出同样含工具回放
+    res = await request(ctx, 'GET', '/conversations/export', { cookie });
+    assert.equal(res.status, 200);
+    const allText = await res.text();
+    const allBody = JSON.parse(allText) as { summary: { conversations: number; messages: number }; files: { path: string; content: string }[] };
+    assert.equal(allBody.summary.conversations, 1);
+    assert.equal(allBody.summary.messages, 10);
+    assert.equal(allBody.files.length, 1);
+    assert.ok(allBody.files[0].content.includes('- [已拒绝] save_memory（写入）：用户拒绝'));
+    assert.equal(allText.includes('别人的秘密'), false);
+
+    // 记录写入失败不影响回复落库与 done（仅记日志）
+    const originalCreateMany = ctx.prisma.toolCallRecord.createMany.bind(ctx.prisma.toolCallRecord);
+    let failedCreateCalls = 0;
+    (ctx.prisma.toolCallRecord as unknown as { createMany: () => Promise<unknown> }).createMany = async () => {
+      failedCreateCalls += 1;
+      throw new Error('模拟记录写入失败');
+    };
+    try {
+      upstream.state.steps = [
+        { toolCalls: [{ id: 'call_after_fail', name: 'get_current_time', arguments: '{}' }] },
+        { content: ['依然回复成功'] },
+      ];
+      const res2 = await sendMessage(ctx, cookie, conversationId, '再问一次时间');
+      assert.equal(res2.status, 200);
+      const events = await readAll(res2);
+      assert.deepEqual(events.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+      const done2 = (events.at(-1)?.data as { message: { content: string; toolCalls?: unknown } }).message;
+      assert.equal(done2.content, '依然回复成功');
+      assert.equal(done2.toolCalls, undefined);
+      assert.equal(failedCreateCalls, 1);
+      const savedMessages = await ctx.prisma.message.findMany({
+        where: { conversationId, role: 'assistant' },
+        orderBy: [{ createdAt: 'asc' }],
+      });
+      assert.equal(savedMessages.at(-1)?.content, '依然回复成功');
+      assert.equal(await ctx.prisma.toolCallRecord.count({ where: { conversationId } }), 5);
+    } finally {
+      (ctx.prisma.toolCallRecord as unknown as { createMany: typeof originalCreateMany }).createMany = originalCreateMany;
+    }
   } finally {
     await ctx.close();
     await upstream.close();

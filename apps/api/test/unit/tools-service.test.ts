@@ -66,6 +66,7 @@ function createFakePrisma(
     entryWhere?: Record<string, unknown>;
     pageWhere?: Record<string, unknown>;
     entryCreate?: Record<string, unknown>;
+    pageCreate?: Record<string, unknown>;
   } = {};
   const agents = options.agents ?? [];
   const prisma = {
@@ -97,6 +98,10 @@ function createFakePrisma(
       findMany: async (args: { where: Record<string, unknown> }) => {
         calls.pageWhere = args.where;
         return options.pages ?? [];
+      },
+      create: async (args: { data: Record<string, unknown> }) => {
+        calls.pageCreate = args.data;
+        return { id: 'page-1', ...args.data };
       },
     },
     agent: {
@@ -198,11 +203,19 @@ test('listTools：返回已注册工具与 enabled 开关，不含密钥或上�
   assert.equal(disabled.enabled, false);
   assert.deepEqual(
     disabled.tools.map((tool) => tool.name),
-    ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
+    [
+      'read_skill',
+      'search_memory',
+      'get_current_time',
+      'save_memory',
+      'append_daily_note',
+      'save_shared_memory',
+      'save_knowledge_page',
+    ],
   );
   assert.deepEqual(
     disabled.tools.map((tool) => tool.kind),
-    ['read', 'read', 'read', 'write', 'write'],
+    ['read', 'read', 'read', 'write', 'write', 'write', 'write'],
   );
   assert.equal(disabled.mcpEnabled, false);
   const text = JSON.stringify(disabled);
@@ -222,7 +235,15 @@ test('listRegisteredTools：MCP_ENABLED=false 只返回内置工具；开启后�
   assert.equal(disabledList.mcpEnabled, false);
   assert.deepEqual(
     disabledList.tools.map((tool) => tool.name),
-    ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
+    [
+      'read_skill',
+      'search_memory',
+      'get_current_time',
+      'save_memory',
+      'append_daily_note',
+      'save_shared_memory',
+      'save_knowledge_page',
+    ],
   );
   assert.equal(disabledMcp.calls.resolveWorkspace, undefined);
 
@@ -238,6 +259,8 @@ test('listRegisteredTools：MCP_ENABLED=false 只返回内置工具；开启后�
       { name: 'get_current_time', kind: 'read' },
       { name: 'save_memory', kind: 'write' },
       { name: 'append_daily_note', kind: 'write' },
+      { name: 'save_shared_memory', kind: 'write' },
+      { name: 'save_knowledge_page', kind: 'write' },
       { name: 'mcp__docs__search', kind: 'write' },
     ],
   );
@@ -583,6 +606,136 @@ test('append_daily_note：经 MemoryService 追加当前助手今日日记；参
   assert.equal(denied.ok, false);
   assert.equal(denied.summary, '工具不可用');
   assert.equal(fakeMemory.calls.appendDailyNote, undefined);
+});
+
+test('save_shared_memory：写入共享记忆（agentId=null、privacyTier=shared、source=tool）；参数非法不写库；默认策略下不可用', async () => {
+  const { prisma, calls } = createFakePrisma();
+  const tools = service(prisma);
+  const execute = tools.createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['save_shared_memory'],
+  });
+
+  const saved = await execute({ id: 'c1', name: 'save_shared_memory', arguments: '{"content":"团队约定周五不发版"}' });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.summary, '已保存共享记忆');
+  assert.ok(saved.content.includes('已保存到共享记忆（所有助手可见，类型：fact）：团队约定周五不发版'));
+  assert.deepEqual(calls.entryCreate, {
+    workspaceId: 'personal',
+    agentId: null,
+    kind: 'fact',
+    content: '团队约定周五不发版',
+    tags: [],
+    privacyTier: 'shared',
+    source: 'tool',
+    confidence: 1,
+    status: 'active',
+  });
+
+  const withKind = await execute({
+    id: 'c2',
+    name: 'save_shared_memory',
+    arguments: '{"content":"用户偏好简洁回复","kind":"preference"}',
+  });
+  assert.equal(withKind.ok, true);
+  assert.equal((calls.entryCreate as Record<string, unknown>).kind, 'preference');
+  assert.equal((calls.entryCreate as Record<string, unknown>).agentId, null);
+  assert.equal((calls.entryCreate as Record<string, unknown>).privacyTier, 'shared');
+
+  calls.entryCreate = undefined;
+  const badKind = await execute({ id: 'c3', name: 'save_shared_memory', arguments: '{"content":"x","kind":"bad"}' });
+  assert.equal(badKind.ok, false);
+  assert.equal(badKind.summary, '参数不合法');
+  const empty = await execute({ id: 'c4', name: 'save_shared_memory', arguments: '{"content":"   "}' });
+  assert.equal(empty.ok, false);
+  const tooLong = await execute({
+    id: 'c5',
+    name: 'save_shared_memory',
+    arguments: JSON.stringify({ content: '长'.repeat(1001) }),
+  });
+  assert.equal(tooLong.ok, false);
+  assert.equal(calls.entryCreate, undefined);
+
+  const defaultExecute = tools.createExecutor({ workspaceId: 'personal', agentId: MAIN });
+  const denied = await defaultExecute({ id: 'c6', name: 'save_shared_memory', arguments: '{"content":"不应写入"}' });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.summary, '工具不可用');
+  assert.equal(calls.entryCreate, undefined);
+});
+
+test('save_knowledge_page：写入知识页（status=active、sourceIds=[]、sourceKey=null）；默认 synthesis；参数非法不写库', async () => {
+  const { prisma, calls } = createFakePrisma();
+  const tools = service(prisma);
+  const execute = tools.createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['save_knowledge_page'],
+  });
+
+  const saved = await execute({
+    id: 'c1',
+    name: 'save_knowledge_page',
+    arguments: '{"title":"咖啡冲煮笔记","body":"手冲水温 92 度。","tags":["生活","咖啡","生活"]}',
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.summary, '已保存知识页');
+  assert.ok(saved.content.includes('已保存到知识库页面（类型：synthesis，标题：咖啡冲煮笔记）。'));
+  assert.deepEqual(calls.pageCreate, {
+    workspaceId: 'personal',
+    pageType: 'synthesis',
+    title: '咖啡冲煮笔记',
+    tags: ['生活', '咖啡'],
+    status: 'active',
+    body: '手冲水温 92 度。',
+    sourceIds: [],
+    sourceKey: null,
+  });
+
+  const typed = await execute({
+    id: 'c2',
+    name: 'save_knowledge_page',
+    arguments: '{"title":"实体页","body":"正文","pageType":"entity","tags":[]}',
+  });
+  assert.equal(typed.ok, true);
+  assert.equal((calls.pageCreate as Record<string, unknown>).pageType, 'entity');
+  assert.deepEqual((calls.pageCreate as Record<string, unknown>).tags, []);
+
+  calls.pageCreate = undefined;
+  const missingTitle = await execute({ id: 'c3', name: 'save_knowledge_page', arguments: '{"body":"正文"}' });
+  assert.equal(missingTitle.ok, false);
+  assert.equal(missingTitle.summary, '参数不合法');
+  const missingBody = await execute({ id: 'c4', name: 'save_knowledge_page', arguments: '{"title":"标题"}' });
+  assert.equal(missingBody.ok, false);
+  const tooLongBody = await execute({
+    id: 'c5',
+    name: 'save_knowledge_page',
+    arguments: JSON.stringify({ title: '标题', body: '长'.repeat(20001) }),
+  });
+  assert.equal(tooLongBody.ok, false);
+  const badType = await execute({
+    id: 'c6',
+    name: 'save_knowledge_page',
+    arguments: '{"title":"标题","body":"正文","pageType":"note"}',
+  });
+  assert.equal(badType.ok, false);
+  const badTags = await execute({
+    id: 'c7',
+    name: 'save_knowledge_page',
+    arguments: '{"title":"标题","body":"正文","tags":"生活"}',
+  });
+  assert.equal(badTags.ok, false);
+  assert.equal(calls.pageCreate, undefined);
+
+  const defaultExecute = tools.createExecutor({ workspaceId: 'personal', agentId: MAIN });
+  const denied = await defaultExecute({
+    id: 'c8',
+    name: 'save_knowledge_page',
+    arguments: '{"title":"不应写入","body":"正文"}',
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.summary, '工具不可用');
+  assert.equal(calls.pageCreate, undefined);
 });
 
 test('MCP 工具：MCP_ENABLED=false 不解析；开启后并入注册表并按助手策略授权（外部工具默认拒绝）', async () => {

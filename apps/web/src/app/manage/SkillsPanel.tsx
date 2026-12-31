@@ -82,6 +82,7 @@ export function SkillsPanel() {
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sourceDir, setSourceDir] = useState('');
+  const [overwrite, setOverwrite] = useState(false);
   const [report, setReport] = useState<SkillImportReport | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -282,7 +283,9 @@ export function SkillsPanel() {
     }
     if (!dryRun) {
       const confirmed = window.confirm(
-        `确定从 ${dir} 导入技能吗？\n已存在或同范围重名的技能会跳过，不会覆盖你手动改过的内容。`,
+        overwrite
+          ? `确定从 ${dir} 导入技能并覆盖更新吗？\n已导入过的技能会按源文件覆盖名称、描述、正文与附件清单（保留原 slug 与启用状态）；同范围重名的其他技能仍会跳过。`
+          : `确定从 ${dir} 导入技能吗？\n已存在或同范围重名的技能会跳过，不会覆盖你手动改过的内容。`,
       );
       if (!confirmed) return;
     }
@@ -291,7 +294,7 @@ export function SkillsPanel() {
     try {
       const data = await memoryRequest<SkillImportReport>(dryRun ? '/api/skills/import/dry-run' : '/api/skills/import', {
         method: 'POST',
-        body: JSON.stringify({ sourceDir: dir }),
+        body: JSON.stringify({ sourceDir: dir, overwrite }),
       });
       setReport(data);
       if (!dryRun) setReloadKey((value) => value + 1);
@@ -574,7 +577,7 @@ export function SkillsPanel() {
           <div>
             <h3 id="skill-import-title">从 openclaw-workspace 导入技能</h3>
             <p className="mem-hint">
-              填服务器上的绝对路径。先预览只会读文件、出报告，不会写数据库；已存在或同范围重名的技能会跳过，不会覆盖你改过的内容。
+              填服务器上的绝对路径。先预览只会读文件、出报告，不会写数据库；默认已存在或同范围重名的技能会跳过，勾选覆盖更新则按源文件覆盖已导入技能的内容（保留 slug 与启用状态）。
             </p>
           </div>
         </div>
@@ -607,6 +610,17 @@ export function SkillsPanel() {
             开始导入
           </button>
         </form>
+        <div className="mem-import-options">
+          <label className="mem-check">
+            <input
+              type="checkbox"
+              data-import-overwrite="skills"
+              checked={overwrite}
+              onChange={(event) => setOverwrite(event.target.checked)}
+            />
+            <span>覆盖更新已导入过的技能（保留 slug 与启用状态）</span>
+          </label>
+        </div>
         {importError ? (
           <div className="notice notice--error" role="alert">
             {importError}
@@ -626,7 +640,7 @@ export function SkillsPanel() {
               <div className="mem-stat">
                 <dt>技能</dt>
                 <dd>
-                  创建 {summary.skillsCreated} · 跳过 {summary.skillsSkipped}
+                  创建 {summary.skillsCreated} · 更新 {summary.skillsUpdated} · 跳过 {summary.skillsSkipped}
                 </dd>
               </div>
               <div className="mem-stat">

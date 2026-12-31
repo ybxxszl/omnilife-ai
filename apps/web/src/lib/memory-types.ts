@@ -50,14 +50,25 @@ export interface KnowledgePageItem {
 export interface ImportSummary {
   sourceFiles: number;
   documentsCreated: number;
+  documentsUpdated: number;
+  documentsDeleted: number;
   documentsSkipped: number;
   dailyNotesCreated: number;
   dailyNotesSkipped: number;
   knowledgePagesCreated: number;
+  knowledgePagesUpdated: number;
   knowledgePagesSkipped: number;
   userProfile: 'update' | 'unchanged' | 'missing';
   ignored: number;
   errors: number;
+}
+
+/** 用户画像响应（D-062）：无记录时 content=''、updatedAt=null。 */
+export interface UserProfileResponse {
+  profile: {
+    content: string;
+    updatedAt: string | null;
+  };
 }
 
 export interface ImportReportItem {
@@ -147,6 +158,7 @@ export const ENTRY_SOURCE_LABELS: Record<string, string> = {
 export const IMPORT_ACTION_LABELS: Record<string, string> = {
   create: '创建',
   update: '更新',
+  delete: '删除',
   unchanged: '无变化',
   skip: '跳过',
   ignore: '忽略',
@@ -163,6 +175,7 @@ export const IMPORT_TYPE_LABELS: Record<string, string> = {
 
 export const IMPORT_IGNORE_REASON_LABELS: Record<string, string> = {
   EXISTING: '已存在',
+  EXTRA_PART: '多余旧分段',
   EMPTY: '空文件',
   UNKNOWN_AGENT: '未知助手',
   USER_PROFILE_MAIN_ONLY: '仅 main 的 USER.md',

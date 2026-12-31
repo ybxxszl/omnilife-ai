@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { Agent, Conversation, Message, Prisma } from '@prisma/client';
+import { Agent, Conversation, Message, Prisma, ToolCallRecord } from '@prisma/client';
 
 import { AppConfig } from '../config';
 import { buildSystemPrompt } from '../agents/agent-context';
@@ -24,6 +24,14 @@ import {
 } from './chat-input';
 import { ChatAbortedError, UpstreamError } from './upstream';
 import { acquireGenerationLock } from './generation-lock';
+import {
+  AllConversationsExport,
+  ExportConversationInput,
+  ExportMessageInput,
+  ExportToolCallInput,
+  buildAllConversationsExport,
+  buildConversationExport,
+} from './conversation-export';
 
 export interface ConversationAgentView {
   id: string;
@@ -43,11 +51,38 @@ export interface ConversationView {
 
 type ConversationWithAgent = Conversation & { agent: Agent };
 
+export type ToolCallKindValue = 'read' | 'write';
+export type ToolCallStatusValue = 'done' | 'failed' | 'denied' | 'timeout';
+
+/** 助手消息附带的工具调用回放视图（D-062）：按发生顺序返回，不含工具完整返回内容。 */
+export interface ToolCallView {
+  id: string;
+  name: string;
+  kind: ToolCallKindValue;
+  status: ToolCallStatusValue;
+  arguments: string;
+  summary: string;
+  createdAt: string;
+}
+
 export interface MessageView {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+  /** 工具调用历史回放（D-062）：仅非空时附带。 */
+  toolCalls?: ToolCallView[];
+}
+
+/** 流式过程中收集的工具调用记录（D-062）：按事件更新状态，助手消息保存后统一落库。 */
+interface CollectedToolCall {
+  toolCallId: string;
+  toolName: string;
+  kind: ToolCallKindValue;
+  arguments: string;
+  status: ToolCallStatusValue;
+  summary: string;
+  resolved: boolean;
 }
 
 /** 流式回复写出回调：start 之前的异常以普通 JSON 错误返回，start 之后只能通过 error 事件表达。 */
@@ -93,6 +128,60 @@ function toMessageView(row: Message): MessageView {
     content: row.content,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+function toToolCallView(row: ToolCallRecord): ToolCallView {
+  return {
+    id: row.toolCallId,
+    name: row.toolName,
+    kind: row.kind === 'write' ? 'write' : 'read',
+    status:
+      row.status === 'failed' || row.status === 'denied' || row.status === 'timeout' ? row.status : 'done',
+    arguments: row.arguments,
+    summary: row.summary,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function toolResultStatus(ok: boolean, reason?: 'denied' | 'timeout'): ToolCallStatusValue {
+  if (reason === 'denied') return 'denied';
+  if (reason === 'timeout') return 'timeout';
+  return ok ? 'done' : 'failed';
+}
+
+function toExportConversation(row: ConversationWithAgent): ExportConversationInput {
+  return {
+    id: row.id,
+    title: row.title,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    agent: { name: row.agent.name, slug: row.agent.slug, emoji: row.agent.emoji },
+  };
+}
+
+/** 组装导出用消息列表（D-062）：助手消息附带按发生顺序排列的工具调用回放，用户消息无工具调用。 */
+function toExportMessages(messages: Message[], records: ToolCallRecord[]): ExportMessageInput[] {
+  const byMessage = new Map<string, ExportToolCallInput[]>();
+  for (const record of records) {
+    const view = toToolCallView(record);
+    const list = byMessage.get(record.messageId) ?? [];
+    list.push({
+      id: view.id,
+      name: view.name,
+      kind: view.kind,
+      status: view.status,
+      arguments: view.arguments,
+      summary: view.summary,
+    });
+    byMessage.set(record.messageId, list);
+  }
+  return messages.map((row) => ({
+    id: row.id,
+    role: row.role,
+    content: row.content,
+    createdAt: row.createdAt,
+    toolCalls: row.role === 'assistant' ? (byMessage.get(row.id) ?? []) : [],
+  }));
 }
 
 function isForeignKeyError(error: unknown): boolean {
@@ -187,11 +276,30 @@ export class ChatService {
     id: string,
   ): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
     const conversation = await this.findOwned(workspaceId, id);
-    const messages = await this.prisma.message.findMany({
-      where: { conversationId: conversation.id, workspaceId },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    });
-    return { conversation: toConversationView(conversation), messages: messages.map(toMessageView) };
+    const [messages, records] = await Promise.all([
+      this.prisma.message.findMany({
+        where: { conversationId: conversation.id, workspaceId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.toolCallRecord.findMany({
+        where: { conversationId: conversation.id, workspaceId },
+        orderBy: [{ createdAt: 'asc' }, { toolCallId: 'asc' }],
+      }),
+    ]);
+    const toolCallsByMessage = new Map<string, ToolCallView[]>();
+    for (const record of records) {
+      const list = toolCallsByMessage.get(record.messageId) ?? [];
+      list.push(toToolCallView(record));
+      toolCallsByMessage.set(record.messageId, list);
+    }
+    return {
+      conversation: toConversationView(conversation),
+      messages: messages.map((row) => {
+        const view = toMessageView(row);
+        const toolCalls = row.role === 'assistant' ? toolCallsByMessage.get(row.id) : undefined;
+        return toolCalls && toolCalls.length > 0 ? { ...view, toolCalls } : view;
+      }),
+    };
   }
 
   async renameConversation(
@@ -211,6 +319,78 @@ export class ChatService {
   async deleteConversation(workspaceId: string, id: string): Promise<void> {
     const deleted = await this.prisma.conversation.deleteMany({ where: { id, workspaceId } });
     if (deleted.count === 0) throw notFound();
+  }
+
+  /** 单会话导出（D-062）：返回会话视图、导出时间、建议文件名与 Markdown（含历史工具调用回放）。 */
+  async exportConversation(
+    workspaceId: string,
+    id: string,
+  ): Promise<{ conversation: ConversationView; exportedAt: string; filename: string; markdown: string }> {
+    const conversation = await this.findOwned(workspaceId, id);
+    const [messages, records] = await Promise.all([
+      this.prisma.message.findMany({
+        where: { conversationId: conversation.id, workspaceId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.toolCallRecord.findMany({
+        where: { conversationId: conversation.id, workspaceId },
+        orderBy: [{ createdAt: 'asc' }, { toolCallId: 'asc' }],
+      }),
+    ]);
+    const exportedAt = new Date();
+    const { filename, markdown } = buildConversationExport({
+      conversation: toExportConversation(conversation),
+      messages: toExportMessages(messages, records),
+      exportedAt,
+    });
+    return {
+      conversation: toConversationView(conversation),
+      exportedAt: exportedAt.toISOString(),
+      filename,
+      markdown,
+    };
+  }
+
+  /** 全部会话导出（D-062）：当前空间全部会话各生成一个 Markdown 文件，不读写磁盘。 */
+  async exportAllConversations(workspaceId: string): Promise<AllConversationsExport> {
+    const conversations = await this.prisma.conversation.findMany({
+      where: { workspaceId },
+      include: { agent: true },
+      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+    });
+    const ids = conversations.map((item) => item.id);
+    const [messages, records] = await Promise.all([
+      this.prisma.message.findMany({
+        where: { workspaceId, conversationId: { in: ids } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.toolCallRecord.findMany({
+        where: { workspaceId, conversationId: { in: ids } },
+        orderBy: [{ createdAt: 'asc' }, { toolCallId: 'asc' }],
+      }),
+    ]);
+    const messagesByConversation = new Map<string, Message[]>();
+    for (const message of messages) {
+      const list = messagesByConversation.get(message.conversationId) ?? [];
+      list.push(message);
+      messagesByConversation.set(message.conversationId, list);
+    }
+    const recordsByConversation = new Map<string, ToolCallRecord[]>();
+    for (const record of records) {
+      const list = recordsByConversation.get(record.conversationId) ?? [];
+      list.push(record);
+      recordsByConversation.set(record.conversationId, list);
+    }
+    return buildAllConversationsExport({
+      conversations: conversations.map((conversation) => ({
+        conversation: toExportConversation(conversation),
+        messages: toExportMessages(
+          messagesByConversation.get(conversation.id) ?? [],
+          recordsByConversation.get(conversation.id) ?? [],
+        ),
+      })),
+      generatedAt: new Date(),
+    });
   }
 
   /**
@@ -316,6 +496,7 @@ export class ChatService {
       let assistantText = '';
       let upstreamFailure: { code: string; message: string } | null = null;
       let aborted = signal.aborted;
+      const collectedToolCalls: CollectedToolCall[] = [];
       try {
         const messages = [
           { role: 'system' as const, content: systemPrompt },
@@ -359,8 +540,41 @@ export class ChatService {
               assistantText += event.text;
               handlers.delta(event.text);
             } else if (event.type === 'tool_call') {
+              const kind: ToolCallKindValue = this.tools.isWriteTool(event.name) ? 'write' : 'read';
+              const existing = collectedToolCalls.find((item) => !item.resolved && item.toolCallId === event.id);
+              if (existing) {
+                existing.toolName = event.name;
+                existing.kind = kind;
+                existing.arguments = event.arguments;
+              } else {
+                collectedToolCalls.push({
+                  toolCallId: event.id,
+                  toolName: event.name,
+                  kind,
+                  arguments: event.arguments,
+                  status: 'failed',
+                  summary: '未完成',
+                  resolved: false,
+                });
+              }
               handlers.toolCall?.({ id: event.id, name: event.name, arguments: event.arguments });
             } else if (event.type === 'tool_confirmation') {
+              const existing = collectedToolCalls.find((item) => !item.resolved && item.toolCallId === event.id);
+              if (existing) {
+                existing.toolName = event.name;
+                existing.kind = 'write';
+                existing.arguments = event.arguments;
+              } else {
+                collectedToolCalls.push({
+                  toolCallId: event.id,
+                  toolName: event.name,
+                  kind: 'write',
+                  arguments: event.arguments,
+                  status: 'denied',
+                  summary: '未确认',
+                  resolved: false,
+                });
+              }
               handlers.toolConfirmation?.({
                 id: event.id,
                 confirmationId: event.confirmationId,
@@ -368,6 +582,25 @@ export class ChatService {
                 arguments: event.arguments,
               });
             } else {
+              const status = toolResultStatus(event.ok, event.reason);
+              const existing = [...collectedToolCalls]
+                .reverse()
+                .find((item) => !item.resolved && item.toolCallId === event.id);
+              if (existing) {
+                existing.status = status;
+                existing.summary = event.summary;
+                existing.resolved = true;
+              } else {
+                collectedToolCalls.push({
+                  toolCallId: event.id,
+                  toolName: event.name,
+                  kind: this.tools.isWriteTool(event.name) ? 'write' : 'read',
+                  arguments: '',
+                  status,
+                  summary: event.summary,
+                  resolved: true,
+                });
+              }
               handlers.toolResult?.({
                 id: event.id,
                 name: event.name,
@@ -424,6 +657,40 @@ export class ChatService {
         }
       }
 
+      // 工具调用记录（D-062）：助手消息保存后写入（含中止保留部分时）；写入失败仅记日志，不影响回复与 done
+      const toolCallViews: ToolCallView[] = [];
+      if (saved && collectedToolCalls.length > 0) {
+        const records = collectedToolCalls.map((item, index) => ({
+          workspaceId,
+          conversationId: conversation.id,
+          messageId: saved.id,
+          toolCallId: item.toolCallId,
+          toolName: item.toolName,
+          kind: item.kind,
+          arguments: item.arguments,
+          status: item.status,
+          summary: item.summary,
+          createdAt: new Date(assistantCreatedAt.getTime() + index),
+        }));
+        try {
+          await this.prisma.toolCallRecord.createMany({ data: records });
+          for (const record of records) {
+            toolCallViews.push({
+              id: record.toolCallId,
+              name: record.toolName,
+              kind: record.kind as ToolCallKindValue,
+              status: record.status as ToolCallStatusValue,
+              arguments: record.arguments,
+              summary: record.summary,
+              createdAt: record.createdAt.toISOString(),
+            });
+          }
+        } catch (error) {
+          const name = error instanceof Error ? error.name : 'UnknownError';
+          console.error(`[api] 保存工具调用记录失败 ${name}`);
+        }
+      }
+
       if (aborted) {
         // 客户端已断开：保留已生成部分（若有），不再写事件
         if (saved) await this.touchConversation(conversation.id, assistantCreatedAt).catch(() => null);
@@ -448,7 +715,9 @@ export class ChatService {
           handlers.error({ code: ErrorCodes.NOT_FOUND, message: '会话不存在或已被删除' });
           return;
         }
-        handlers.done({ message: toMessageView(saved), conversation: toConversationView(updated) });
+        const doneMessage: MessageView =
+          toolCallViews.length > 0 ? { ...toMessageView(saved), toolCalls: toolCallViews } : toMessageView(saved);
+        handlers.done({ message: doneMessage, conversation: toConversationView(updated) });
         // 完整回复落库后异步触发记忆提炼（D-054）：不阻塞 SSE、失败不影响本轮回复与落库
         try {
           this.jobs.scheduleExtraction({

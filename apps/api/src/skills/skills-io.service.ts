@@ -3,9 +3,10 @@ import type { Dirent } from 'node:fs';
 import path from 'node:path';
 
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import { validationError } from '../errors';
-import { parseImportSourceDir } from '../memory/memory-io.service';
+import { parseImportOverwrite, parseImportSourceDir } from '../memory/memory-io.service';
 import { PrismaService } from '../prisma.service';
 import {
   buildSkillImportPlan,
@@ -43,6 +44,7 @@ export class SkillsIoService {
 
   private async runImport(workspaceId: string, body: unknown, dryRun: boolean): Promise<SkillImportReport> {
     const sourceDir = parseImportSourceDir(body);
+    const overwrite = parseImportOverwrite(body);
     const stat = await fs.stat(sourceDir).catch(() => null);
     if (!stat || !stat.isDirectory()) throw validationError();
     const realRoot = await fs.realpath(sourceDir).catch(() => null);
@@ -59,26 +61,58 @@ export class SkillsIoService {
 
     const existingRows = await this.prisma.skill.findMany({
       where: { workspaceId },
-      select: { sourceKey: true, agentId: true, slug: true },
+      select: { id: true, sourceKey: true, agentId: true, slug: true },
     });
+    const skillIdBySourceKey: Record<string, string> = {};
+    for (const row of existingRows) {
+      if (typeof row.sourceKey === 'string') skillIdBySourceKey[row.sourceKey] = row.id;
+    }
     const existing: SkillExistingState = {
-      sourceKeys: new Set(
-        existingRows.map((row) => row.sourceKey).filter((key): key is string => typeof key === 'string'),
-      ),
+      sourceKeys: new Set(Object.keys(skillIdBySourceKey)),
       scopedSlugs: new Set(existingRows.map((row) => `${row.agentId ?? ''}|${row.slug}`)),
+      skillIdBySourceKey,
     };
 
-    const plan = buildSkillImportPlan({ files: scan.files, preItems: scan.preItems, existing }, { dryRun });
+    const plan = buildSkillImportPlan({ files: scan.files, preItems: scan.preItems, existing }, { dryRun, overwrite });
     plan.report.sourceDir = realRoot;
     if (dryRun) return plan.report;
 
+    const ops: Prisma.PrismaPromise<unknown>[] = [];
+    let createIndex = -1;
+    const updateIndices: number[] = [];
     if (plan.skills.length > 0) {
-      const result = await this.prisma.skill.createMany({
-        data: plan.skills.map((skill) => ({ workspaceId, ...skill })),
-        skipDuplicates: true,
-      });
-      // 并发导入时 skipDuplicates 实际插入可能少于计划数，摘要按实际插入数回报
-      plan.report.summary.skillsCreated = result.count;
+      createIndex = ops.length;
+      ops.push(
+        this.prisma.skill.createMany({
+          data: plan.skills.map((skill) => ({ workspaceId, ...skill })),
+          skipDuplicates: true,
+        }),
+      );
+    }
+    for (const update of plan.skillsToUpdate) {
+      updateIndices.push(ops.length);
+      ops.push(
+        this.prisma.skill.updateMany({
+          where: { id: update.id, workspaceId },
+          data: {
+            name: update.name,
+            description: update.description,
+            content: update.content,
+            attachments: update.attachments,
+          },
+        }),
+      );
+    }
+    if (ops.length > 0) {
+      const results = await this.prisma.$transaction(ops);
+      const countAt = (index: number): number => {
+        if (index < 0) return 0;
+        const result = results[index] as { count?: number } | null;
+        return typeof result?.count === 'number' ? result.count : 0;
+      };
+      // 并发导入时 skipDuplicates 实际插入可能少于计划数，摘要按实际写入数回报
+      plan.report.summary.skillsCreated = countAt(createIndex);
+      plan.report.summary.skillsUpdated = updateIndices.reduce((sum, index) => sum + countAt(index), 0);
     }
     return plan.report;
   }

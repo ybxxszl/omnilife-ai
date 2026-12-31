@@ -40,11 +40,25 @@ export interface ConversationSummary {
   agent: ConversationAgent;
 }
 
+export type HistoryToolCallStatus = 'done' | 'failed' | 'denied' | 'timeout';
+
+/** 助手消息附带的工具调用历史回放（D-062）：只读展示，不含工具完整返回内容。 */
+export interface HistoryToolCall {
+  id: string;
+  name: string;
+  kind: 'read' | 'write';
+  status: HistoryToolCallStatus;
+  arguments: string;
+  summary: string;
+  createdAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: string;
+  toolCalls?: HistoryToolCall[];
 }
 
 export interface ConversationDetail {

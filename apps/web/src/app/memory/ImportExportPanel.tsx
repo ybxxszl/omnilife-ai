@@ -35,6 +35,7 @@ function triggerDownload(filename: string, content: string, type: string): void 
 
 export function ImportExportPanel() {
   const [sourceDir, setSourceDir] = useState('');
+  const [overwrite, setOverwrite] = useState(false);
   const [report, setReport] = useState<ImportReport | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -54,7 +55,9 @@ export function ImportExportPanel() {
     }
     if (!dryRun) {
       const confirmed = window.confirm(
-        `确定从 ${dir} 导入吗？\n已存在的记忆文档、日记和知识页会跳过，不会覆盖你手动改过的内容。`,
+        overwrite
+          ? `确定从 ${dir} 导入并覆盖更新吗？\n已存在的记忆文档分段和知识页会按源文件覆盖更新，源文件变短时多余的旧分段会被删除；每日日记仍只增不改。`
+          : `确定从 ${dir} 导入吗？\n已存在的记忆文档、日记和知识页会跳过，不会覆盖你手动改过的内容。`,
       );
       if (!confirmed) return;
     }
@@ -63,7 +66,7 @@ export function ImportExportPanel() {
     try {
       const data = await memoryRequest<ImportReport>(dryRun ? '/api/memory/import/dry-run' : '/api/memory/import', {
         method: 'POST',
-        body: JSON.stringify({ sourceDir: dir }),
+        body: JSON.stringify({ sourceDir: dir, overwrite }),
       });
       setReport(data);
     } catch (caught) {
@@ -110,7 +113,7 @@ export function ImportExportPanel() {
           <div>
             <h3 id="memory-import-title">从 openclaw-workspace 导入</h3>
             <p className="mem-hint">
-              填服务器上的绝对路径。先预览只会读文件、出报告，不会写数据库；确认后再执行导入。
+              填服务器上的绝对路径。先预览只会读文件、出报告，不会写数据库；确认后再执行导入。默认跳过已存在项；勾选覆盖更新会按源文件覆盖更新已存在的记忆文档分段与知识页（每日日记仍只增不改）。
             </p>
           </div>
         </div>
@@ -137,6 +140,17 @@ export function ImportExportPanel() {
             开始导入
           </button>
         </form>
+        <div className="mem-import-options">
+          <label className="mem-check">
+            <input
+              type="checkbox"
+              data-import-overwrite="memory"
+              checked={overwrite}
+              onChange={(event) => setOverwrite(event.target.checked)}
+            />
+            <span>覆盖更新已存在的记忆文档与知识页（每日日记仍只增不改）</span>
+          </label>
+        </div>
         {importError ? (
           <div className="notice notice--error" role="alert">
             {importError}
@@ -157,7 +171,8 @@ export function ImportExportPanel() {
               <div className="mem-stat">
                 <dt>记忆文档</dt>
                 <dd>
-                  创建 {summary.documentsCreated} · 跳过 {summary.documentsSkipped}
+                  创建 {summary.documentsCreated} · 更新 {summary.documentsUpdated} · 删除 {summary.documentsDeleted} · 跳过{' '}
+                  {summary.documentsSkipped}
                 </dd>
               </div>
               <div className="mem-stat">
@@ -169,7 +184,8 @@ export function ImportExportPanel() {
               <div className="mem-stat">
                 <dt>知识库页面</dt>
                 <dd>
-                  创建 {summary.knowledgePagesCreated} · 跳过 {summary.knowledgePagesSkipped}
+                  创建 {summary.knowledgePagesCreated} · 更新 {summary.knowledgePagesUpdated} · 跳过{' '}
+                  {summary.knowledgePagesSkipped}
                 </dd>
               </div>
               <div className="mem-stat">

@@ -161,10 +161,13 @@ test('场景 1（鉴权与参数校验）：未登录 401、非法源目录 400�
     assert.deepEqual(report.summary, {
       sourceFiles: 12,
       documentsCreated: 5,
+      documentsUpdated: 0,
+      documentsDeleted: 0,
       documentsSkipped: 0,
       dailyNotesCreated: 3,
       dailyNotesSkipped: 0,
       knowledgePagesCreated: 2,
+      knowledgePagesUpdated: 0,
       knowledgePagesSkipped: 0,
       userProfile: 'update',
       ignored: 14,
@@ -529,5 +532,181 @@ test('场景 4（空间隔离）：导入只写当前空间、导出只含当前
   } finally {
     await ctx.close();
     fixture.cleanup();
+  }
+});
+
+test('场景 3（覆盖更新 overwrite）：分段更新/删除多余旧分段/新增、知识页覆盖、日记仍跳过、overwrite 非法 400', async () => {
+  await resetDatabase();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omnilife-overwrite-'));
+  const write = (rel: string, content: string): void => {
+    const abs = path.join(root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  };
+  const page = (title: string, body: string, tags: string): string =>
+    ['---', 'pageType: concept', `title: ${title}`, `tags: [${tags}]`, 'status: active', '---', '', `# ${title}`, '', body, ''].join('\n');
+  write('workspace/MEMORY.md', '# MEMORY.md - 长期记忆\n\n## 环境\n\n- 旧记忆内容\n');
+  write('workspace/USER.md', '# USER.md\n\n- 名字：旧画像\n');
+  write('workspace/memory/2026-12-28.md', '# 2026-12-28\n\n- 旧日记\n');
+  write('wiki/shared/concepts/demo.md', page('旧标题', '旧正文', '旧标签'));
+  const ctx = await startTestApp(EMPTY_MODEL_ENV);
+  try {
+    const login = await loginAsAdmin(ctx);
+    const cookie = cookiePair(login.setCookie);
+    const main = await ctx.prisma.agent.findFirstOrThrow({ where: { workspaceId: 'personal', slug: 'main' } });
+
+    // 首次导入（缺省 overwrite=false）
+    let res = await request(ctx, 'POST', '/memory/import', { cookie, body: { sourceDir: root } });
+    assert.equal(res.status, 200);
+    const first = (await res.json()) as ImportReport;
+    assert.equal(first.summary.documentsCreated, 1);
+    assert.equal(first.summary.documentsUpdated, 0);
+    assert.equal(first.summary.documentsDeleted, 0);
+    assert.equal(first.summary.knowledgePagesCreated, 1);
+    assert.equal(first.summary.knowledgePagesUpdated, 0);
+    assert.equal(first.summary.dailyNotesCreated, 1);
+    assert.equal(first.summary.userProfile, 'update');
+
+    const mainDoc = await ctx.prisma.memoryDocument.findFirstOrThrow({
+      where: { workspaceId: 'personal', sourceKey: 'import:openclaw:workspace/MEMORY.md' },
+    });
+    const pageRow = await ctx.prisma.knowledgePage.findFirstOrThrow({ where: { workspaceId: 'personal' } });
+    const noteRow = await ctx.prisma.dailyNote.findFirstOrThrow({ where: { workspaceId: 'personal' } });
+
+    // 模拟人工修改 + 源文件变短后残留的多余旧分段
+    await ctx.prisma.memoryDocument.update({ where: { id: mainDoc.id }, data: { content: '人工改写记忆' } });
+    const extraPart = await ctx.prisma.memoryDocument.create({
+      data: {
+        workspaceId: 'personal',
+        agentId: main.id,
+        kind: 'memory',
+        title: 'MEMORY.md - 长期记忆（2/2）',
+        content: '旧第二段',
+        sourceKey: 'import:openclaw:workspace/MEMORY.md#part-2',
+      },
+    });
+    await ctx.prisma.knowledgePage.update({
+      where: { id: pageRow.id },
+      data: { title: '人工改过的标题', body: '人工改过的正文' },
+    });
+    await ctx.prisma.dailyNote.update({ where: { id: noteRow.id }, data: { content: '人工修改的日记' } });
+    await ctx.prisma.userProfile.update({ where: { workspaceId: 'personal' }, data: { content: '人工修改的画像' } });
+
+    // 源文件更新：记忆文档、知识页、画像变化，日记变化（仍只增不改），新增共享文档
+    write('workspace/MEMORY.md', '# MEMORY.md - 长期记忆\n\n## 环境\n\n- 新记忆内容\n');
+    write('workspace/USER.md', '# USER.md\n\n- 名字：新画像\n');
+    write('workspace/memory/2026-12-28.md', '# 2026-12-28\n\n- 新日记\n');
+    write('wiki/shared/concepts/demo.md', page('新标题', '新正文', '新标签'));
+    write('shared/new.md', '---\ntags: [共享]\n---\n\n# 共享新文档\n\n- 新共享内容\n');
+
+    // overwrite 非布尔 400（dry-run 与执行）
+    for (const overwrite of ['true', 1, null, []]) {
+      res = await request(ctx, 'POST', '/memory/import/dry-run', { cookie, body: { sourceDir: root, overwrite } });
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      res = await request(ctx, 'POST', '/memory/import', { cookie, body: { sourceDir: root, overwrite } });
+      await expectError(res, 400, 'VALIDATION_ERROR');
+    }
+
+    // dry-run overwrite=true：报告含 update/delete/create 且不写库
+    res = await request(ctx, 'POST', '/memory/import/dry-run', {
+      cookie,
+      body: { sourceDir: root, overwrite: true },
+    });
+    assert.equal(res.status, 200);
+    const dry = (await res.json()) as ImportReport;
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.summary.sourceFiles, 5);
+    assert.equal(dry.summary.documentsCreated, 1);
+    assert.equal(dry.summary.documentsUpdated, 1);
+    assert.equal(dry.summary.documentsDeleted, 1);
+    assert.equal(dry.summary.documentsSkipped, 0);
+    assert.equal(dry.summary.dailyNotesCreated, 0);
+    assert.equal(dry.summary.dailyNotesSkipped, 1);
+    assert.equal(dry.summary.knowledgePagesCreated, 0);
+    assert.equal(dry.summary.knowledgePagesUpdated, 1);
+    assert.equal(dry.summary.knowledgePagesSkipped, 0);
+    assert.equal(dry.summary.userProfile, 'update');
+    const dryDelete = dry.items.find((item) => item.action === 'delete');
+    assert.equal(dryDelete?.type, 'memory_document');
+    assert.equal(dryDelete?.reason, 'EXTRA_PART');
+    assert.equal(dry.items.some((item) => item.action === 'update' && item.type === 'memory_document'), true);
+    assert.equal(dry.items.some((item) => item.action === 'update' && item.type === 'knowledge_page'), true);
+    assert.equal(dry.items.some((item) => item.action === 'skip' && item.type === 'daily_note'), true);
+    assert.equal(dry.items.some((item) => item.action === 'create' && item.type === 'memory_document'), true);
+
+    // dry-run 不写库
+    assert.equal(
+      (await ctx.prisma.memoryDocument.findUniqueOrThrow({ where: { id: mainDoc.id } })).content,
+      '人工改写记忆',
+    );
+    assert.equal(await ctx.prisma.memoryDocument.count({ where: { workspaceId: 'personal' } }), 2);
+    assert.equal((await ctx.prisma.knowledgePage.findUniqueOrThrow({ where: { id: pageRow.id } })).title, '人工改过的标题');
+    assert.equal((await ctx.prisma.dailyNote.findUniqueOrThrow({ where: { id: noteRow.id } })).content, '人工修改的日记');
+    assert.equal(
+      (await ctx.prisma.userProfile.findUniqueOrThrow({ where: { workspaceId: 'personal' } })).content,
+      '人工修改的画像',
+    );
+
+    // 执行 overwrite=true
+    res = await request(ctx, 'POST', '/memory/import', { cookie, body: { sourceDir: root, overwrite: true } });
+    assert.equal(res.status, 200);
+    const report = (await res.json()) as ImportReport;
+    assert.equal(report.dryRun, false);
+    assert.equal(report.summary.documentsCreated, 1);
+    assert.equal(report.summary.documentsUpdated, 1);
+    assert.equal(report.summary.documentsDeleted, 1);
+    assert.equal(report.summary.knowledgePagesUpdated, 1);
+    assert.equal(report.summary.dailyNotesSkipped, 1);
+    assert.equal(report.summary.userProfile, 'update');
+
+    // 分段更新、多余旧分段删除、新共享文档创建
+    const updatedDoc = await ctx.prisma.memoryDocument.findUniqueOrThrow({ where: { id: mainDoc.id } });
+    assert.equal(updatedDoc.content, '# MEMORY.md - 长期记忆\n\n## 环境\n\n- 新记忆内容');
+    assert.equal(await ctx.prisma.memoryDocument.findUnique({ where: { id: extraPart.id } }), null);
+    const sharedNew = await ctx.prisma.memoryDocument.findFirst({
+      where: { workspaceId: 'personal', sourceKey: 'import:openclaw:shared/new.md' },
+    });
+    assert.ok(sharedNew);
+    assert.equal(sharedNew.kind, 'shared');
+    assert.equal(sharedNew.agentId, null);
+    assert.equal(sharedNew.content, '---\ntags: [共享]\n---\n\n# 共享新文档\n\n- 新共享内容');
+    assert.equal(await ctx.prisma.memoryDocument.count({ where: { workspaceId: 'personal' } }), 2);
+
+    // 知识页覆盖更新
+    const updatedPage = await ctx.prisma.knowledgePage.findUniqueOrThrow({ where: { id: pageRow.id } });
+    assert.equal(updatedPage.title, '新标题');
+    assert.deepEqual(updatedPage.tags, ['新标签']);
+    assert.equal(updatedPage.body, '# 新标题\n\n新正文');
+
+    // 每日日记仍只增不改
+    const keptNote = await ctx.prisma.dailyNote.findUniqueOrThrow({ where: { id: noteRow.id } });
+    assert.equal(keptNote.content, '人工修改的日记');
+    assert.equal(await ctx.prisma.dailyNote.count({ where: { workspaceId: 'personal' } }), 1);
+
+    // 用户画像已覆盖
+    assert.equal(
+      (await ctx.prisma.userProfile.findUniqueOrThrow({ where: { workspaceId: 'personal' } })).content,
+      '# USER.md\n\n- 名字：新画像',
+    );
+
+    // overwrite 缺省 / false 仍跳过，不覆盖人工修改
+    await ctx.prisma.memoryDocument.update({ where: { id: mainDoc.id }, data: { content: '人工再改' } });
+    res = await request(ctx, 'POST', '/memory/import', { cookie, body: { sourceDir: root, overwrite: false } });
+    assert.equal(res.status, 200);
+    const skipped = (await res.json()) as ImportReport;
+    assert.equal(skipped.summary.documentsCreated, 0);
+    assert.equal(skipped.summary.documentsUpdated, 0);
+    assert.equal(skipped.summary.documentsDeleted, 0);
+    assert.equal(skipped.summary.documentsSkipped, 2);
+    assert.equal(skipped.summary.knowledgePagesUpdated, 0);
+    assert.equal(skipped.summary.knowledgePagesSkipped, 1);
+    assert.equal(skipped.summary.dailyNotesSkipped, 1);
+    assert.equal(
+      (await ctx.prisma.memoryDocument.findUniqueOrThrow({ where: { id: mainDoc.id } })).content,
+      '人工再改',
+    );
+  } finally {
+    await ctx.close();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

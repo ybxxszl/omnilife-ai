@@ -428,6 +428,7 @@ test('场景 3（技能导入）：dry-run 不写库、白名单落库与附件�
     assert.deepEqual(dryReport.summary, {
       sourceFiles: 10,
       skillsCreated: 5,
+      skillsUpdated: 0,
       skillsSkipped: 2,
       ignored: 12,
       errors: 0,
@@ -813,5 +814,131 @@ test('场景 6（技能预算与关闭）：预算为 0 不注入；小预算截
   } finally {
     await ctx.close();
     await upstream.close();
+  }
+});
+
+test('场景 4（覆盖更新 overwrite）：同 sourceKey 覆盖名称/描述/正文/附件并保留 slug/agentId/enabled，overwrite 非法 400', async () => {
+  await resetDatabase();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omnilife-skills-overwrite-'));
+  const write = (rel: string, content: string): void => {
+    const abs = path.join(root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, 'utf8');
+  };
+  write(
+    'skills/alpha/SKILL.md',
+    skillMarkdown(['name: 旧技能', 'description: 旧描述'], '## 旧正文\n\n旧内容'),
+  );
+  write('skills/alpha/references/old.md', '# 旧附件\n');
+  const ctx = await startTestApp(EMPTY_MODEL_ENV);
+  try {
+    const login = await loginAsAdmin(ctx);
+    const cookie = cookiePair(login.setCookie);
+    const lover = await ctx.prisma.agent.findFirstOrThrow({ where: { workspaceId: 'personal', slug: 'lover' } });
+
+    let res = await request(ctx, 'POST', '/skills/import', { cookie, body: { sourceDir: root } });
+    assert.equal(res.status, 200);
+    const first = (await res.json()) as SkillImportReport;
+    assert.equal(first.summary.skillsCreated, 1);
+    assert.equal(first.summary.skillsUpdated, 0);
+
+    const created = await ctx.prisma.skill.findFirstOrThrow({
+      where: { workspaceId: 'personal', sourceKey: 'import:openclaw:skills/alpha/SKILL.md' },
+    });
+    assert.equal(created.slug, 'alpha');
+    assert.equal(created.agentId, null);
+    assert.equal(created.enabled, true);
+    assert.equal(created.name, '旧技能');
+    assert.deepEqual(created.attachments, ['references/old.md']);
+
+    // 人工调整 slug / 归属 / 启用状态，模拟已被管理界面修改过
+    await ctx.prisma.skill.update({
+      where: { id: created.id },
+      data: { slug: 'custom-slug', agentId: lover.id, enabled: false },
+    });
+
+    // 源文件更新 + 新增另一个技能
+    write(
+      'skills/alpha/SKILL.md',
+      skillMarkdown(['name: 新技能', 'description: 新描述'], '## 新正文\n\n新内容'),
+    );
+    fs.rmSync(path.join(root, 'skills', 'alpha', 'references', 'old.md'));
+    write('skills/alpha/references/new.md', '# 新附件\n');
+    write('skills/beta/SKILL.md', skillMarkdown(['name: 新技能 Beta', 'description: Beta 描述'], 'Beta 正文'));
+
+    // overwrite 非布尔 400（dry-run 与执行）
+    for (const overwrite of ['true', 1, null, []]) {
+      res = await request(ctx, 'POST', '/skills/import/dry-run', { cookie, body: { sourceDir: root, overwrite } });
+      await expectError(res, 400, 'VALIDATION_ERROR');
+      res = await request(ctx, 'POST', '/skills/import', { cookie, body: { sourceDir: root, overwrite } });
+      await expectError(res, 400, 'VALIDATION_ERROR');
+    }
+
+    // dry-run overwrite=true：报告 update + create，且不写库
+    res = await request(ctx, 'POST', '/skills/import/dry-run', {
+      cookie,
+      body: { sourceDir: root, overwrite: true },
+    });
+    assert.equal(res.status, 200);
+    const dry = (await res.json()) as SkillImportReport;
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.summary.sourceFiles, 2);
+    assert.equal(dry.summary.skillsCreated, 1);
+    assert.equal(dry.summary.skillsUpdated, 1);
+    assert.equal(dry.summary.skillsSkipped, 0);
+    const updateItem = dry.items.find((item) => item.action === 'update');
+    assert.equal(updateItem?.source, 'skills/alpha/SKILL.md');
+    assert.equal(updateItem?.type, 'skill');
+    assert.equal(await ctx.prisma.skill.count(), 1);
+    assert.equal(
+      (await ctx.prisma.skill.findUniqueOrThrow({ where: { id: created.id } })).name,
+      '旧技能',
+    );
+
+    // 执行 overwrite=true
+    res = await request(ctx, 'POST', '/skills/import', { cookie, body: { sourceDir: root, overwrite: true } });
+    assert.equal(res.status, 200);
+    const report = (await res.json()) as SkillImportReport;
+    assert.equal(report.dryRun, false);
+    assert.equal(report.summary.skillsCreated, 1);
+    assert.equal(report.summary.skillsUpdated, 1);
+    assert.equal(report.summary.skillsSkipped, 0);
+
+    const updated = await ctx.prisma.skill.findUniqueOrThrow({ where: { id: created.id } });
+    assert.equal(updated.sourceKey, 'import:openclaw:skills/alpha/SKILL.md');
+    assert.equal(updated.slug, 'custom-slug');
+    assert.equal(updated.agentId, lover.id);
+    assert.equal(updated.enabled, false);
+    assert.equal(updated.name, '新技能');
+    assert.equal(updated.description, '新描述');
+    assert.equal(updated.content, '## 新正文\n\n新内容');
+    assert.deepEqual(updated.attachments, ['references/new.md']);
+
+    const beta = await ctx.prisma.skill.findFirst({
+      where: { workspaceId: 'personal', sourceKey: 'import:openclaw:skills/beta/SKILL.md' },
+    });
+    assert.ok(beta);
+    assert.equal(beta.name, '新技能 Beta');
+    assert.equal(beta.agentId, null);
+    assert.equal(await ctx.prisma.skill.count(), 2);
+
+    // overwrite 缺省 / false 仍跳过，不覆盖
+    write(
+      'skills/alpha/SKILL.md',
+      skillMarkdown(['name: 第三版', 'description: 第三版描述'], '第三版正文'),
+    );
+    res = await request(ctx, 'POST', '/skills/import', { cookie, body: { sourceDir: root, overwrite: false } });
+    assert.equal(res.status, 200);
+    const skipped = (await res.json()) as SkillImportReport;
+    assert.equal(skipped.summary.skillsCreated, 0);
+    assert.equal(skipped.summary.skillsUpdated, 0);
+    assert.equal(skipped.summary.skillsSkipped, 2);
+    assert.equal(
+      (await ctx.prisma.skill.findUniqueOrThrow({ where: { id: created.id } })).name,
+      '新技能',
+    );
+  } finally {
+    await ctx.close();
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

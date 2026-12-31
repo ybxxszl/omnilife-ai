@@ -1137,6 +1137,14 @@ input {
   color: var(--muted);
 }
 
+.chat-side-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .chat-side-empty {
   font-size: 12.5px;
   color: var(--muted);
@@ -1339,10 +1347,21 @@ input {
 }
 
 .chat-head h1 {
+  flex: 1;
+  min-width: 0;
   font-size: 19px;
   font-weight: 700;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
+}
+
+.chat-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .chat-meta {
@@ -1481,6 +1500,19 @@ input {
   height: 6px;
   border-radius: 50%;
   background: currentColor;
+}
+
+.tool-status--history {
+  gap: 6px;
+}
+
+.tool-history-preview {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--muted);
 }
 
 .msg--user .msg-body {
@@ -2024,6 +2056,10 @@ input {
 
 .mem-check input {
   accent-color: var(--accent);
+}
+
+.mem-import-options {
+  margin-top: 10px;
 }
 
 .mem-form-actions {

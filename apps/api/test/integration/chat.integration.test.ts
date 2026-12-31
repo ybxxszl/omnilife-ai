@@ -938,3 +938,164 @@ test('场景 6 + 9：数据归属与越权——他空间会话/消息不可见�
     await upstream.close();
   }
 });
+
+test('场景 5 + 7：会话导出（单会话 Markdown 含工具回放、全部会话 JSON、空会话、404 与空间隔离、401）', async () => {
+  const { ctx, cookie, upstream } = await setup();
+  try {
+    // 未登录 401
+    let res = await request(ctx, 'GET', '/conversations/export');
+    assert.equal(res.status, 401);
+    res = await request(ctx, 'GET', '/conversations/not-exist/export');
+    assert.equal(res.status, 401);
+
+    // 本空间：一个有消息（含工具调用记录）的会话 + 一个空会话
+    res = await request(ctx, 'POST', '/conversations', { cookie, body: { title: '导出测试会话' } });
+    assert.equal(res.status, 201);
+    const exported = ((await res.json()) as { conversation: { id: string } }).conversation;
+    res = await request(ctx, 'POST', `/conversations/${exported.id}/messages`, { cookie, body: { content: '你好' } });
+    assert.equal(res.status, 200);
+    await readAll(res);
+    res = await request(ctx, 'POST', '/conversations', { cookie, body: { title: '空会话' } });
+    assert.equal(res.status, 201);
+    const empty = ((await res.json()) as { conversation: { id: string } }).conversation;
+
+    const dbMessages = await ctx.prisma.message.findMany({
+      where: { conversationId: exported.id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    assert.equal(dbMessages.length, 2);
+    const userMessage = dbMessages.find((message) => message.role === 'user');
+    const assistantMessage = dbMessages.find((message) => message.role === 'assistant');
+    assert.ok(userMessage && assistantMessage);
+    await ctx.prisma.toolCallRecord.createMany({
+      data: [
+        {
+          workspaceId: 'personal',
+          conversationId: exported.id,
+          messageId: assistantMessage.id,
+          toolCallId: 'call_search',
+          toolName: 'search_memory',
+          kind: 'read',
+          arguments: '{"query":"咖啡"}',
+          status: 'done',
+          summary: '找到 1 条记忆',
+          createdAt: new Date(assistantMessage.createdAt.getTime() + 1),
+        },
+        {
+          workspaceId: 'personal',
+          conversationId: exported.id,
+          messageId: assistantMessage.id,
+          toolCallId: 'call_save',
+          toolName: 'save_memory',
+          kind: 'write',
+          arguments: '{"content":"不应写入"}',
+          status: 'denied',
+          summary: '用户拒绝',
+          createdAt: new Date(assistantMessage.createdAt.getTime() + 2),
+        },
+      ],
+    });
+
+    // 他空间数据
+    await ctx.prisma.workspace.create({ data: { id: 'other', name: '另一个空间' } });
+    const otherAgent = await ctx.prisma.agent.create({
+      data: {
+        workspaceId: 'other',
+        slug: 'main',
+        name: '别人的助手',
+        emoji: '🤖',
+        theme: '别处',
+        isDefault: true,
+        sortOrder: 0,
+      },
+    });
+    const otherConversation = await ctx.prisma.conversation.create({
+      data: { workspaceId: 'other', agentId: otherAgent.id, title: '别人的秘密会话' },
+    });
+    await ctx.prisma.message.create({
+      data: { conversationId: otherConversation.id, workspaceId: 'other', role: 'user', content: '别人的秘密消息' },
+    });
+
+    // 单会话导出
+    res = await request(ctx, 'GET', `/conversations/${exported.id}/export`, { cookie });
+    assert.equal(res.status, 200);
+    const singleText = await res.text();
+    const single = JSON.parse(singleText) as {
+      conversation: { id: string; title: string };
+      exportedAt: string;
+      filename: string;
+      markdown: string;
+    };
+    assert.equal(single.conversation.id, exported.id);
+    assert.equal(single.conversation.title, '导出测试会话');
+    assert.ok(!Number.isNaN(Date.parse(single.exportedAt)));
+    assert.equal(single.filename, `导出测试会话-${exported.id.slice(0, 8)}.md`);
+    assert.ok(single.markdown.startsWith('# 导出测试会话\n'));
+    assert.ok(single.markdown.includes('- 助手：'));
+    assert.ok(single.markdown.includes('- 消息数：2'));
+    assert.ok(single.markdown.includes('## 用户 · '));
+    assert.ok(single.markdown.includes('## 助手 · '));
+    assert.ok(single.markdown.includes('你好'));
+    assert.ok(single.markdown.includes('你好，世界'));
+    assert.ok(single.markdown.includes('### 工具调用'));
+    assert.ok(single.markdown.includes('- [已完成] search_memory（只读）：找到 1 条记忆'));
+    assert.ok(single.markdown.includes('- [已拒绝] save_memory（写入）：用户拒绝'));
+    assert.ok(single.markdown.includes('参数：{"query":"咖啡"}'));
+    assert.equal(single.markdown.includes('允许'), false);
+    assert.equal(single.markdown.includes('拒绝执行'), false);
+    assert.equal(singleText.includes(API_KEY), false);
+    assert.equal(singleText.includes(MODEL_NAME), false);
+    assert.equal(singleText.includes('别人的秘密'), false);
+    assert.equal(singleText.includes('平台规则'), false);
+
+    // 空会话导出仍为合法 Markdown
+    res = await request(ctx, 'GET', `/conversations/${empty.id}/export`, { cookie });
+    assert.equal(res.status, 200);
+    const emptyExport = (await res.json()) as { filename: string; markdown: string };
+    assert.equal(emptyExport.filename, `空会话-${empty.id.slice(0, 8)}.md`);
+    assert.ok(emptyExport.markdown.includes('# 空会话'));
+    assert.ok(emptyExport.markdown.includes('- 消息数：0'));
+    assert.ok(emptyExport.markdown.includes('（暂无消息）'));
+
+    // 不存在 / 他空间 404 且不泄露内容
+    res = await request(ctx, 'GET', '/conversations/not-exist/export', { cookie });
+    assert.equal(res.status, 404);
+    res = await request(ctx, 'GET', `/conversations/${otherConversation.id}/export`, { cookie });
+    assert.equal(res.status, 404);
+    const notFoundText = await res.text();
+    assert.equal(notFoundText.includes('别人的秘密'), false);
+    assert.equal((JSON.parse(notFoundText) as { code: string }).code, 'NOT_FOUND');
+
+    // 全部会话导出：仅当前空间、文件列表与内容含工具回放
+    res = await request(ctx, 'GET', '/conversations/export', { cookie });
+    assert.equal(res.status, 200);
+    const allText = await res.text();
+    const all = JSON.parse(allText) as {
+      generatedAt: string;
+      summary: { conversations: number; messages: number };
+      files: { path: string; content: string; bytes: number }[];
+    };
+    assert.ok(!Number.isNaN(Date.parse(all.generatedAt)));
+    assert.deepEqual(all.summary, { conversations: 2, messages: 2 });
+    assert.equal(all.files.length, 2);
+    const exportedFile = all.files.find((file) => file.path.startsWith('conversations/导出测试会话-'));
+    assert.ok(exportedFile);
+    assert.equal(exportedFile.path, `conversations/导出测试会话-${exported.id.slice(0, 8)}.md`);
+    assert.equal(exportedFile.content, single.markdown);
+    assert.equal(exportedFile.bytes, Buffer.byteLength(exportedFile.content, 'utf8'));
+    assert.ok(exportedFile.content.includes('- [已完成] search_memory（只读）：找到 1 条记忆'));
+    const emptyFile = all.files.find((file) => file.path.startsWith('conversations/空会话-'));
+    assert.ok(emptyFile);
+    assert.ok(emptyFile.content.includes('（暂无消息）'));
+    assert.equal(allText.includes('别人的秘密'), false);
+    assert.equal(allText.includes(API_KEY), false);
+    assert.equal(allText.includes(MODEL_NAME), false);
+
+    // 导出不改库
+    assert.equal(await ctx.prisma.message.count({ where: { conversationId: exported.id } }), 2);
+    assert.equal(await ctx.prisma.conversation.count({ where: { workspaceId: 'personal' } }), 2);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});

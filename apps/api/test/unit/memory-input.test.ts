@@ -12,6 +12,7 @@ import {
   validateKnowledgePageStatus,
   validateKnowledgePageTags,
   validateKnowledgePageTitle,
+  validateKnowledgePageToolBody,
   validateKnowledgePageType,
   validateMemoryDocumentContent,
   validateMemoryDocumentKind,
@@ -23,6 +24,7 @@ import {
   validateMemoryQuery,
   validateMemoryTags,
   validateSourceKey,
+  validateUserProfileContent,
 } from '../../src/memory/memory-input';
 
 test('记忆条目内容：去空白 1–1000 字符，允许换行，拒绝 NUL 等控制字符', () => {
@@ -149,4 +151,24 @@ test('Asia/Shanghai 日期与时间：UTC+8，跨日边界正确', () => {
   assert.equal(shanghaiDateString(new Date('2026-12-30T16:00:00Z')), '2026-12-31');
   assert.equal(shanghaiTimeString(new Date('2026-12-30T01:05:00Z')), '09:05');
   assert.equal(shanghaiTimeString(new Date('2026-12-30T16:30:00Z')), '00:30');
+});
+
+test('用户画像与工具知识页正文校验（D-062）：画像允许空串清空、允许换行与制表、拒绝其他控制字符', () => {
+  assert.equal(validateUserProfileContent(''), '');
+  assert.equal(validateUserProfileContent('   \n\t '), '');
+  assert.equal(validateUserProfileContent('  叫我阿言\n\t喜欢手冲  '), '叫我阿言\n\t喜欢手冲');
+  assert.equal(validateUserProfileContent('a'.repeat(20000)), 'a'.repeat(20000));
+  assert.equal(validateUserProfileContent('a'.repeat(20001)), null);
+  assert.equal(validateUserProfileContent(123), null);
+  assert.equal(validateUserProfileContent(undefined), null);
+  assert.equal(validateUserProfileContent(null), null);
+  assert.equal(validateUserProfileContent('含\u0000字符'), null);
+  assert.equal(validateUserProfileContent('含\u0007响铃'), null);
+
+  assert.equal(validateKnowledgePageToolBody('  正文\n第二行  '), '正文\n第二行');
+  assert.equal(validateKnowledgePageToolBody('a'.repeat(20000)), 'a'.repeat(20000));
+  assert.equal(validateKnowledgePageToolBody('a'.repeat(20001)), null);
+  assert.equal(validateKnowledgePageToolBody('   '), null);
+  assert.equal(validateKnowledgePageToolBody(123), null);
+  assert.equal(validateKnowledgePageToolBody('含\u0000字符'), null);
 });

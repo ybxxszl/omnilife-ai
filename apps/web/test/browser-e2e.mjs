@@ -474,9 +474,11 @@ class Cdp {
     await this.send('Input.insertText', { text });
   }
 
-  /** 聚焦后用浏览器输入管道插入文本（触发 React 受控组件的原生 input 事件）。 */
-  async fill(selector, text) {
-    await this.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+  /** 聚焦后用浏览器输入管道插入文本（触发 React 受控组件的原生 input 事件）；replace 为 true 时先全选替换已有内容。 */
+  async fill(selector, text, replace = false) {
+    await this.evaluate(
+      `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.focus(); ${replace ? 'el.select();' : ''} })()`,
+    );
     await this.send('Input.insertText', { text });
   }
 
@@ -782,7 +784,7 @@ async function main() {
     20_000,
     '工具调用后最终回复完成',
   );
-  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '流式结束后应清除工具状态');
+  assert.equal(await cdp.evaluate('!document.querySelector(\'.tool-status[aria-label="工具调用"]\')'), true, '流式结束后应清除工具状态');
 
   // 8.56 写入工具确认交互（D-059）：等待确认展示预览与允许/拒绝按钮；允许后写入记忆，拒绝不写入
   const policyResult = await cdp.evaluate(`(async () => {
@@ -830,7 +832,7 @@ async function main() {
     20_000,
     '写入确认后最终回复完成',
   );
-  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '写入对话结束后应清除工具状态');
+  assert.equal(await cdp.evaluate('!document.querySelector(\'.tool-status[aria-label="工具调用"]\')'), true, '写入对话结束后应清除工具状态');
   const savedEntry = await cdp.evaluate(`(async () => {
     const res = await fetch('/api/memory/entries', { credentials: 'same-origin', cache: 'no-store' });
     const data = await res.json();
@@ -863,7 +865,7 @@ async function main() {
     20_000,
     '拒绝确认后最终回复完成',
   );
-  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '拒绝对话结束后应清除工具状态');
+  assert.equal(await cdp.evaluate('!document.querySelector(\'.tool-status[aria-label="工具调用"]\')'), true, '拒绝对话结束后应清除工具状态');
   const entriesAfterDeny = await cdp.evaluate(`(async () => {
     const res = await fetch('/api/memory/entries', { credentials: 'same-origin', cache: 'no-store' });
     return (await res.json()).entries;
@@ -889,6 +891,65 @@ async function main() {
   })()`);
   assert.equal(cleanupStatus.del, 204);
   assert.equal(cleanupStatus.patch, 200);
+
+  // 工具调用历史回放（D-062）：历史消息只读展示工具状态，不显示允许/拒绝按钮
+  const historyTools = await cdp.waitFor(`(() => {
+    const lists = [...document.querySelectorAll('.tool-status--history[aria-label="历史工具调用"]')];
+    if (lists.length === 0) return null;
+    const items = lists.flatMap((list) => [...list.querySelectorAll('.tool-status-item')].map((li) => ({
+      name: li.getAttribute('data-tool-name'),
+      status: li.getAttribute('data-tool-status'),
+      className: li.className,
+      text: li.querySelector('.tool-status-text')?.textContent ?? '',
+      confirmButtons: li.querySelectorAll('.tool-confirm-btn').length,
+    })));
+    const doneWrite = items.find((item) => item.name === 'save_memory' && item.status === 'done');
+    const deniedWrite = items.find((item) => item.name === 'save_memory' && item.status === 'denied');
+    if (!doneWrite || !deniedWrite) return null;
+    return items;
+  })()`, 15_000, '历史工具调用回放');
+  const historyRead = historyTools.find((item) => item.name === 'get_current_time' && item.status === 'done');
+  assert.ok(historyRead, '历史应回放只读工具调用');
+  assert.ok(historyRead.text.includes('已完成：获取当前时间'));
+  assert.ok(historyRead.className.includes('tool-status-item--done'));
+  const historyDoneWrite = historyTools.find((item) => item.name === 'save_memory' && item.status === 'done');
+  assert.ok(historyDoneWrite.text.includes('已完成：保存记忆'));
+  assert.ok(historyDoneWrite.className.includes('tool-status-item--done'));
+  const historyDeniedWrite = historyTools.find((item) => item.name === 'save_memory' && item.status === 'denied');
+  assert.ok(historyDeniedWrite.text.includes('已拒绝：保存记忆'));
+  assert.ok(historyDeniedWrite.className.includes('tool-status-item--denied'));
+  assert.equal(historyTools.every((item) => item.confirmButtons === 0), true, '历史工具调用不应显示允许/拒绝按钮');
+
+  // 导出按钮（D-062）：导出当前会话 Markdown 与全部会话 JSON，展示状态提示并触发本地下载
+  await cdp.evaluate(`(() => {
+    window.__exportDownloads = [];
+    const original = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download) { window.__exportDownloads.push(this.download); return; }
+      return original.call(this);
+    };
+  })()`);
+  await cdp.click('.chat-head-actions .btn--ghost');
+  await cdp.waitFor(
+    'document.querySelector(".chat-notice")?.innerText.includes("已导出会话：")',
+    10_000,
+    '导出会话提示',
+  );
+  const singleExportNotice = await cdp.evaluate('document.querySelector(".chat-notice")?.innerText ?? ""');
+  assert.ok(singleExportNotice.endsWith('.md'), `导出会话提示应包含 .md 文件名，实际：${singleExportNotice}`);
+  await cdp.click('.chat-side-actions .btn--ghost');
+  await cdp.waitFor(
+    'document.querySelector(".chat-notice")?.innerText.includes("已导出全部会话")',
+    10_000,
+    '导出全部会话提示',
+  );
+  const exportDownloads = await cdp.evaluate('window.__exportDownloads');
+  assert.equal(exportDownloads.length, 2, '应触发两次本地下载');
+  assert.ok(exportDownloads[0].endsWith('.md'), '单会话导出文件名应为 .md');
+  assert.ok(
+    exportDownloads[1].startsWith('conversations-') && exportDownloads[1].endsWith('.json'),
+    '全部会话导出文件名应为 conversations-*.json',
+  );
 
   // 8.57 外部 MCP 工具确认交互（D-060）：探测工具、等待确认展示参数 JSON 摘要、允许后调用远程、拒绝不调用
   const mcpSetup = await cdp.evaluate(`(async () => {
@@ -965,7 +1026,7 @@ async function main() {
     20_000,
     '外部工具确认后最终回复完成',
   );
-  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '外部工具对话结束后应清除工具状态');
+  assert.equal(await cdp.evaluate('!document.querySelector(\'.tool-status[aria-label="工具调用"]\')'), true, '外部工具对话结束后应清除工具状态');
   assert.equal(fakeMcp.calls.length, 1, '允许后应调用远程 MCP 服务一次');
   assert.deepEqual(fakeMcp.calls[0].params, { name: 'search', arguments: { q: '浏览器外部检索' } });
   assert.equal(fakeMcp.calls[0].headers.authorization, 'Bearer browser-mcp-token');
@@ -996,7 +1057,7 @@ async function main() {
     20_000,
     '拒绝外部工具后最终回复完成',
   );
-  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '拒绝外部工具后应清除工具状态');
+  assert.equal(await cdp.evaluate('!document.querySelector(\'.tool-status[aria-label="工具调用"]\')'), true, '拒绝外部工具后应清除工具状态');
   assert.equal(fakeMcp.calls.length, 1, '拒绝确认不应调用远程 MCP 服务');
 
   // 清理：删除测试 MCP 服务并恢复默认工具策略
@@ -1024,7 +1085,7 @@ async function main() {
   assert.equal(await cdp.evaluate('document.querySelector("#memory-drawer").getAttribute("aria-modal")'), 'true');
   assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '关闭记忆管理', '初始焦点应在关闭按钮');
   assert.equal(await cdp.evaluate('document.querySelector(".memory-trigger").getAttribute("aria-expanded")'), 'true');
-  assert.equal(await cdp.evaluate('document.querySelectorAll(".memory-tab").length'), 5, '记忆管理应有五个标签页');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".memory-tab").length'), 6, '记忆管理应有六个标签页');
   await cdp.waitFor(
     'document.querySelector(".memory-body")?.innerText.includes("还没有符合条件的记忆条目")',
     10_000,
@@ -1061,7 +1122,21 @@ async function main() {
     10_000,
     '新建知识页出现',
   );
-  // 导入导出：预览导入 → 确认执行 → 导出
+  // 用户画像标签页（D-062）：编辑 → 保存 → 成功提示与字数 → 关闭重开后回读
+  await cdp.click('#memory-tab-profile');
+  await cdp.waitFor('!!document.querySelector("#memory-panel-profile textarea.mem-textarea--tall")', 10_000, '用户画像标签');
+  await cdp.fill('#memory-panel-profile textarea.mem-textarea--tall', '浏览器测试用户画像：喜欢手冲咖啡', true);
+  await cdp.click('#memory-panel-profile .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector("#memory-panel-profile .notice--ok")?.innerText.includes("用户画像已保存")',
+    10_000,
+    '保存用户画像',
+  );
+  const profileMeta = await cdp.evaluate(
+    'document.querySelector("#memory-panel-profile .mem-form-actions .mem-hint")?.textContent ?? ""',
+  );
+  assert.ok(profileMeta.includes('/ 20000 字'), `应显示画像字数，实际：${profileMeta}`);
+  // 导入导出：预览导入 → 确认执行 → 覆盖更新 → 导出
   importFixtureDir = mkdtempSync(path.join(os.tmpdir(), 'omnilife-browser-import-'));
   mkdirSync(path.join(importFixtureDir, 'workspace'), { recursive: true });
   writeFileSync(path.join(importFixtureDir, 'workspace', 'MEMORY.md'), '# MEMORY.md\n\n- 浏览器导入记忆\n', 'utf8');
@@ -1076,7 +1151,7 @@ async function main() {
   );
   const previewText = await cdp.evaluate('document.querySelector(".mem-report").innerText');
   assert.ok(
-    previewText.includes('记忆文档') && previewText.includes('创建 1 · 跳过 0'),
+    previewText.includes('记忆文档') && previewText.includes('创建 1 · 更新 0 · 删除 0 · 跳过 0'),
     `预览报告应显示将创建 1 篇记忆文档，实际：${previewText.slice(0, 200)}`,
   );
   cdp.dialogAccept = true;
@@ -1088,7 +1163,29 @@ async function main() {
   );
   cdp.dialogAccept = false;
   const execText = await cdp.evaluate('document.querySelector(".mem-report").innerText');
-  assert.ok(execText.includes('创建 1 · 跳过 0'), '执行后应创建 1 篇记忆文档');
+  assert.ok(execText.includes('创建 1 · 更新 0 · 删除 0 · 跳过 0'), '执行后应创建 1 篇记忆文档');
+  // 覆盖更新（D-062）：勾选覆盖、修改源文件后预览显示更新 1，执行后覆盖已有文档
+  writeFileSync(path.join(importFixtureDir, 'workspace', 'MEMORY.md'), '# MEMORY.md\n\n- 浏览器覆盖后的记忆\n', 'utf8');
+  await cdp.click('[data-import-overwrite="memory"]');
+  await cdp.click('.mem-section .mem-filters .btn[type="submit"]');
+  await cdp.waitFor(
+    'document.querySelector(".mem-report")?.innerText.includes("预览结果") && document.querySelector(".mem-report")?.innerText.includes("更新 1")',
+    15_000,
+    '覆盖导入预览',
+  );
+  const overwritePreview = await cdp.evaluate('document.querySelector(".mem-report").innerText');
+  assert.ok(
+    overwritePreview.includes('创建 0 · 更新 1 · 删除 0 · 跳过 0'),
+    `覆盖预览摘要应显示更新 1，实际：${overwritePreview.slice(0, 200)}`,
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('.mem-section .mem-filters .btn--ghost');
+  await cdp.waitFor(
+    'document.querySelector(".mem-report")?.innerText.includes("导入结果") && document.querySelector(".mem-report")?.innerText.includes("更新 1")',
+    15_000,
+    '覆盖导入执行',
+  );
+  cdp.dialogAccept = false;
   await cdp.click('.mem-section .mem-section-head .btn');
   await cdp.waitFor(
     'document.querySelector(".mem-file-list")?.innerText.includes("workspace/MEMORY.md")',
@@ -1105,6 +1202,22 @@ async function main() {
     true,
     '关闭后焦点应归还记忆管理按钮',
   );
+  // 重新打开记忆抽屉回读用户画像（D-062）
+  await cdp.click('.memory-trigger');
+  await cdp.waitFor('!!document.querySelector("#memory-drawer")', 10_000, '重新打开记忆管理抽屉');
+  await cdp.waitFor(
+    '(() => { const el = document.querySelector("#memory-drawer"); return !!el && el.getAnimations({ subtree: true }).every((a) => a.playState === "finished"); })()',
+    10_000,
+    '记忆管理抽屉入场动画结束',
+  );
+  await cdp.click('#memory-tab-profile');
+  await cdp.waitFor(
+    'document.querySelector("#memory-panel-profile textarea.mem-textarea--tall")?.value === "浏览器测试用户画像：喜欢手冲咖啡"',
+    10_000,
+    '用户画像回读一致',
+  );
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#memory-drawer")', 10_000, '再次关闭记忆管理抽屉');
   // 8.58 平台管理抽屉（D-061）：助手 / 技能 / 工具授权 / MCP 服务四个标签页的关键路径
   await cdp.click('.manage-trigger');
   await cdp.waitFor('!!document.querySelector("#manage-drawer")', 10_000, '平台管理抽屉');
@@ -1155,7 +1268,7 @@ async function main() {
   await cdp.waitFor('!!document.querySelector("#manage-drawer")', 10_000, '重新打开平台管理');
   await cdp.click('#manage-tab-tools');
   await cdp.waitFor(
-    'document.querySelectorAll("#manage-panel-tools .manage-tool-option").length === 5',
+    'document.querySelectorAll("#manage-panel-tools .manage-tool-option").length === 7',
     10_000,
     '可注册工具清单加载',
   );

@@ -50,6 +50,15 @@ export function parseImportSourceDir(body: unknown): string {
   return path.resolve(trimmed);
 }
 
+/** 校验覆盖更新开关（D-062）：缺省 false，必须是布尔，非布尔 400 VALIDATION_ERROR。 */
+export function parseImportOverwrite(body: unknown): boolean {
+  const payload = asRecord(body);
+  const raw = payload.overwrite;
+  if (raw === undefined) return false;
+  if (typeof raw !== 'boolean') throw validationError();
+  return raw;
+}
+
 @Injectable()
 export class MemoryIoService {
   constructor(private readonly prisma: PrismaService) {}
@@ -66,6 +75,7 @@ export class MemoryIoService {
 
   private async runImport(workspaceId: string, body: unknown, dryRun: boolean): Promise<ImportReport> {
     const sourceDir = parseImportSourceDir(body);
+    const overwrite = parseImportOverwrite(body);
     const stat = await fs.stat(sourceDir).catch(() => null);
     if (!stat || !stat.isDirectory()) throw validationError();
     const realRoot = await fs.realpath(sourceDir).catch(() => null);
@@ -83,28 +93,35 @@ export class MemoryIoService {
     const [documentRows, knowledgeRows, noteRows, profile] = await Promise.all([
       this.prisma.memoryDocument.findMany({
         where: { workspaceId, sourceKey: { not: null } },
-        select: { sourceKey: true },
+        select: { id: true, sourceKey: true },
       }),
       this.prisma.knowledgePage.findMany({
         where: { workspaceId, sourceKey: { not: null } },
-        select: { sourceKey: true },
+        select: { id: true, sourceKey: true },
       }),
       this.prisma.dailyNote.findMany({ where: { workspaceId }, select: { agentId: true, date: true } }),
       this.prisma.userProfile.findUnique({ where: { workspaceId } }),
     ]);
 
+    const documentIdBySourceKey: Record<string, string> = {};
+    for (const row of documentRows) {
+      if (typeof row.sourceKey === 'string') documentIdBySourceKey[row.sourceKey] = row.id;
+    }
+    const knowledgeIdBySourceKey: Record<string, string> = {};
+    for (const row of knowledgeRows) {
+      if (typeof row.sourceKey === 'string') knowledgeIdBySourceKey[row.sourceKey] = row.id;
+    }
+
     const existing: ImportExistingState = {
-      documentSourceKeys: new Set(
-        documentRows.map((row) => row.sourceKey).filter((key): key is string => typeof key === 'string'),
-      ),
-      knowledgeSourceKeys: new Set(
-        knowledgeRows.map((row) => row.sourceKey).filter((key): key is string => typeof key === 'string'),
-      ),
+      documentSourceKeys: new Set(Object.keys(documentIdBySourceKey)),
+      knowledgeSourceKeys: new Set(Object.keys(knowledgeIdBySourceKey)),
+      documentIdBySourceKey,
+      knowledgeIdBySourceKey,
       dailyKeys: new Set(noteRows.map((row) => `${row.agentId}|${row.date}`)),
       userProfileContent: profile?.content ?? null,
     };
 
-    const plan = buildImportPlan({ files: scan.files, preItems: scan.preItems, existing }, { dryRun });
+    const plan = buildImportPlan({ files: scan.files, preItems: scan.preItems, existing }, { dryRun, overwrite });
     plan.report.sourceDir = realRoot;
     if (dryRun) return plan.report;
 
@@ -112,6 +129,9 @@ export class MemoryIoService {
     let documentIndex = -1;
     let knowledgeIndex = -1;
     let dailyIndex = -1;
+    let documentDeleteIndex = -1;
+    const documentUpdateIndices: number[] = [];
+    const knowledgeUpdateIndices: number[] = [];
     if (plan.documents.length > 0) {
       documentIndex = ops.length;
       ops.push(
@@ -121,12 +141,45 @@ export class MemoryIoService {
         }),
       );
     }
+    for (const document of plan.documentsToUpdate) {
+      documentUpdateIndices.push(ops.length);
+      ops.push(
+        this.prisma.memoryDocument.updateMany({
+          where: { id: document.id, workspaceId },
+          data: { title: document.title, content: document.content },
+        }),
+      );
+    }
+    if (plan.documentsToDelete.length > 0) {
+      documentDeleteIndex = ops.length;
+      ops.push(
+        this.prisma.memoryDocument.deleteMany({
+          where: { id: { in: plan.documentsToDelete }, workspaceId },
+        }),
+      );
+    }
     if (plan.knowledgePages.length > 0) {
       knowledgeIndex = ops.length;
       ops.push(
         this.prisma.knowledgePage.createMany({
           data: plan.knowledgePages.map((page) => ({ workspaceId, ...page })),
           skipDuplicates: true,
+        }),
+      );
+    }
+    for (const page of plan.knowledgePagesToUpdate) {
+      knowledgeUpdateIndices.push(ops.length);
+      ops.push(
+        this.prisma.knowledgePage.updateMany({
+          where: { id: page.id, workspaceId },
+          data: {
+            pageType: page.pageType,
+            title: page.title,
+            tags: page.tags,
+            status: page.status,
+            body: page.body,
+            sourceIds: page.sourceIds,
+          },
         }),
       );
     }
@@ -156,9 +209,14 @@ export class MemoryIoService {
         const result = results[index] as { count?: number } | null;
         return typeof result?.count === 'number' ? result.count : 0;
       };
-      // 并发导入时 skipDuplicates 实际插入可能少于计划数，摘要按实际插入数回报
+      const updatedCount = (indices: number[]): number =>
+        indices.reduce((sum, index) => sum + insertedCount(index), 0);
+      // 并发导入时 skipDuplicates 实际插入可能少于计划数，摘要按实际写入数回报
       plan.report.summary.documentsCreated = insertedCount(documentIndex);
+      plan.report.summary.documentsUpdated = updatedCount(documentUpdateIndices);
+      plan.report.summary.documentsDeleted = insertedCount(documentDeleteIndex);
       plan.report.summary.knowledgePagesCreated = insertedCount(knowledgeIndex);
+      plan.report.summary.knowledgePagesUpdated = updatedCount(knowledgeUpdateIndices);
       plan.report.summary.dailyNotesCreated = insertedCount(dailyIndex);
     }
     return plan.report;

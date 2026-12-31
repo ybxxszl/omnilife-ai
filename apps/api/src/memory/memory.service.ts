@@ -46,6 +46,7 @@ import {
   validateMemoryQuery,
   validateMemoryTags,
   validateSourceKey,
+  validateUserProfileContent,
 } from './memory-input';
 import { buildMemorySection, KnowledgePageCandidate, MemoryDocumentCandidate, MemoryEntryCandidate } from './memory-retrieval';
 
@@ -94,6 +95,12 @@ export interface KnowledgePageView {
   sourceKey: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 用户画像视图（D-062）：无记录时 content=''、updatedAt=null。 */
+export interface UserProfileView {
+  content: string;
+  updatedAt: string | null;
 }
 
 function toEntryView(row: MemoryEntry): MemoryEntryView {
@@ -608,6 +615,36 @@ export class MemoryService {
   async deleteKnowledgePage(workspaceId: string, id: string): Promise<void> {
     const deleted = await this.prisma.knowledgePage.deleteMany({ where: { id, workspaceId } });
     if (deleted.count === 0) throw notFound();
+  }
+
+  // ---------- 用户画像（D-062） ----------
+
+  async getUserProfile(workspaceId: string): Promise<{ profile: UserProfileView }> {
+    const row = await this.prisma.userProfile.findUnique({ where: { workspaceId } });
+    return {
+      profile: {
+        content: row?.content ?? '',
+        updatedAt: row ? row.updatedAt.toISOString() : null,
+      },
+    };
+  }
+
+  /** 更新用户画像：允许空串清空；保存后对话上下文注入立即使用新内容。 */
+  async updateUserProfile(workspaceId: string, body: unknown): Promise<{ profile: UserProfileView }> {
+    const payload = asRecord(body);
+    const content = validateUserProfileContent(payload.content);
+    if (content === null) throw validationError();
+    const row = await this.prisma.userProfile.upsert({
+      where: { workspaceId },
+      create: { workspaceId, content },
+      update: { content },
+    });
+    return {
+      profile: {
+        content: row.content,
+        updatedAt: row.updatedAt.toISOString(),
+      },
+    };
   }
 
   // ---------- 对话上下文注入 ----------

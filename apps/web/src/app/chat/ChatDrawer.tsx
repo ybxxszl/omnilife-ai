@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type { AgentSummary, ChatMessage, ConversationSummary } from '@/lib/server-api';
+import type { AgentSummary, ChatMessage, ConversationSummary, HistoryToolCall } from '@/lib/server-api';
 import { SseParser } from '@omnilife/shared';
 
 const ERROR_TEXT: Record<string, string> = {
@@ -24,6 +24,8 @@ const TOOL_LABELS: Record<string, string> = {
   get_current_time: '获取当前时间',
   save_memory: '保存记忆',
   append_daily_note: '追加今日日记',
+  save_shared_memory: '保存共享记忆',
+  save_knowledge_page: '保存知识页',
 };
 
 type ToolStatus = 'confirming' | 'running' | 'done' | 'failed' | 'denied' | 'expired';
@@ -51,6 +53,27 @@ function toolStatusText(status: ToolStatus): string {
   return '失败';
 }
 
+/** 历史工具调用状态（D-062）映射到展示状态：timeout 复用「确认超时」样式。 */
+function historyToolStatus(status: HistoryToolCall['status']): ToolStatus {
+  if (status === 'denied') return 'denied';
+  if (status === 'timeout') return 'expired';
+  if (status === 'failed') return 'failed';
+  return 'done';
+}
+
+/** 本地 Blob 下载（D-062）：导出内容只保存在当前设备。 */
+function downloadBlob(filename: string, content: string, type: string): void {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const TOOL_PREVIEW_MAX = 200;
 
 /**
@@ -66,6 +89,9 @@ function toolPreview(argumentsText?: string): string {
       const record = parsed as Record<string, unknown>;
       if (typeof record.content === 'string') {
         text = record.content.trim();
+      } else if (typeof record.body === 'string') {
+        const title = typeof record.title === 'string' ? record.title.trim() : '';
+        text = title ? `${title}\n${record.body.trim()}` : record.body.trim();
       } else if (Object.keys(record).length > 0) {
         text = JSON.stringify(record);
       } else {
@@ -158,6 +184,8 @@ export function ChatDrawer({
   const [streaming, setStreaming] = useState(false);
   const [toolCalls, setToolCalls] = useState<ToolCallStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
@@ -325,6 +353,7 @@ export function ChatDrawer({
     const target = conversations.find((item) => item.id === id);
     if (target) setSelectedAgentId(target.agentId);
     setError(null);
+    setExportNotice(null);
     setRenamingId(null);
     syncUrl(id);
     await loadDetail(id);
@@ -333,6 +362,7 @@ export function ChatDrawer({
   async function createConversation(agentId?: string): Promise<void> {
     if (streaming) return;
     setError(null);
+    setExportNotice(null);
     const targetAgentId = agentId ?? currentAgentId ?? undefined;
     try {
       const res = await fetch('/api/conversations', {
@@ -441,6 +471,78 @@ export function ChatDrawer({
       }
     } catch {
       setError('网络错误，请稍后再试');
+    }
+  }
+
+  /** 导出当前会话为 Markdown（D-062）：本地 Blob 下载并展示状态提示。 */
+  async function exportActiveConversation(): Promise<void> {
+    if (!activeId) return;
+    setExportNotice(null);
+    setExporting(true);
+    try {
+      const res = await fetch(`/api/conversations/${encodeURIComponent(activeId)}/export`, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (res.status === 401) {
+        redirectToLogin('/chat');
+        return;
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { code?: string };
+        setError(ERROR_TEXT[data.code ?? ''] ?? '导出会话失败，请稍后再试');
+        return;
+      }
+      const data = (await res.json()) as { filename?: string; markdown?: string };
+      if (!data.filename || typeof data.markdown !== 'string') {
+        setError('导出会话失败，请稍后再试');
+        return;
+      }
+      downloadBlob(data.filename, data.markdown, 'text/markdown;charset=utf-8');
+      setExportNotice(`已导出会话：${data.filename}`);
+    } catch {
+      setError('网络错误，请稍后再试');
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  /** 导出当前空间全部会话（D-062）：下载整包 JSON。 */
+  async function exportAllConversations(): Promise<void> {
+    setExportNotice(null);
+    setExporting(true);
+    try {
+      const res = await fetch('/api/conversations/export', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (res.status === 401) {
+        redirectToLogin('/chat');
+        return;
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { code?: string };
+        setError(ERROR_TEXT[data.code ?? ''] ?? '导出全部会话失败，请稍后再试');
+        return;
+      }
+      const data = (await res.json()) as {
+        generatedAt?: string;
+        summary?: { conversations?: number; messages?: number };
+        files?: unknown[];
+      };
+      if (!data.generatedAt || !Array.isArray(data.files)) {
+        setError('导出全部会话失败，请稍后再试');
+        return;
+      }
+      const stamp = data.generatedAt.replace(/[:.]/g, '-');
+      downloadBlob(`conversations-${stamp}.json`, JSON.stringify(data, null, 2), 'application/json;charset=utf-8');
+      setExportNotice(
+        `已导出全部会话（${data.summary?.conversations ?? 0} 个会话，${data.summary?.messages ?? 0} 条消息）`,
+      );
+    } catch {
+      setError('网络错误，请稍后再试');
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -707,14 +809,24 @@ export function ChatDrawer({
           <aside className="chat-side" aria-label="会话列表">
             <div className="chat-side-head">
               <span className="chat-side-title">CONVERSATIONS</span>
-              <button
-                type="button"
-                className="btn btn--small"
-                onClick={() => void createConversation()}
-                disabled={streaming}
-              >
-                新建会话
-              </button>
+              <span className="chat-side-actions">
+                <button
+                  type="button"
+                  className="btn btn--small"
+                  onClick={() => void createConversation()}
+                  disabled={streaming}
+                >
+                  新建会话
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  onClick={() => void exportAllConversations()}
+                  disabled={exporting || streaming || conversations.length === 0}
+                >
+                  {exporting ? '正在导出…' : '导出全部会话'}
+                </button>
+              </span>
             </div>
             {conversations.length === 0 ? (
               <p className="chat-side-empty">{loadingList ? '正在加载会话…' : '还没有会话。'}</p>
@@ -830,6 +942,11 @@ export function ChatDrawer({
                 {error}
               </div>
             ) : null}
+            {exportNotice ? (
+              <div className="notice chat-notice" role="status">
+                {exportNotice}
+              </div>
+            ) : null}
 
             {!loaded && loadingList ? (
               <div className="chat-empty">
@@ -850,11 +967,21 @@ export function ChatDrawer({
               <>
                 <header className="chat-head">
                   <h1 id="chat-drawer-conv-title">{activeConversation?.title ?? '会话'}</h1>
-                  {activeAgent ? (
-                    <span className="chat-agent-tag">
-                      {activeAgent.emoji} {activeAgent.name}
-                    </span>
-                  ) : null}
+                  <span className="chat-head-actions">
+                    {activeAgent ? (
+                      <span className="chat-agent-tag">
+                        {activeAgent.emoji} {activeAgent.name}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small"
+                      onClick={() => void exportActiveConversation()}
+                      disabled={exporting || streaming}
+                    >
+                      {exporting ? '正在导出…' : '导出会话'}
+                    </button>
+                  </span>
                 </header>
 
                 <div className="chat-messages" aria-live="polite">
@@ -871,6 +998,30 @@ export function ChatDrawer({
                         </span>
                         <div className="msg-content">
                           <p className={`msg-body${isStreamingTail ? ' msg-cursor' : ''}`}>{message.content}</p>
+                          {!isStreamingTail && message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0 ? (
+                            <ul className="tool-status tool-status--history" aria-label="历史工具调用">
+                              {message.toolCalls.map((tool) => {
+                                const status = historyToolStatus(tool.status);
+                                return (
+                                  <li
+                                    key={`${message.id}-${tool.id}`}
+                                    className={`tool-status-item tool-status-item--${status}`}
+                                    data-tool-name={tool.name}
+                                    data-tool-status={tool.status}
+                                  >
+                                    <span className="tool-status-dot" aria-hidden="true" />
+                                    <span className="tool-status-text">
+                                      {toolStatusText(status)}：{toolLabel(tool.name)}
+                                      {tool.summary ? ` · ${tool.summary}` : ''}
+                                    </span>
+                                    {tool.arguments.trim() ? (
+                                      <span className="tool-history-preview">{toolPreview(tool.arguments)}</span>
+                                    ) : null}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          ) : null}
                           {isStreamingTail && toolCalls.length > 0 ? (
                             <ul className="tool-status" aria-label="工具调用">
                               {toolCalls.map((tool) => (

@@ -6,6 +6,10 @@ import { ChatAbortedError } from '../chat/upstream';
 import { notFound, validationError } from '../errors';
 import {
   validateDailyNoteContent,
+  validateKnowledgePageTags,
+  validateKnowledgePageTitle,
+  validateKnowledgePageToolBody,
+  validateKnowledgePageType,
   validateMemoryEntryContent,
   validateMemoryEntryKind,
   validateMemoryQuery,
@@ -125,6 +129,12 @@ export class ToolsService {
       mcpEnabled: this.config.mcpEnabled,
       tools: BUILTIN_TOOLS.map(toToolInfoView),
     };
+  }
+
+  /** 工具类型判定（D-062）：内置写入工具与 MCP 外部工具（mcp__ 前缀）记为 write，其余按只读。 */
+  isWriteTool(name: string): boolean {
+    if (name.startsWith('mcp__')) return true;
+    return BUILTIN_TOOLS.some((tool) => tool.name === name && tool.kind === 'write');
   }
 
   /**
@@ -290,6 +300,8 @@ export class ToolsService {
     if (name === 'get_current_time') return this.executeGetCurrentTime();
     if (name === 'save_memory') return this.executeSaveMemory(args, context);
     if (name === 'append_daily_note') return this.executeAppendDailyNote(args, context);
+    if (name === 'save_shared_memory') return this.executeSaveSharedMemory(args, context);
+    if (name === 'save_knowledge_page') return this.executeSaveKnowledgePage(args, context);
     return { ok: false, summary: '工具不可用', content: `工具 ${sanitizeToolName(name)} 当前不可用。` };
   }
 
@@ -481,6 +493,115 @@ export class ToolsService {
       ok: true,
       summary: '已追加今日日记',
       content: `已追加到当前助手 ${note.date} 的每日日记。`,
+    };
+  }
+
+  /** 共享记忆写入（D-062）：agentId 为空、privacyTier=shared，全助手可见；须显式授权并确认。 */
+  private async executeSaveSharedMemory(
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    const content = validateMemoryEntryContent(args.content);
+    if (!content) {
+      return {
+        ok: false,
+        summary: '参数不合法',
+        content: '缺少或非法的 content 参数（1–1000 字符）。',
+      };
+    }
+    let kind: 'fact' | 'preference' | 'lesson' | 'decision' = 'fact';
+    if (args.kind !== undefined) {
+      const validKind = validateMemoryEntryKind(args.kind);
+      if (!validKind) {
+        return {
+          ok: false,
+          summary: '参数不合法',
+          content: 'kind 参数需为 fact、preference、lesson 或 decision。',
+        };
+      }
+      kind = validKind;
+    }
+    await this.prisma.memoryEntry.create({
+      data: {
+        workspaceId: context.workspaceId,
+        agentId: null,
+        kind,
+        content,
+        tags: [],
+        privacyTier: 'shared',
+        source: 'tool',
+        confidence: 1,
+        status: 'active',
+      },
+    });
+    return {
+      ok: true,
+      summary: '已保存共享记忆',
+      content: `已保存到共享记忆（所有助手可见，类型：${kind}）：${content}`,
+    };
+  }
+
+  /** 知识库页面写入（D-062）：status=active、无来源引用与 sourceKey；正文工具侧上限 20000 字符。 */
+  private async executeSaveKnowledgePage(
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    const title = validateKnowledgePageTitle(args.title);
+    if (!title) {
+      return {
+        ok: false,
+        summary: '参数不合法',
+        content: '缺少或非法的 title 参数（1–200 字符）。',
+      };
+    }
+    const body = validateKnowledgePageToolBody(args.body);
+    if (!body) {
+      return {
+        ok: false,
+        summary: '参数不合法',
+        content: '缺少或非法的 body 参数（1–20000 字符）。',
+      };
+    }
+    let pageType: 'concept' | 'entity' | 'source' | 'synthesis' | 'report' = 'synthesis';
+    if (args.pageType !== undefined) {
+      const validType = validateKnowledgePageType(args.pageType);
+      if (!validType) {
+        return {
+          ok: false,
+          summary: '参数不合法',
+          content: 'pageType 参数需为 concept、entity、source、synthesis 或 report。',
+        };
+      }
+      pageType = validType;
+    }
+    let tags: string[] = [];
+    if (args.tags !== undefined) {
+      const validTags = validateKnowledgePageTags(args.tags);
+      if (!validTags) {
+        return {
+          ok: false,
+          summary: '参数不合法',
+          content: 'tags 参数需为字符串数组，单个 1–32 字符，去重后最多 32 个。',
+        };
+      }
+      tags = validTags;
+    }
+    await this.prisma.knowledgePage.create({
+      data: {
+        workspaceId: context.workspaceId,
+        pageType,
+        title,
+        tags,
+        status: 'active',
+        body,
+        sourceIds: [],
+        sourceKey: null,
+      },
+    });
+    return {
+      ok: true,
+      summary: '已保存知识页',
+      content: `已保存到知识库页面（类型：${pageType}，标题：${title}）。`,
     };
   }
 }

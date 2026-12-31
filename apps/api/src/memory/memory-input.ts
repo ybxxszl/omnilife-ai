@@ -27,6 +27,9 @@ export const MEMORY_SOURCE_KEY_MAX = 200;
 export const MEMORY_QUERY_MAX = 100;
 export const KNOWLEDGE_PAGE_TITLE_MAX = 200;
 export const KNOWLEDGE_PAGE_BODY_MAX = 500000;
+/** 工具写入知识页正文上限（D-062）：避免工具参数与确认预览过大。 */
+export const KNOWLEDGE_PAGE_TOOL_BODY_MAX = 20000;
+export const USER_PROFILE_CONTENT_MAX = 20000;
 export const KNOWLEDGE_PAGE_TAG_MAX = 32;
 export const KNOWLEDGE_PAGE_TAGS_MAX = 32;
 export const KNOWLEDGE_PAGE_SOURCE_ID_MAX = 200;
@@ -144,6 +147,24 @@ export function validateKnowledgePageTitle(value: unknown): string | null {
 /** 知识页正文：去首尾空白后 1–500000 字符，允许换行，拒绝 NUL 等控制字符。 */
 export function validateKnowledgePageBody(value: unknown): string | null {
   return validateTrimmedText(value, KNOWLEDGE_PAGE_BODY_MAX, false);
+}
+
+/** 工具写入知识页正文（save_knowledge_page，D-062）：去首尾空白后 1–20000 字符，允许换行与制表。 */
+export function validateKnowledgePageToolBody(value: unknown): string | null {
+  return validateTrimmedText(value, KNOWLEDGE_PAGE_TOOL_BODY_MAX, false);
+}
+
+/**
+ * 用户画像正文（D-062）：允许空串清空（去首尾空白后为空即返回空串），非空时 1–20000 字符，
+ * 允许换行与制表，拒绝其他控制字符；非字符串返回 null。
+ */
+export function validateUserProfileContent(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return '';
+  if (trimmed.length > USER_PROFILE_CONTENT_MAX) return null;
+  if (FORBIDDEN_TEXT_CONTROL.test(trimmed)) return null;
+  return trimmed;
 }
 
 /** 知识页标签：字符串数组，单项去空白后 1–32 字符、无控制字符，去重后最多 32 个。 */

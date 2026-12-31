@@ -65,6 +65,7 @@ export interface SkillDetail {
 export interface SkillImportSummary {
   sourceFiles: number;
   skillsCreated: number;
+  skillsUpdated: number;
   skillsSkipped: number;
   ignored: number;
   errors: number;
@@ -147,6 +148,7 @@ export const TOOL_KIND_LABELS: Record<string, string> = {
 
 export const SKILL_IMPORT_ACTION_LABELS: Record<string, string> = {
   create: '创建',
+  update: '更新',
   skip: '跳过',
   ignore: '忽略',
   error: '失败',

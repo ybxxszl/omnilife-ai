@@ -39,11 +39,13 @@ export interface SkillExistingState {
   sourceKeys: Set<string>;
   /** `${agentId ?? ''}|${slug}`：同空间同范围 slug 唯一。 */
   scopedSlugs: Set<string>;
+  /** 已有技能 sourceKey → id（D-062 覆盖更新按 id 更新；缺省时已存在技能按跳过处理）。 */
+  skillIdBySourceKey?: Record<string, string>;
 }
 
 export interface SkillImportReportItem {
   type: 'skill' | 'ignored' | 'error';
-  action: 'create' | 'skip' | 'ignore' | 'error';
+  action: 'create' | 'update' | 'skip' | 'ignore' | 'error';
   source: string;
   target?: string;
   reason?: string;
@@ -59,6 +61,7 @@ export interface SkillImportWarning {
 export interface SkillImportSummary {
   sourceFiles: number;
   skillsCreated: number;
+  skillsUpdated: number;
   skillsSkipped: number;
   ignored: number;
   errors: number;
@@ -83,8 +86,18 @@ export interface PlannedSkill {
   sourceKey: string;
 }
 
+/** 覆盖更新计划（D-062）：仅更新内容字段，保留 slug、agentId 与 enabled。 */
+export interface PlannedSkillUpdate {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  attachments: string[];
+}
+
 export interface SkillImportPlan {
   skills: PlannedSkill[];
+  skillsToUpdate: PlannedSkillUpdate[];
   report: SkillImportReport;
 }
 
@@ -177,20 +190,25 @@ function byRelPath(a: SkillSourceFile, b: SkillSourceFile): number {
 
 /**
  * 根据扫描到的 `SKILL.md` 与库内已有状态生成导入计划与报告（纯函数，不落库）。
- * 幂等：同一 `sourceKey` 已存在跳过不覆盖；同空间同范围 slug 冲突跳过并注明 `SLUG_CONFLICT`。
+ * 默认（overwrite=false）：同一 `sourceKey` 已存在跳过不覆盖；同空间同范围 slug 冲突跳过并注明 `SLUG_CONFLICT`。
+ * 覆盖更新（overwrite=true，D-062）：同 `sourceKey` 已存在则覆盖更新 name/description/content/attachments
+ * （保留 slug、agentId 与 enabled），报告动作 `update`。
  */
 export function buildSkillImportPlan(
   input: BuildSkillImportPlanInput,
-  options: { dryRun: boolean },
+  options: { dryRun: boolean; overwrite?: boolean },
 ): SkillImportPlan {
+  const overwrite = options.overwrite === true;
   const items: SkillImportReportItem[] = [...input.preItems];
   const warnings: SkillImportWarning[] = [];
   const skills: PlannedSkill[] = [];
+  const skillsToUpdate: PlannedSkillUpdate[] = [];
   const plannedSlugs = new Set<string>();
 
   const summary: SkillImportSummary = {
     sourceFiles: input.files.length,
     skillsCreated: 0,
+    skillsUpdated: 0,
     skillsSkipped: 0,
     ignored: 0,
     errors: 0,
@@ -215,15 +233,42 @@ export function buildSkillImportPlan(
     const sourceKey = buildSkillSourceKey(file.relPath);
     const target = `Skill:${sourceKey}`;
     if (input.existing.sourceKeys.has(sourceKey)) {
+      const existingId = overwrite ? input.existing.skillIdBySourceKey?.[sourceKey] : undefined;
+      if (!existingId) {
+        items.push({
+          type: 'skill',
+          action: 'skip',
+          source: file.relPath,
+          target,
+          reason: 'EXISTING',
+          detail: overwrite ? '缺少已有记录标识，跳过覆盖' : '已导入，跳过不覆盖',
+        });
+        summary.skillsSkipped += 1;
+        continue;
+      }
+      const normalized = normalizeSkillAttachments(file.attachments);
+      if (normalized.truncated) {
+        warnings.push({
+          source: file.relPath,
+          code: 'TRUNCATED',
+          detail: `附件超过 ${SKILL_ATTACHMENTS_MAX} 个，已截断`,
+        });
+      }
+      skillsToUpdate.push({
+        id: existingId,
+        name: parsed.name,
+        description: parsed.description,
+        content: parsed.content,
+        attachments: normalized.attachments,
+      });
       items.push({
         type: 'skill',
-        action: 'skip',
+        action: 'update',
         source: file.relPath,
         target,
-        reason: 'EXISTING',
-        detail: '已导入，跳过不覆盖',
+        detail: `覆盖更新（保留原 slug 与启用状态）· ${parsed.name} · ${normalized.attachments.length} 个附件`,
       });
-      summary.skillsSkipped += 1;
+      summary.skillsUpdated += 1;
       continue;
     }
     const scopedKey = `${file.agentId ?? ''}|${parsed.slug}`;
@@ -275,5 +320,5 @@ export function buildSkillImportPlan(
     items: items.slice(0, IMPORT_REPORT_ITEMS_MAX),
     itemsTruncated: items.length > IMPORT_REPORT_ITEMS_MAX,
   };
-  return { skills, report };
+  return { skills, skillsToUpdate, report };
 }

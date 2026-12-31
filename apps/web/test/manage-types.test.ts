@@ -8,6 +8,7 @@ import {
   initialSelectedTools,
   isCustomPolicy,
   parseSkillAttachments,
+  SKILL_IMPORT_ACTION_LABELS,
   type RegisteredTool,
   type ToolPolicy,
 } from '../src/lib/manage-types';
@@ -69,4 +70,10 @@ test('自定义授权勾选：取生效工具里仍在注册表中的项，忽�
     ['save_memory', 'mcp__docs__search'],
   );
   assert.deepEqual(initialSelectedTools(TOOLS, { allow: [], deny: [] }, []), []);
+});
+
+test('技能导入覆盖更新文案（D-062）：update 动作为「更新」', () => {
+  assert.equal(SKILL_IMPORT_ACTION_LABELS.update, '更新');
+  assert.equal(SKILL_IMPORT_ACTION_LABELS.create, '创建');
+  assert.equal(SKILL_IMPORT_ACTION_LABELS.skip, '跳过');
 });

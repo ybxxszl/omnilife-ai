@@ -462,3 +462,145 @@ test('导出：知识页 frontmatter 重建后可再次解析（round-trip）', 
     assert.equal(reparsed.page.body, '# 标题\n\n正文内容');
   }
 });
+
+test('导入计划覆盖更新（overwrite=true）：文档分段更新/新增/删除多余旧分段、知识页覆盖、日记仍跳过', () => {
+  const longContent = Array.from({ length: 250 }, (_, index) => `line ${index} ${'x'.repeat(80)}`).join('\n');
+  assert.equal(chunkMarkdown(longContent).length, 2);
+  const files: ImportSourceFile[] = [
+    {
+      kind: 'memory',
+      relPath: 'workspace/MEMORY.md',
+      content: longContent,
+      agentId: 'agent-main',
+      agentSlug: 'main',
+      agentName: 'main',
+    },
+    {
+      kind: 'knowledge',
+      relPath: 'wiki/shared/concepts/demo.md',
+      content: '---\npageType: synthesis\ntitle: 新标题\ntags: [笔记]\nstatus: draft\n---\n\n新正文',
+    },
+    {
+      kind: 'daily',
+      relPath: 'workspace/memory/2026-12-28.md',
+      content: '# 2026-12-28\n\n新日记',
+      agentId: 'agent-main',
+      date: '2026-12-28',
+    },
+    { kind: 'user', relPath: 'workspace/USER.md', content: '# USER.md\n\n- Name: 新用户' },
+  ];
+  const existing: ImportExistingState = {
+    documentSourceKeys: new Set([
+      'import:openclaw:workspace/MEMORY.md',
+      'import:openclaw:workspace/MEMORY.md#part-2',
+      'import:openclaw:workspace/MEMORY.md#part-3',
+    ]),
+    documentIdBySourceKey: {
+      'import:openclaw:workspace/MEMORY.md': 'doc-1',
+      'import:openclaw:workspace/MEMORY.md#part-2': 'doc-2',
+      'import:openclaw:workspace/MEMORY.md#part-3': 'doc-3',
+    },
+    knowledgeSourceKeys: new Set(['import:openclaw:wiki/shared/concepts/demo.md']),
+    knowledgeIdBySourceKey: { 'import:openclaw:wiki/shared/concepts/demo.md': 'page-1' },
+    dailyKeys: new Set(['agent-main|2026-12-28']),
+    userProfileContent: '# USER.md\n\n- Name: 旧用户',
+  };
+
+  const plan = buildImportPlan({ files, preItems: [], existing }, { dryRun: true, overwrite: true });
+  assert.equal(plan.documents.length, 0);
+  assert.deepEqual(
+    plan.documentsToUpdate.map((item) => item.id),
+    ['doc-1', 'doc-2'],
+  );
+  assert.deepEqual(plan.documentsToDelete, ['doc-3']);
+  assert.equal(plan.dailyNotes.length, 0);
+  assert.equal(plan.knowledgePages.length, 0);
+  assert.deepEqual(plan.knowledgePagesToUpdate, [
+    {
+      id: 'page-1',
+      pageType: 'synthesis',
+      title: '新标题',
+      tags: ['笔记'],
+      status: 'draft',
+      body: '新正文',
+      sourceIds: [],
+    },
+  ]);
+  assert.deepEqual(plan.userProfile, { content: '# USER.md\n\n- Name: 新用户' });
+  const summary = plan.report.summary;
+  assert.equal(summary.documentsCreated, 0);
+  assert.equal(summary.documentsUpdated, 2);
+  assert.equal(summary.documentsDeleted, 1);
+  assert.equal(summary.documentsSkipped, 0);
+  assert.equal(summary.dailyNotesSkipped, 1);
+  assert.equal(summary.knowledgePagesUpdated, 1);
+  assert.equal(summary.knowledgePagesSkipped, 0);
+  assert.equal(summary.userProfile, 'update');
+  const actions = plan.report.items.map((item) => `${item.type}:${item.action}`);
+  assert.ok(actions.includes('memory_document:update'));
+  assert.ok(actions.includes('memory_document:delete'));
+  assert.ok(actions.includes('knowledge_page:update'));
+  assert.ok(actions.includes('daily_note:skip'));
+  const deleteItem = plan.report.items.find((item) => item.action === 'delete');
+  assert.equal(deleteItem?.reason, 'EXTRA_PART');
+
+  // 源文件变短：已存在的多余旧分段删除；新增文件创建
+  const shortPlan = buildImportPlan(
+    {
+      files: [
+        { kind: 'memory', relPath: 'workspace/MEMORY.md', content: '# MEMORY\n\n短内容', agentId: 'agent-main' },
+        { kind: 'shared', relPath: 'shared/new.md', content: '# 新共享' },
+      ],
+      preItems: [],
+      existing: {
+        documentSourceKeys: new Set([
+          'import:openclaw:workspace/MEMORY.md',
+          'import:openclaw:workspace/MEMORY.md#part-2',
+        ]),
+        documentIdBySourceKey: {
+          'import:openclaw:workspace/MEMORY.md': 'doc-1',
+          'import:openclaw:workspace/MEMORY.md#part-2': 'doc-2',
+        },
+        knowledgeSourceKeys: new Set(),
+        dailyKeys: new Set(),
+        userProfileContent: null,
+      },
+    },
+    { dryRun: false, overwrite: true },
+  );
+  assert.deepEqual(
+    shortPlan.documentsToUpdate.map((item) => item.id),
+    ['doc-1'],
+  );
+  assert.deepEqual(shortPlan.documentsToDelete, ['doc-2']);
+  assert.equal(shortPlan.documents.length, 1);
+  assert.equal(shortPlan.documents[0].sourceKey, 'import:openclaw:shared/new.md');
+  assert.equal(shortPlan.report.summary.documentsCreated, 1);
+  assert.equal(shortPlan.report.summary.documentsUpdated, 1);
+  assert.equal(shortPlan.report.summary.documentsDeleted, 1);
+
+  // overwrite=false 或缺省：保持整文件跳过
+  const defaultPlan = buildImportPlan({ files, preItems: [], existing }, { dryRun: false });
+  assert.equal(defaultPlan.documentsToUpdate.length, 0);
+  assert.equal(defaultPlan.documentsToDelete.length, 0);
+  assert.equal(defaultPlan.knowledgePagesToUpdate.length, 0);
+  assert.equal(defaultPlan.report.summary.documentsSkipped, 2);
+  assert.equal(defaultPlan.report.summary.knowledgePagesSkipped, 1);
+
+  // overwrite=true 但知识页缺少 id：跳过不更新
+  const noIdPlan = buildImportPlan(
+    {
+      files: [files[1]],
+      preItems: [],
+      existing: {
+        documentSourceKeys: new Set(),
+        knowledgeSourceKeys: new Set(['import:openclaw:wiki/shared/concepts/demo.md']),
+        dailyKeys: new Set(),
+        userProfileContent: null,
+      },
+    },
+    { dryRun: false, overwrite: true },
+  );
+  assert.equal(noIdPlan.knowledgePagesToUpdate.length, 0);
+  assert.equal(noIdPlan.report.summary.knowledgePagesSkipped, 1);
+});

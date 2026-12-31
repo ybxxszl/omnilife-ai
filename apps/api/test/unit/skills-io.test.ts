@@ -130,6 +130,7 @@ test('buildSkillImportPlan：按范围生成计划与报告，sourceKey 为 impo
   assert.deepEqual(plan.report.summary, {
     sourceFiles: 3,
     skillsCreated: 3,
+    skillsUpdated: 0,
     skillsSkipped: 0,
     ignored: 1,
     errors: 0,
@@ -194,9 +195,70 @@ test('buildSkillImportPlan：已有 sourceKey 跳过不覆盖；同范围 slug �
   assert.deepEqual(plan.report.summary, {
     sourceFiles: 8,
     skillsCreated: 3,
+    skillsUpdated: 0,
     skillsSkipped: 4,
     ignored: 1,
     errors: 0,
   });
   assert.equal(plan.report.dryRun, false);
+});
+
+test('buildSkillImportPlan：overwrite=true 时同 sourceKey 覆盖更新内容字段并保留 slug/agentId/enabled（计划层），缺 id 仍跳过', () => {
+  const existing: SkillExistingState = {
+    sourceKeys: new Set(['import:openclaw:skills/imported/SKILL.md']),
+    scopedSlugs: new Set(['|imported', '|taken']),
+    skillIdBySourceKey: { 'import:openclaw:skills/imported/SKILL.md': 'skill-1' },
+  };
+  const files: SkillSourceFile[] = [
+    sourceFile({
+      relPath: 'skills/imported/SKILL.md',
+      rootDirName: 'imported',
+      content: skillMd(['name: 新名称', 'description: 新描述', 'slug: changed-slug'], '## 新正文\n\n更新后的步骤。'),
+      attachments: ['references/new.md'],
+    }),
+    sourceFile({ relPath: 'skills/taken/SKILL.md', rootDirName: 'taken' }),
+    sourceFile({ relPath: 'skills/fresh/SKILL.md', rootDirName: 'fresh' }),
+  ];
+  const plan = buildSkillImportPlan({ files, preItems: [], existing }, { dryRun: true, overwrite: true });
+  assert.equal(plan.skillsToUpdate.length, 1);
+  assert.deepEqual(plan.skillsToUpdate[0], {
+    id: 'skill-1',
+    name: '新名称',
+    description: '新描述',
+    content: '## 新正文\n\n更新后的步骤。',
+    attachments: ['references/new.md'],
+  });
+  assert.deepEqual(
+    plan.skills.map((item) => item.slug),
+    ['fresh'],
+  );
+  const bySource = new Map(plan.report.items.map((item) => [item.source, item]));
+  assert.equal(bySource.get('skills/imported/SKILL.md')?.action, 'update');
+  assert.equal(bySource.get('skills/imported/SKILL.md')?.target, 'Skill:import:openclaw:skills/imported/SKILL.md');
+  assert.equal(bySource.get('skills/taken/SKILL.md')?.reason, 'SLUG_CONFLICT');
+  assert.equal(bySource.get('skills/fresh/SKILL.md')?.action, 'create');
+  assert.deepEqual(plan.report.summary, {
+    sourceFiles: 3,
+    skillsCreated: 1,
+    skillsUpdated: 1,
+    skillsSkipped: 1,
+    ignored: 0,
+    errors: 0,
+  });
+
+  // overwrite=true 但已有 sourceKey 缺少 id：跳过覆盖，不生成创建计划
+  const missingId: SkillExistingState = {
+    sourceKeys: new Set(['import:openclaw:skills/imported/SKILL.md']),
+    scopedSlugs: new Set(['|imported']),
+  };
+  const fallback = buildSkillImportPlan(
+    { files: [files[0]], preItems: [], existing: missingId },
+    { dryRun: false, overwrite: true },
+  );
+  assert.equal(fallback.skills.length, 0);
+  assert.equal(fallback.skillsToUpdate.length, 0);
+  assert.equal(fallback.report.items[0].action, 'skip');
+  assert.equal(fallback.report.items[0].reason, 'EXISTING');
+  assert.equal(fallback.report.summary.skillsSkipped, 1);
+  assert.equal(fallback.report.summary.skillsUpdated, 0);
 });

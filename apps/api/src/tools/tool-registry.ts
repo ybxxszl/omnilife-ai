@@ -1,16 +1,18 @@
 /**
- * 工具注册表（REQ-20261231-tools，D-058；REQ-20261231-tool-write，D-059；REQ-20261231-mcp，D-060）：
+ * 工具注册表（REQ-20261231-tools，D-058；REQ-20261231-tool-write，D-059；REQ-20261231-mcp，D-060；REQ-20261231-gap-fill，D-062）：
  * 工具以名称、说明、读写分类（kind）与 JSON Schema 参数声明；内置工具含只读（read_skill/search_memory/get_current_time）
- * 与写入（save_memory/append_daily_note）；外部 MCP 工具由 McpService 动态注册（kind=write，带 mcp 来源信息），
+ * 与写入（save_memory/append_daily_note/save_shared_memory/save_knowledge_page）；外部 MCP 工具由 McpService 动态注册（kind=write，带 mcp 来源信息），
  * 写入类与外部工具默认拒绝（须显式列入 allow 且未 deny 才可用），调用前经用户确认。
  */
 
 export type ToolKind = 'read' | 'write';
 
 export interface ToolParameterProperty {
-  type: 'string' | 'number' | 'boolean';
+  type: 'string' | 'number' | 'boolean' | 'array';
   description: string;
   enum?: string[];
+  /** 仅 type=array 时有效：元素类型。 */
+  items?: { type: 'string' };
 }
 
 export type ToolParametersSchema = {
@@ -99,6 +101,48 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
         content: { type: 'string', description: '要追加到今日日记的内容，1–2000 字符' },
       },
       required: ['content'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_shared_memory',
+    description: '把一条值得所有助手共同记住的信息保存为共享记忆（全助手可见）。需要用户确认后才会写入。',
+    kind: 'write',
+    parameters: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: '要保存的共享记忆内容，1–1000 字符' },
+        kind: {
+          type: 'string',
+          description: '记忆类型，默认 fact',
+          enum: ['fact', 'preference', 'lesson', 'decision'],
+        },
+      },
+      required: ['content'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_knowledge_page',
+    description: '把一段结构化的知识保存为知识库页面（标题、正文、可选类型与标签）。需要用户确认后才会写入。',
+    kind: 'write',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '知识页标题，1–200 字符' },
+        body: { type: 'string', description: '知识页正文，1–20000 字符' },
+        pageType: {
+          type: 'string',
+          description: '知识页类型，默认 synthesis',
+          enum: ['concept', 'entity', 'source', 'synthesis', 'report'],
+        },
+        tags: {
+          type: 'array',
+          description: '标签列表，可选，去重后最多 32 个且单个 1–32 字符',
+          items: { type: 'string' },
+        },
+      },
+      required: ['title', 'body'],
       additionalProperties: false,
     },
   },

@@ -466,7 +466,7 @@ test('MCP 场景 1：服务配置 API 鉴权、Origin、校验、令牌只写不
     const toolsBody = (await toolsRes.json()) as { enabled: boolean; mcpEnabled: boolean; tools: unknown[] };
     assert.equal(toolsBody.enabled, true);
     assert.equal(toolsBody.mcpEnabled, true);
-    assert.equal(toolsBody.tools.length, 5);
+    assert.equal(toolsBody.tools.length, 7);
   } finally {
     await ctx.close();
     await upstream.close();

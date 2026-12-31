@@ -5,7 +5,7 @@
 // 助手运行时（D-044 / D-045 / D-051）：Agent、UserProfile（REQ-20261230-agent-persona）；记忆文档/条目/日记/知识库页面（REQ-20261230-memory-context）。
 // 后台任务（D-054）：Job、JobRun（REQ-20261230-memory-autofill）。
 // 技能（D-057）：Skill（REQ-20261231-skills）。
-// 工具调用框架（D-058）：Agent.toolPolicy（REQ-20261231-tools）；写入工具与确认（D-059）：ToolConfirmation、MemoryEntrySource.tool（REQ-20261231-tool-write）；MCP 外部工具（D-060）：McpServer（REQ-20261231-mcp）。
+// 工具调用框架（D-058）：Agent.toolPolicy（REQ-20261231-tools）；写入工具与确认（D-059）：ToolConfirmation、MemoryEntrySource.tool（REQ-20261231-tool-write）；MCP 外部工具（D-060）：McpServer（REQ-20261231-mcp）；工具调用记录（D-062）：ToolCallRecord（REQ-20261231-gap-fill）。
 
 generator client {
   provider = "prisma-client-js"
@@ -34,6 +34,7 @@ model Workspace {
   skills          Skill[]
   toolConfirmations ToolConfirmation[]
   mcpServers        McpServer[]
+  toolCallRecords   ToolCallRecord[]
 }
 
 /// 助手（D-044 / D-046）：空间内数据实体，人格分段存储；会话归属助手且创建后不可变
@@ -118,6 +119,7 @@ model Conversation {
   agent     Agent     @relation(fields: [agentId], references: [id], onDelete: Restrict)
   messages  Message[]
   toolConfirmations ToolConfirmation[]
+  toolCallRecords ToolCallRecord[]
 
   @@index([workspaceId, updatedAt])
   @@index([workspaceId, agentId, updatedAt])
@@ -143,6 +145,7 @@ model Message {
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  toolCallRecords ToolCallRecord[]
 
   @@index([conversationId, createdAt])
   @@index([workspaceId])
@@ -371,6 +374,31 @@ model ToolConfirmation {
 
   @@index([workspaceId, conversationId, status])
   @@index([expiresAt])
+}
+
+/// 工具调用记录（D-062）：助手消息落库后写入，会话详情与导出只读回放；只存参数与摘要，不存工具完整返回内容
+model ToolCallRecord {
+  id             String   @id @default(uuid())
+  workspaceId    String
+  conversationId String
+  messageId      String
+  toolCallId     String
+  toolName       String
+  /// read | write
+  kind           String
+  /// 工具调用参数原文（JSON 字符串）
+  arguments      String
+  /// done | failed | denied | timeout
+  status         String
+  summary        String
+  createdAt      DateTime @default(now())
+
+  workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  message      Message      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId, createdAt])
+  @@index([workspaceId, conversationId])
 }
 
 /// 远程 MCP 服务配置（D-060）：仅远程 HTTP（Streamable HTTP）传输；token 只写不读（接口不返回、不写日志）

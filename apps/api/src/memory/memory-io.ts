@@ -360,6 +360,10 @@ export interface ImportSourceFile {
 export interface ImportExistingState {
   documentSourceKeys: Set<string>;
   knowledgeSourceKeys: Set<string>;
+  /** 已有记忆文档 sourceKey → id（D-062 覆盖更新按 id 更新/删除；缺省时已存在分段按跳过处理）。 */
+  documentIdBySourceKey?: Record<string, string>;
+  /** 已有知识页 sourceKey → id（D-062 覆盖更新按 id 更新；缺省时已存在知识页按跳过处理）。 */
+  knowledgeIdBySourceKey?: Record<string, string>;
   /** `${agentId}|${date}` */
   dailyKeys: Set<string>;
   userProfileContent: string | null;
@@ -367,7 +371,7 @@ export interface ImportExistingState {
 
 export interface ImportReportItem {
   type: 'memory_document' | 'daily_note' | 'knowledge_page' | 'user_profile' | 'ignored' | 'error';
-  action: 'create' | 'update' | 'unchanged' | 'skip' | 'ignore' | 'error';
+  action: 'create' | 'update' | 'delete' | 'unchanged' | 'skip' | 'ignore' | 'error';
   source: string;
   target?: string;
   reason?: string;
@@ -383,10 +387,13 @@ export interface ImportWarning {
 export interface ImportSummary {
   sourceFiles: number;
   documentsCreated: number;
+  documentsUpdated: number;
+  documentsDeleted: number;
   documentsSkipped: number;
   dailyNotesCreated: number;
   dailyNotesSkipped: number;
   knowledgePagesCreated: number;
+  knowledgePagesUpdated: number;
   knowledgePagesSkipped: number;
   userProfile: 'update' | 'unchanged' | 'missing';
   ignored: number;
@@ -410,6 +417,12 @@ export interface PlannedDocument {
   sourceKey: string;
 }
 
+export interface PlannedDocumentUpdate {
+  id: string;
+  title: string;
+  content: string;
+}
+
 export interface PlannedDailyNote {
   agentId: string;
   date: string;
@@ -426,10 +439,26 @@ export interface PlannedKnowledgePage {
   sourceKey: string;
 }
 
+export interface PlannedKnowledgePageUpdate {
+  id: string;
+  pageType: string;
+  title: string;
+  tags: string[];
+  status: string;
+  body: string;
+  sourceIds: string[];
+}
+
 export interface ImportPlan {
   documents: PlannedDocument[];
+  /** 覆盖更新（overwrite=true）时需更新的已有记忆文档分段。 */
+  documentsToUpdate: PlannedDocumentUpdate[];
+  /** 覆盖更新时源文件变短需删除的多余旧分段 id。 */
+  documentsToDelete: string[];
   dailyNotes: PlannedDailyNote[];
   knowledgePages: PlannedKnowledgePage[];
+  /** 覆盖更新时需更新的已有知识页。 */
+  knowledgePagesToUpdate: PlannedKnowledgePageUpdate[];
   /** 仅在需要覆盖/创建用户画像时非空。 */
   userProfile: { content: string } | null;
   report: ImportReport;
@@ -448,23 +477,35 @@ function byRelPath(a: ImportSourceFile, b: ImportSourceFile): number {
 
 /**
  * 根据扫描到的源文件与库内已有状态生成导入计划与报告（纯函数，不落库）。
- * 幂等：记忆文档同一源文件任一分段已存在则整文件跳过；知识页/日记按唯一键跳过；用户画像相同则 unchanged。
+ * 幂等：默认（overwrite=false）记忆文档同一源文件任一分段已存在则整文件跳过；知识页/日记按唯一键跳过；用户画像相同则 unchanged。
+ * 覆盖更新（overwrite=true，D-062）：记忆文档按分段覆盖更新已有分段、创建新增分段、删除多余旧分段；
+ * 知识页按 sourceKey 覆盖更新；每日日记仍只增不改（已存在跳过）；用户画像已有覆盖逻辑不变。
  */
-export function buildImportPlan(input: BuildImportPlanInput, options: { dryRun: boolean }): ImportPlan {
+export function buildImportPlan(
+  input: BuildImportPlanInput,
+  options: { dryRun: boolean; overwrite?: boolean },
+): ImportPlan {
+  const overwrite = options.overwrite === true;
   const items: ImportReportItem[] = [...input.preItems];
   const warnings: ImportWarning[] = [];
   const documents: PlannedDocument[] = [];
+  const documentsToUpdate: PlannedDocumentUpdate[] = [];
+  const documentsToDelete: string[] = [];
   const dailyNotes: PlannedDailyNote[] = [];
   const knowledgePages: PlannedKnowledgePage[] = [];
+  const knowledgePagesToUpdate: PlannedKnowledgePageUpdate[] = [];
   let userProfile: { content: string } | null = null;
 
   const summary: ImportSummary = {
     sourceFiles: input.files.length,
     documentsCreated: 0,
+    documentsUpdated: 0,
+    documentsDeleted: 0,
     documentsSkipped: 0,
     dailyNotesCreated: 0,
     dailyNotesSkipped: 0,
     knowledgePagesCreated: 0,
+    knowledgePagesUpdated: 0,
     knowledgePagesSkipped: 0,
     userProfile: 'missing',
     ignored: 0,
@@ -497,11 +538,12 @@ export function buildImportPlan(input: BuildImportPlanInput, options: { dryRun: 
     const parts = chunkMarkdown(normalized);
     const partKeys = parts.map((_, index) => buildImportSourceKey(file.relPath, index + 1));
     const baseKey = partKeys[0];
-    // 同一源文件任一分段已存在即整文件跳过（含源文件变短后残留旧分段的情况）
-    const exists = [...input.existing.documentSourceKeys].some(
-      (key) => key === baseKey || key.startsWith(`${baseKey}#part-`),
-    );
-    if (exists) {
+    const existingPartKeys = [...input.existing.documentSourceKeys]
+      .filter((key) => key === baseKey || key.startsWith(`${baseKey}#part-`))
+      .sort();
+    const exists = existingPartKeys.length > 0;
+    // 默认（overwrite=false）：同一源文件任一分段已存在即整文件跳过（含源文件变短后残留旧分段的情况）
+    if (exists && !overwrite) {
       parts.forEach((_, index) => {
         items.push({
           type: 'memory_document',
@@ -520,6 +562,71 @@ export function buildImportPlan(input: BuildImportPlanInput, options: { dryRun: 
         ? `长期记忆（${file.agentName ?? file.agentSlug ?? '助手'}）`
         : basenameWithoutMd(file.relPath);
     const baseTitle = deriveDocumentTitle(normalized, fallback);
+    if (exists && overwrite) {
+      const idFor = (key: string): string | undefined => input.existing.documentIdBySourceKey?.[key];
+      const plannedKeys = new Set(partKeys);
+      parts.forEach((part, index) => {
+        const sourceKey = partKeys[index];
+        const title = buildPartTitle(baseTitle, index + 1, parts.length);
+        const partDetail = parts.length > 1 ? `第 ${index + 1}/${parts.length} 段` : null;
+        if (existingPartKeys.includes(sourceKey)) {
+          const id = idFor(sourceKey);
+          if (id) {
+            documentsToUpdate.push({ id, title, content: part });
+            items.push({
+              type: 'memory_document',
+              action: 'update',
+              source: file.relPath,
+              target: `MemoryDocument:${sourceKey}`,
+              detail: `${partDetail ? `${partDetail}，` : ''}覆盖更新，${part.length} 字符`,
+            });
+            summary.documentsUpdated += 1;
+          } else {
+            items.push({
+              type: 'memory_document',
+              action: 'skip',
+              source: file.relPath,
+              target: `MemoryDocument:${sourceKey}`,
+              reason: 'EXISTING',
+              detail: '缺少已有记录标识，跳过覆盖',
+            });
+            summary.documentsSkipped += 1;
+          }
+          return;
+        }
+        documents.push({
+          agentId: file.kind === 'shared' ? null : (file.agentId as string),
+          kind: file.kind === 'shared' ? 'shared' : 'memory',
+          title,
+          content: part,
+          sourceKey,
+        });
+        items.push({
+          type: 'memory_document',
+          action: 'create',
+          source: file.relPath,
+          target: `MemoryDocument:${sourceKey}`,
+          detail: partDetail ? `${partDetail}，${part.length} 字符` : `${part.length} 字符`,
+        });
+        summary.documentsCreated += 1;
+      });
+      for (const key of existingPartKeys) {
+        if (plannedKeys.has(key)) continue;
+        const id = idFor(key);
+        if (!id) continue;
+        documentsToDelete.push(id);
+        items.push({
+          type: 'memory_document',
+          action: 'delete',
+          source: file.relPath,
+          target: `MemoryDocument:${key}`,
+          reason: 'EXTRA_PART',
+          detail: '源文件变短，删除多余旧分段',
+        });
+        summary.documentsDeleted += 1;
+      }
+      continue;
+    }
     parts.forEach((part, index) => {
       const sourceKey = partKeys[index];
       documents.push({
@@ -596,7 +703,9 @@ export function buildImportPlan(input: BuildImportPlanInput, options: { dryRun: 
       continue;
     }
     const target = `KnowledgePage:${sourceKey}`;
-    if (input.existing.knowledgeSourceKeys.has(sourceKey)) {
+    const existingKey = input.existing.knowledgeSourceKeys.has(sourceKey);
+    const existingId = existingKey ? input.existing.knowledgeIdBySourceKey?.[sourceKey] : undefined;
+    if (existingKey && !(overwrite && existingId)) {
       items.push({ type: 'knowledge_page', action: 'skip', source: file.relPath, target, reason: 'EXISTING' });
       summary.knowledgePagesSkipped += 1;
       continue;
@@ -609,6 +718,26 @@ export function buildImportPlan(input: BuildImportPlanInput, options: { dryRun: 
         code: 'TRUNCATED',
         detail: `正文超过 ${IMPORT_KNOWLEDGE_BODY_MAX_CHARS} 字符，已截断`,
       });
+    }
+    if (existingId) {
+      knowledgePagesToUpdate.push({
+        id: existingId,
+        pageType: result.page.pageType,
+        title: result.page.title,
+        tags: result.page.tags,
+        status: result.page.status,
+        body,
+        sourceIds: result.page.sourceIds,
+      });
+      items.push({
+        type: 'knowledge_page',
+        action: 'update',
+        source: file.relPath,
+        target,
+        detail: `${result.page.pageType} · ${result.page.title}`,
+      });
+      summary.knowledgePagesUpdated += 1;
+      continue;
     }
     knowledgePages.push({ ...result.page, body, sourceKey });
     items.push({
@@ -654,7 +783,16 @@ export function buildImportPlan(input: BuildImportPlanInput, options: { dryRun: 
     itemsTruncated: items.length > IMPORT_REPORT_ITEMS_MAX,
   };
 
-  return { documents, dailyNotes, knowledgePages, userProfile, report };
+  return {
+    documents,
+    documentsToUpdate,
+    documentsToDelete,
+    dailyNotes,
+    knowledgePages,
+    knowledgePagesToUpdate,
+    userProfile,
+    report,
+  };
 }
 
 // ---------- 导出（DB → Markdown） ----------

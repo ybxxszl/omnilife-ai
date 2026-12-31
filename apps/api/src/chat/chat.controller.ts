@@ -36,6 +36,18 @@ export class ChatController {
     return this.chat.createConversation(requireWorkspace(req).id, body);
   }
 
+  /** 导出全部会话（D-062）：需登录、按当前空间隔离；声明在 `:id` 路由之前避免被吞掉。 */
+  @Get('conversations/export')
+  exportAll(@Req() req: AppRequest): Promise<unknown> {
+    return this.chat.exportAllConversations(requireWorkspace(req).id);
+  }
+
+  /** 导出单个会话为 Markdown（D-062）：不存在或他空间 404。 */
+  @Get('conversations/:id/export')
+  exportOne(@Req() req: AppRequest, @Param('id') id: string): Promise<unknown> {
+    return this.chat.exportConversation(requireWorkspace(req).id, id);
+  }
+
   @Get('conversations/:id')
   detail(@Req() req: AppRequest, @Param('id') id: string): Promise<unknown> {
     return this.chat.getConversation(requireWorkspace(req).id, id);

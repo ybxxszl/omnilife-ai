@@ -679,7 +679,7 @@ async function main() {
   assert.ok(memoryHtml.includes('role="dialog"') && memoryHtml.includes('aria-modal="true"'));
   assert.ok(memoryHtml.includes('aria-labelledby="memory-drawer-title"'), '记忆管理抽屉应由标题命名');
   assert.ok(memoryHtml.includes('aria-label="关闭记忆管理"'), '关闭按钮应有可读名称');
-  for (const label of ['记忆条目', '记忆文档', '每日日记', '知识库', '导入导出']) {
+  for (const label of ['记忆条目', '记忆文档', '每日日记', '知识库', '用户画像', '导入导出']) {
     assert.ok(memoryHtml.includes(label), `/memory 应包含标签页「${label}」`);
   }
   assert.equal(memoryHtml.includes('id="chat-drawer"'), false, '/memory 不应展开对话抽屉');
@@ -737,6 +737,46 @@ async function main() {
   assert.equal(res.status, 204);
   res = await fetch(`${webOrigin}/api/memory/knowledge-pages`, { headers: { cookie } });
   assert.deepEqual((await res.json()).pages, []);
+
+  // 用户画像 API（D-062）：未登录 401、读取、保存、非法 400、清空与恢复
+  res = await fetch(`${webOrigin}/api/memory/profile`);
+  assert.equal(res.status, 401);
+  res = await fetch(`${webOrigin}/api/memory/profile`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const profileInitial = await res.json();
+  assert.equal(typeof profileInitial.profile.content, 'string');
+  res = await fetch(`${webOrigin}/api/memory/profile`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '  E2E 用户画像\n\n- 喜欢手冲咖啡  ' }),
+  });
+  assert.equal(res.status, 200);
+  const profileSaved = await res.json();
+  assert.equal(profileSaved.profile.content, 'E2E 用户画像\n\n- 喜欢手冲咖啡');
+  assert.ok(!Number.isNaN(Date.parse(profileSaved.profile.updatedAt)));
+  res = await fetch(`${webOrigin}/api/memory/profile`, { headers: { cookie } });
+  assert.equal((await res.json()).profile.content, 'E2E 用户画像\n\n- 喜欢手冲咖啡');
+  res = await fetch(`${webOrigin}/api/memory/profile`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: 123 }),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, 'VALIDATION_ERROR');
+  res = await fetch(`${webOrigin}/api/memory/profile`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '' }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).profile.content, '');
+  // 恢复初始画像，避免影响后续对话上下文断言
+  res = await fetch(`${webOrigin}/api/memory/profile`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: profileInitial.profile.content }),
+  });
+  assert.equal(res.status, 200);
 
   // 5.1d 技能 API 与上下文（经同源 rewrite）：未登录 401、创建/列表/详情/更新、导入、对话注入、删除
   res = await fetch(`${webOrigin}/api/skills`);
@@ -833,6 +873,39 @@ async function main() {
     const importedList = (await res.json()).skills;
     assert.equal(importedList.length, 1);
     assert.equal(importedList[0].sourceKey, 'import:openclaw:skills/imported-e2e/SKILL.md');
+    assert.equal(importedList[0].name, '导入技能');
+    // 覆盖更新（D-062）：overwrite 非布尔 400；源文件更新后 overwrite=true 覆盖名称/描述/正文并保留 slug
+    res = await fetch(`${webOrigin}/api/skills/import/dry-run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+      body: JSON.stringify({ sourceDir: skillFixture, overwrite: 'yes' }),
+    });
+    assert.equal(res.status, 400);
+    fs.writeFileSync(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: 导入技能（更新）\ndescription: 覆盖更新后的描述\n---\n\n更新后的正文\n',
+      'utf8',
+    );
+    res = await fetch(`${webOrigin}/api/skills/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+      body: JSON.stringify({ sourceDir: skillFixture, overwrite: true }),
+    });
+    assert.equal(res.status, 200);
+    const overwriteReport = await res.json();
+    assert.equal(overwriteReport.summary.skillsCreated, 0);
+    assert.equal(overwriteReport.summary.skillsUpdated, 1);
+    assert.equal(overwriteReport.summary.skillsSkipped, 0);
+    assert.equal(overwriteReport.items.find((item) => item.action === 'update')?.type, 'skill');
+    res = await fetch(`${webOrigin}/api/skills?q=imported-e2e`, { headers: { cookie } });
+    const updatedImported = (await res.json()).skills;
+    assert.equal(updatedImported.length, 1);
+    assert.equal(updatedImported[0].id, importedList[0].id);
+    assert.equal(updatedImported[0].slug, importedList[0].slug);
+    assert.equal(updatedImported[0].name, '导入技能（更新）');
+    assert.equal(updatedImported[0].description, '覆盖更新后的描述');
+    res = await fetch(`${webOrigin}/api/skills/${importedList[0].id}`, { headers: { cookie } });
+    assert.equal((await res.json()).skill.content, '更新后的正文');
     res = await fetch(`${webOrigin}/api/skills/${importedList[0].id}`, {
       method: 'DELETE',
       headers: { cookie, origin: webOrigin },
@@ -866,7 +939,7 @@ async function main() {
   });
   await waitFor(`${apiOrigin}/api/health`, 20_000, '工具 API');
 
-  // 工具清单：未登录 401；登录返回 enabled 与 5 个内置工具（3 只读 + 2 写入），不泄露模型配置
+  // 工具清单：未登录 401；登录返回 enabled 与 7 个内置工具（3 只读 + 4 写入），不泄露模型配置
   res = await fetch(`${webOrigin}/api/tools`);
   assert.equal(res.status, 401);
   res = await fetch(`${webOrigin}/api/tools`, { headers: { cookie } });
@@ -877,13 +950,23 @@ async function main() {
   assert.equal(toolsBody.mcpEnabled, true);
   assert.deepEqual(
     toolsBody.tools.map((tool) => tool.name),
-    ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
+    [
+      'read_skill',
+      'search_memory',
+      'get_current_time',
+      'save_memory',
+      'append_daily_note',
+      'save_shared_memory',
+      'save_knowledge_page',
+    ],
   );
   assert.deepEqual(
     toolsBody.tools.map((tool) => tool.kind),
-    ['read', 'read', 'read', 'write', 'write'],
+    ['read', 'read', 'read', 'write', 'write', 'write', 'write'],
   );
   assert.ok(toolsBody.tools.find((tool) => tool.name === 'save_memory').description.includes('需要用户确认'));
+  assert.ok(toolsBody.tools.find((tool) => tool.name === 'save_shared_memory').description.includes('需要用户确认'));
+  assert.ok(toolsBody.tools.find((tool) => tool.name === 'save_knowledge_page').description.includes('需要用户确认'));
   assert.equal(toolsText.includes(MODEL_API_KEY), false);
   assert.equal(toolsText.includes(fakeUpstream.baseUrl), false);
 
@@ -1122,6 +1205,72 @@ async function main() {
   assert.equal(res.status, 200);
   assert.equal((await res.json()).entries.length, savedEntryCount);
 
+  // 工具调用历史回放（D-062）：会话详情助手消息附 toolCalls、用户消息无；导出含工具回放
+  res = await fetch(`${webOrigin}/api/conversations/${conversation.id}`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const detailWithTools = await res.json();
+  const assistantWithTools = detailWithTools.messages.filter(
+    (message) => message.role === 'assistant' && Array.isArray(message.toolCalls) && message.toolCalls.length > 0,
+  );
+  assert.ok(
+    detailWithTools.messages
+      .filter((message) => message.role === 'user')
+      .every((message) => message.toolCalls === undefined),
+    '用户消息不应带 toolCalls',
+  );
+  const readRecord = assistantWithTools
+    .flatMap((message) => message.toolCalls)
+    .find((call) => call.id === 'call_e2e_1');
+  assert.ok(readRecord, '应回放只读工具调用记录');
+  assert.equal(readRecord.name, 'get_current_time');
+  assert.equal(readRecord.kind, 'read');
+  assert.equal(readRecord.status, 'done');
+  assert.equal(readRecord.arguments, '{}');
+  assert.ok(readRecord.summary.startsWith('当前时间 '));
+  const saveRecords = assistantWithTools
+    .flatMap((message) => message.toolCalls)
+    .filter((call) => call.id === 'call_e2e_save');
+  assert.equal(saveRecords.length, 2, '允许与拒绝各应有一条工具调用记录');
+  assert.equal(saveRecords[0].kind, 'write');
+  assert.equal(saveRecords[0].status, 'done');
+  assert.equal(saveRecords[0].summary, '已保存记忆');
+  assert.equal(saveRecords[1].kind, 'write');
+  assert.equal(saveRecords[1].status, 'denied');
+  assert.equal(saveRecords[1].summary, '用户拒绝');
+  assert.equal(JSON.stringify(detailWithTools).includes(MODEL_API_KEY), false);
+
+  res = await fetch(`${webOrigin}/api/conversations/${conversation.id}/export`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const singleExportText = await res.text();
+  const singleExport = JSON.parse(singleExportText);
+  assert.equal(singleExport.conversation.id, conversation.id);
+  assert.ok(singleExport.filename.endsWith(`-${conversation.id.slice(0, 8)}.md`));
+  for (const expected of [
+    '- [已完成] get_current_time（只读）：当前时间',
+    '- [已完成] save_memory（写入）：已保存记忆',
+    '- [已拒绝] save_memory（写入）：用户拒绝',
+    '### 工具调用',
+  ]) {
+    assert.ok(singleExport.markdown.includes(expected), `单会话导出缺少：${expected}`);
+  }
+  assert.equal(singleExportText.includes(MODEL_API_KEY), false);
+  assert.equal(singleExport.markdown.includes('允许'), false);
+  assert.equal(singleExport.markdown.includes('拒绝执行'), false);
+  res = await fetch(`${webOrigin}/api/conversations/export`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const allExportText = await res.text();
+  const allExport = JSON.parse(allExportText);
+  assert.ok(allExport.summary.conversations >= 1);
+  assert.ok(allExport.summary.messages >= 1);
+  const ownExportFile = allExport.files.find((file) => file.path.includes(conversation.id.slice(0, 8)));
+  assert.ok(ownExportFile, '全部会话导出应包含当前会话文件');
+  assert.ok(ownExportFile.content.includes('- [已拒绝] save_memory（写入）：用户拒绝'));
+  assert.equal(allExportText.includes(MODEL_API_KEY), false);
+  res = await fetch(`${webOrigin}/api/conversations/00000000-0000-0000-0000-000000000000/export`, {
+    headers: { cookie },
+  });
+  assert.equal(res.status, 404);
+
   // MCP 外部工具（D-060）：配置服务 → 探测工具 → 允许 → 确认后调用远程工具；令牌只写不读
   res = await fetch(`${webOrigin}/api/mcp-servers`, { headers: { cookie } });
   assert.equal(res.status, 200);
@@ -1327,7 +1476,15 @@ async function main() {
   assert.equal(registeredBody.mcpEnabled, true);
   assert.deepEqual(
     registeredBody.tools.map((tool) => tool.name),
-    ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
+    [
+      'read_skill',
+      'search_memory',
+      'get_current_time',
+      'save_memory',
+      'append_daily_note',
+      'save_shared_memory',
+      'save_knowledge_page',
+    ],
   );
 
   // 清理：停用测试助手（保留记录，不硬删除）

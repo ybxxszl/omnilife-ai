@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
 
 import { requireWorkspace } from '../auth/require-workspace';
 import { AppRequest } from '../types';
@@ -91,5 +91,18 @@ export class MemoryController {
   @HttpCode(204)
   async deleteKnowledgePage(@Req() req: AppRequest, @Param('id') id: string): Promise<void> {
     await this.memory.deleteKnowledgePage(requireWorkspace(req).id, id);
+  }
+
+  // ---------- 用户画像（D-062） ----------
+
+  @Get('profile')
+  getUserProfile(@Req() req: AppRequest): Promise<unknown> {
+    return this.memory.getUserProfile(requireWorkspace(req).id);
+  }
+
+  /** 更新用户画像：需登录、按空间隔离、写接口经全局 Origin 守卫。 */
+  @Put('profile')
+  updateUserProfile(@Req() req: AppRequest, @Body() body: unknown): Promise<unknown> {
+    return this.memory.updateUserProfile(requireWorkspace(req).id, body);
   }
 }

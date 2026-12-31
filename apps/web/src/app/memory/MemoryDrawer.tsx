@@ -9,12 +9,14 @@ import { DocumentsPanel } from './DocumentsPanel';
 import { EntriesPanel } from './EntriesPanel';
 import { ImportExportPanel } from './ImportExportPanel';
 import { KnowledgePanel } from './KnowledgePanel';
+import { ProfilePanel } from './ProfilePanel';
 
 const TABS = [
   { key: 'entries', label: '记忆条目' },
   { key: 'documents', label: '记忆文档' },
   { key: 'daily', label: '每日日记' },
   { key: 'knowledge', label: '知识库' },
+  { key: 'profile', label: '用户画像' },
   { key: 'io', label: '导入导出' },
 ] as const;
 
@@ -118,7 +120,7 @@ export function MemoryDrawer({ agents, onClose }: MemoryDrawerProps) {
           <div className="drawer-head-title">
             <p className="overline">OmniLife AI</p>
             <h2 id="memory-drawer-title">记忆管理</h2>
-            <p className="memory-subtitle">条目、文档、日记、知识库与导入导出，都在这里安静地收着。</p>
+            <p className="memory-subtitle">条目、文档、日记、知识库、用户画像与导入导出，都在这里安静地收着。</p>
           </div>
           <button
             ref={closeBtnRef}
@@ -166,6 +168,7 @@ export function MemoryDrawer({ agents, onClose }: MemoryDrawerProps) {
           {activeTab === 'documents' ? <DocumentsPanel agents={agents} /> : null}
           {activeTab === 'daily' ? <DailyNotesPanel agents={agents} /> : null}
           {activeTab === 'knowledge' ? <KnowledgePanel /> : null}
+          {activeTab === 'profile' ? <ProfilePanel /> : null}
           {activeTab === 'io' ? <ImportExportPanel /> : null}
         </div>
       </aside>
