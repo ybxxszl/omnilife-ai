@@ -4,6 +4,7 @@
 // 生成锁为 Conversation.generatingAt（D-039）；登录节流状态存 LoginThrottle 表（D-039，多实例共享数据库时互通）。
 // 助手运行时（D-044 / D-045 / D-051）：Agent、UserProfile（REQ-20261230-agent-persona）；记忆文档/条目/日记/知识库页面（REQ-20261230-memory-context）。
 // 后台任务（D-054）：Job、JobRun（REQ-20261230-memory-autofill）。
+// 技能（D-057）：Skill（REQ-20261231-skills）。
 
 generator client {
   provider = "prisma-client-js"
@@ -29,6 +30,7 @@ model Workspace {
   knowledgePages  KnowledgePage[]
   jobs            Job[]
   jobRuns         JobRun[]
+  skills          Skill[]
 }
 
 /// 助手（D-044 / D-046）：空间内数据实体，人格分段存储；会话归属助手且创建后不可变
@@ -53,6 +55,7 @@ model Agent {
   memoryDocuments MemoryDocument[]
   memoryEntries   MemoryEntry[]
   dailyNotes      DailyNote[]
+  skills          Skill[]
 
   @@unique([workspaceId, slug])
   @@index([workspaceId, sortOrder])
@@ -246,6 +249,30 @@ model KnowledgePage {
 
   @@unique([workspaceId, sourceKey])
   @@index([workspaceId, pageType])
+}
+
+/// 技能（D-057）：按需加载的工作流说明；agentId 为空表示全局，sourceKey 为导入幂等键
+/// 同空间同范围 slug 唯一由迁移中的部分唯一索引保证（全局与按助手各一条）
+model Skill {
+  id          String   @id @default(uuid())
+  workspaceId String
+  agentId     String?
+  slug        String
+  name        String
+  description String
+  content     String
+  /// 附件相对路径清单（不存附件内容）
+  attachments String[] @default([])
+  enabled     Boolean  @default(true)
+  sourceKey   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agent     Agent?    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, sourceKey])
+  @@index([workspaceId, agentId, enabled])
 }
 
 /// 后台任务类型（D-054）：对话记忆提炼（事件驱动）、每日记忆自动填充（定时）

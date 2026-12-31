@@ -8,6 +8,7 @@ import { ErrorCodes, internalError, modelNotConfigured, notFound, validationErro
 import { AiGateway } from '../gateway/ai-gateway';
 import { JobsService } from '../jobs/jobs.service';
 import { PrismaService } from '../prisma.service';
+import { SkillsService } from '../skills/skills.service';
 import { APP_CONFIG } from '../tokens';
 import { trimHistoryToBudget } from './context-budget';
 import {
@@ -88,6 +89,7 @@ export class ChatService {
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly memory: MemoryService,
+    private readonly skills: SkillsService,
     private readonly gateway: AiGateway,
     private readonly jobs: JobsService,
   ) {}
@@ -241,16 +243,22 @@ export class ChatService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { role: true, content: true },
       });
-      // 上下文由服务端装配（REQ-20261230-agent-persona / REQ-20261230-memory-context）：
+      // 上下文由服务端装配（REQ-20261230-agent-persona / REQ-20261230-memory-context / REQ-20261231-skills）：
       // 系统消息置于历史消息之前；记忆按「当前助手私有 + 共享」检索并带来源标注注入；
-      // 历史消息按字符预算从旧到新裁剪，当前用户消息始终保留（D-052）
-      const [profile, memorySection] = await Promise.all([
+      // 技能按「全局 + 当前助手启用」注入目录并按用户消息关键词加载正文；历史消息按字符预算从旧到新裁剪，当前用户消息始终保留（D-052）
+      const [profile, memorySection, skillsSection] = await Promise.all([
         this.prisma.userProfile.findUnique({ where: { workspaceId } }),
         this.memory.buildMemoryContext({
           workspaceId,
           agentId: conversation.agentId,
           query: content,
           budgetChars: this.config.contextMemoryBudgetChars,
+        }),
+        this.skills.buildSkillsContext({
+          workspaceId,
+          agentId: conversation.agentId,
+          query: content,
+          budgetChars: this.config.contextSkillsBudgetChars,
         }),
       ]);
       const { messages: budgetedHistory, omitted } = trimHistoryToBudget(
@@ -261,6 +269,7 @@ export class ChatService {
         agent: conversation.agent,
         profile: profile?.content ?? '',
         memory: memorySection,
+        skills: skillsSection,
         omittedMessages: omitted,
       });
 

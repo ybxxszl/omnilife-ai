@@ -210,6 +210,15 @@ test('进程级启动失败：MEMORY_* 非法时非零退出且只报变量名',
   }
 });
 
+test('进程级启动失败：CONTEXT_SKILLS_BUDGET_CHARS 非法时非零退出且只报变量名', () => {
+  for (const raw of ['-1', '1.5', 'abc', '500001']) {
+    const bad = runMain({ CONTEXT_SKILLS_BUDGET_CHARS: raw });
+    assert.equal(bad.status, 1, raw);
+    assert.match(bad.output, /CONTEXT_SKILLS_BUDGET_CHARS/, raw);
+    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
+});
+
 test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {
   await resetDatabase();
 

@@ -23,6 +23,10 @@ import { MemoryIoController } from './memory/memory-io.controller';
 import { MemoryIoService } from './memory/memory-io.service';
 import { MemoryService } from './memory/memory.service';
 import { PrismaService } from './prisma.service';
+import { SkillsController } from './skills/skills.controller';
+import { SkillsIoController } from './skills/skills-io.controller';
+import { SkillsIoService } from './skills/skills-io.service';
+import { SkillsService } from './skills/skills.service';
 import { APP_CONFIG, DUMMY_HASH, LOGIN_RATE_LIMITER, PASSWORD_HASHER } from './tokens';
 import { WorkspaceController } from './workspace.controller';
 
@@ -46,6 +50,8 @@ export class AppModule {
         AgentController,
         MemoryController,
         MemoryIoController,
+        SkillsController,
+        SkillsIoController,
         JobsController,
       ],
       providers: [
@@ -69,6 +75,8 @@ export class AppModule {
         AgentService,
         MemoryService,
         MemoryIoService,
+        SkillsService,
+        SkillsIoService,
         JobsService,
         JobsSchedulerService,
         OriginGuard,

@@ -39,7 +39,7 @@ function asRecord(body: unknown): Record<string, unknown> {
 }
 
 /** 校验导入源目录参数：必须是服务器本机绝对路径，不接受控制字符与超长值。 */
-function parseSourceDir(body: unknown): string {
+export function parseImportSourceDir(body: unknown): string {
   const payload = asRecord(body);
   const raw = payload.sourceDir;
   if (typeof raw !== 'string') throw validationError();
@@ -65,7 +65,7 @@ export class MemoryIoService {
   }
 
   private async runImport(workspaceId: string, body: unknown, dryRun: boolean): Promise<ImportReport> {
-    const sourceDir = parseSourceDir(body);
+    const sourceDir = parseImportSourceDir(body);
     const stat = await fs.stat(sourceDir).catch(() => null);
     if (!stat || !stat.isDirectory()) throw validationError();
     const realRoot = await fs.realpath(sourceDir).catch(() => null);

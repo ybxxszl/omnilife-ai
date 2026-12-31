@@ -8,9 +8,10 @@ export interface AppConfig {
   trustProxy: boolean;
   loginRateLimitMax: number;
   loginRateLimitWindowSec: number;
-  /** 上下文预算（D-052）：记忆分区与历史消息的字符预算；0 表示关闭记忆注入 / 仅保留最新一条消息。 */
+  /** 上下文预算（D-052 / D-057）：记忆分区、历史消息与技能分区的字符预算；0 表示关闭记忆注入 / 仅保留最新一条消息 / 关闭技能注入。 */
   contextMemoryBudgetChars: number;
   contextHistoryBudgetChars: number;
+  contextSkillsBudgetChars: number;
   /** 后台任务（D-054）：对话记忆提炼与每日自动填充开关（默认关闭），自动填充小时按 Asia/Shanghai（0–23，默认 1）。 */
   memoryAutoExtractEnabled: boolean;
   memoryAutofillEnabled: boolean;
@@ -30,6 +31,7 @@ const DEFAULT_LOGIN_RATE_LIMIT_MAX = '10';
 const DEFAULT_LOGIN_RATE_LIMIT_WINDOW_SEC = '900';
 const DEFAULT_CONTEXT_MEMORY_BUDGET_CHARS = '4000';
 const DEFAULT_CONTEXT_HISTORY_BUDGET_CHARS = '12000';
+const DEFAULT_CONTEXT_SKILLS_BUDGET_CHARS = '8000';
 const CONTEXT_BUDGET_MAX = 500000;
 const DEFAULT_MEMORY_AUTO_EXTRACT_ENABLED = 'false';
 const DEFAULT_MEMORY_AUTOFILL_ENABLED = 'false';
@@ -125,6 +127,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     contextHistoryBudgetChars: parseNonNegativeInt(
       'CONTEXT_HISTORY_BUDGET_CHARS',
       env.CONTEXT_HISTORY_BUDGET_CHARS ?? DEFAULT_CONTEXT_HISTORY_BUDGET_CHARS,
+      CONTEXT_BUDGET_MAX,
+    ),
+    contextSkillsBudgetChars: parseNonNegativeInt(
+      'CONTEXT_SKILLS_BUDGET_CHARS',
+      env.CONTEXT_SKILLS_BUDGET_CHARS ?? DEFAULT_CONTEXT_SKILLS_BUDGET_CHARS,
       CONTEXT_BUDGET_MAX,
     ),
     memoryAutoExtractEnabled: parseBoolean(

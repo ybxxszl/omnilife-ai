@@ -142,6 +142,18 @@ export function parseFrontmatter(text: string): ParsedFrontmatter | null {
       } else if (typeof existing === 'string' && existing === '' && item.length > 0) {
         data[currentKey] = [item];
       }
+      continue;
+    }
+    // 缩进续行（YAML 折叠纯量）：如 `description:\n  Use this skill ...` 拼成一行
+    const contMatch = /^\s+(\S.*)$/.exec(line);
+    if (contMatch && currentKey && !contMatch[1].startsWith('#')) {
+      const text = unquote(contMatch[1]);
+      const existing = data[currentKey];
+      if (Array.isArray(existing) && existing.length === 0) {
+        data[currentKey] = text;
+      } else if (typeof existing === 'string' && text.length > 0) {
+        data[currentKey] = existing ? `${existing} ${text}` : text;
+      }
     }
   }
   // 后面没有列表项的多行键按空串处理

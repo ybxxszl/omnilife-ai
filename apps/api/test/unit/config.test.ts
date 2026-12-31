@@ -14,7 +14,7 @@ const MODEL_ENV = {
   MODEL_NAME: ' gpt-4o-mini ',
 } as NodeJS.ProcessEnv;
 
-test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 10 次/900 秒、上下文预算 4000/12000', () => {
+test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 10 次/900 秒、上下文预算 4000/12000/8000', () => {
   const config = loadConfig({ ...baseEnv });
   assert.equal(config.apiPort, 3001);
   assert.equal(config.cookieSecure, true);
@@ -23,6 +23,7 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.loginRateLimitWindowSec, 900);
   assert.equal(config.contextMemoryBudgetChars, 4000);
   assert.equal(config.contextHistoryBudgetChars, 12000);
+  assert.equal(config.contextSkillsBudgetChars, 8000);
   assert.equal(config.appOrigin, 'http://localhost:3000');
   assert.equal(config.modelSettings, null);
   assert.equal(config.memoryAutoExtractEnabled, false);
@@ -35,14 +36,18 @@ test('上下文预算变量：接受 0 到 500000 的整数，非法值启动失
     ...baseEnv,
     CONTEXT_MEMORY_BUDGET_CHARS: '0',
     CONTEXT_HISTORY_BUDGET_CHARS: '20000',
+    CONTEXT_SKILLS_BUDGET_CHARS: '0',
   });
   assert.equal(config.contextMemoryBudgetChars, 0);
   assert.equal(config.contextHistoryBudgetChars, 20000);
+  assert.equal(config.contextSkillsBudgetChars, 0);
   assert.equal(loadConfig({ ...baseEnv, CONTEXT_MEMORY_BUDGET_CHARS: '500000' }).contextMemoryBudgetChars, 500000);
+  assert.equal(loadConfig({ ...baseEnv, CONTEXT_SKILLS_BUDGET_CHARS: '500000' }).contextSkillsBudgetChars, 500000);
 
   for (const raw of ['-1', '1.5', 'abc', '500001', '']) {
     assert.throws(() => loadConfig({ ...baseEnv, CONTEXT_MEMORY_BUDGET_CHARS: raw }), /CONTEXT_MEMORY_BUDGET_CHARS/);
     assert.throws(() => loadConfig({ ...baseEnv, CONTEXT_HISTORY_BUDGET_CHARS: raw }), /CONTEXT_HISTORY_BUDGET_CHARS/);
+    assert.throws(() => loadConfig({ ...baseEnv, CONTEXT_SKILLS_BUDGET_CHARS: raw }), /CONTEXT_SKILLS_BUDGET_CHARS/);
   }
 });
 
