@@ -29,6 +29,7 @@ import { SkillsIoService } from './skills/skills-io.service';
 import { SkillsService } from './skills/skills.service';
 import { APP_CONFIG, DUMMY_HASH, LOGIN_RATE_LIMITER, PASSWORD_HASHER } from './tokens';
 import { ToolsController } from './tools/tools.controller';
+import { ToolConfirmationsService } from './tools/tool-confirmations.service';
 import { ToolsService } from './tools/tools.service';
 import { WorkspaceController } from './workspace.controller';
 
@@ -81,6 +82,7 @@ export class AppModule {
         SkillsService,
         SkillsIoService,
         ToolsService,
+        ToolConfirmationsService,
         JobsService,
         JobsSchedulerService,
         OriginGuard,

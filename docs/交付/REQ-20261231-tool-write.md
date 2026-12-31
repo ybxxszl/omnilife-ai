@@ -1,6 +1,6 @@
 # REQ-20261231-tool-write P4 第二批：写入工具与用户确认交互
 
-状态：draft
+状态：done
 类型：REQ
 日期：2026-12-31
 流程级别：A 级完整版（新增 ToolConfirmation 表与迁移、MemoryEntrySource 新增 tool、新 SSE 事件 tool_confirmation、新确认 API 与前端确认操作）
@@ -32,14 +32,14 @@
 
 ## 验收场景
 
-- [ ] 场景 1（写入工具注册与默认拒绝）：`GET /api/tools` 列出 5 个内置工具（3 个只读 + `save_memory`、`append_daily_note` 两个写入）；默认策略与仅允许只读的助手不向上游发送写入工具，模型强行调用写入工具时返回不可用且不产生 `tool_confirmation`、不写库。
-- [ ] 场景 2（确认允许后写入）：策略显式允许 `save_memory` 后，模型调用 `save_memory` 时 SSE 先产出 `tool_confirmation` 并挂起；POST 确认 `approve` 返回 200 `approved` 后继续产出 `tool_call`、`tool_result`（`ok:true`）、后续 `delta` 与 `done`；数据库新增当前助手私有记忆条目（`source=tool`、`privacyTier=private`、`status=active`、内容与类型符合参数）；仅最终 assistant 文本落库，上游第二轮请求含 `role=tool` 结果。
-- [ ] 场景 3（拒绝不执行）：POST 确认 `deny` 后不产出 `tool_call`、不执行工具、不写库；SSE 产出 `tool_result`（`ok:false`、`summary='用户拒绝'`、`reason='denied'`），上游第二轮请求含拒绝说明，模型继续生成最终文本并正常 `done`。
-- [ ] 场景 4（确认超时）：超过 `TOOL_CONFIRMATION_TTL_SEC` 未确认时自动过期并继续生成（`tool_result` `ok:false`、`summary='确认超时'`、`reason='timeout'`），不执行工具、不写库；超时后再确认返回当前状态 `expired` 且不改变记录。
-- [ ] 场景 5（中止与并发）：等待确认期间客户端中止时停止等待、把待确认记录置为 `cancelled`、不执行工具、不保存空回复并释放生成锁；确认 API 非法 body 400、不存在或他空间/他会话 404、未登录 401、非法 Origin 403；重复确认幂等返回当前状态，不覆盖已有决定。
-- [ ] 场景 6（追加日记）：策略允许 `append_daily_note` 并确认允许后，向当前助手今天的日记追加带 `### HH:mm` 的段落；再次调用继续追加而非覆盖；参数非法（空内容/超长）返回参数不合法工具结果且不写库。
-- [ ] 场景 7（前端确认交互）：对话抽屉在写入工具调用时展示「等待确认：工具名」、写入内容预览与「允许」「拒绝」按钮；点击允许后状态变为「正在调用工具」再变为「已完成」，点击拒绝后变为「已拒绝」；流式结束清除工具状态，不破坏既有抽屉交互与浏览器 E2E。
-- [ ] 场景 8（配置与上下文边界）：`TOOL_CONFIRMATION_TTL_SEC` 默认 120、非法值启动失败只报变量名；`# 工具` 分区列出写入工具（仅在助手策略允许时）且说明工具结果是参考数据；写入工具说明与描述包含需确认语义；不泄露模型 Key 与内部错误细节。
+- [x] 场景 1（写入工具注册与默认拒绝）：`GET /api/tools` 列出 5 个内置工具（3 个只读 + `save_memory`、`append_daily_note` 两个写入）；默认策略与仅允许只读的助手不向上游发送写入工具，模型强行调用写入工具时返回不可用且不产生 `tool_confirmation`、不写库。
+- [x] 场景 2（确认允许后写入）：策略显式允许 `save_memory` 后，模型调用 `save_memory` 时 SSE 先产出 `tool_confirmation` 并挂起；POST 确认 `approve` 返回 200 `approved` 后继续产出 `tool_call`、`tool_result`（`ok:true`）、后续 `delta` 与 `done`；数据库新增当前助手私有记忆条目（`source=tool`、`privacyTier=private`、`status=active`、内容与类型符合参数）；仅最终 assistant 文本落库，上游第二轮请求含 `role=tool` 结果。
+- [x] 场景 3（拒绝不执行）：POST 确认 `deny` 后不产出 `tool_call`、不执行工具、不写库；SSE 产出 `tool_result`（`ok:false`、`summary='用户拒绝'`、`reason='denied'`），上游第二轮请求含拒绝说明，模型继续生成最终文本并正常 `done`。
+- [x] 场景 4（确认超时）：超过 `TOOL_CONFIRMATION_TTL_SEC` 未确认时自动过期并继续生成（`tool_result` `ok:false`、`summary='确认超时'`、`reason='timeout'`），不执行工具、不写库；超时后再确认返回当前状态 `expired` 且不改变记录。
+- [x] 场景 5（中止与并发）：等待确认期间客户端中止时停止等待、把待确认记录置为 `cancelled`、不执行工具、不保存空回复并释放生成锁；确认 API 非法 body 400、不存在或他空间/他会话 404、未登录 401、非法 Origin 403；重复确认幂等返回当前状态，不覆盖已有决定。
+- [x] 场景 6（追加日记）：策略允许 `append_daily_note` 并确认允许后，向当前助手今天的日记追加带 `### HH:mm` 的段落；再次调用继续追加而非覆盖；参数非法（空内容/超长）返回参数不合法工具结果且不写库。
+- [x] 场景 7（前端确认交互）：对话抽屉在写入工具调用时展示「等待确认：工具名」、写入内容预览与「允许」「拒绝」按钮；点击允许后状态变为「正在调用工具」再变为「已完成」，点击拒绝后变为「已拒绝」；流式结束清除工具状态，不破坏既有抽屉交互与浏览器 E2E。
+- [x] 场景 8（配置与上下文边界）：`TOOL_CONFIRMATION_TTL_SEC` 默认 120、非法值启动失败只报变量名；`# 工具` 分区列出写入工具（仅在助手策略允许时）且说明工具结果是参考数据；写入工具说明与描述包含需确认语义；不泄露模型 Key 与内部错误细节。
 
 ## 设计增量
 
@@ -54,25 +54,25 @@
 
 | 问题 | 默认建议 | 依据 | 用户答复 |
 | --- | --- | --- | --- |
-| 写入工具范围 | 内置两个低副作用写入工具：`save_memory`（当前助手私有记忆条目）与 `append_daily_note`（当前助手今日日记）；共享记忆与知识库页面写入放后续 | 先跑通确认边界；写入只影响当前助手私有数据，风险低、可回滚（删除条目/日记只增） | 待确认 |
-| 确认机制形态 | 新增 `ToolConfirmation` 表持久化待确认记录，流式端轮询等待决定；确认经 `POST /api/conversations/:id/tool-confirmations/:confirmationId` 提交；等待超时默认 120 秒（`TOOL_CONFIRMATION_TTL_SEC` 可配 1–600） | DB 单一事实源（D-045）、多实例共享数据库时确认不丢；轮询实现简单且可测试；超时避免流长期挂起 | 待确认 |
-| 拒绝与超时语义 | 拒绝/超时均不执行工具、不产出 `tool_call`，以 `tool_result`（`ok:false`、`reason`）告知模型并继续生成最终回复；确认开始后不回退备用模型 | 不信任模型输出直接执行（D-043）；明确告知模型避免反复重试；避免重复确认或重复写入 | 待确认 |
-| 前端确认交互 | 在现有工具状态列表内展示「等待确认」、写入内容预览与「允许」「拒绝」按钮；不新增页面，流式结束清除状态 | 复用 P4 第一批工具状态 UI 与抽屉无障碍约束；最小改动可测试 | 待确认 |
+| 写入工具范围 | 内置两个低副作用写入工具：`save_memory`（当前助手私有记忆条目）与 `append_daily_note`（当前助手今日日记）；共享记忆与知识库页面写入放后续 | 先跑通确认边界；写入只影响当前助手私有数据，风险低、可回滚（删除条目/日记只增） | 按默认建议执行（2026-12-31「继续」） |
+| 确认机制形态 | 新增 `ToolConfirmation` 表持久化待确认记录，流式端轮询等待决定；确认经 `POST /api/conversations/:id/tool-confirmations/:confirmationId` 提交；等待超时默认 120 秒（`TOOL_CONFIRMATION_TTL_SEC` 可配 1–600） | DB 单一事实源（D-045）、多实例共享数据库时确认不丢；轮询实现简单且可测试；超时避免流长期挂起 | 按默认建议执行（2026-12-31「继续」） |
+| 拒绝与超时语义 | 拒绝/超时均不执行工具、不产出 `tool_call`，以 `tool_result`（`ok:false`、`reason`）告知模型并继续生成最终回复；确认开始后不回退备用模型 | 不信任模型输出直接执行（D-043）；明确告知模型避免反复重试；避免重复确认或重复写入 | 按默认建议执行（2026-12-31「继续」） |
+| 前端确认交互 | 在现有工具状态列表内展示「等待确认」、写入内容预览与「允许」「拒绝」按钮；不新增页面，流式结束清除状态 | 复用 P4 第一批工具状态 UI 与抽屉无障碍约束；最小改动可测试 | 按默认建议执行（2026-12-31「继续」） |
 
 ## 实现与测试位置
 
-- 代码：待实现。
-- 测试：待实现。
-- 文档更新：待实现。
+- 代码：数据 `apps/api/prisma/schema.prisma`（`ToolConfirmation` 表、`ToolConfirmationStatus`、`MemoryEntrySource.tool`）与迁移 `apps/api/prisma/migrations/20261231020000_tool_write_confirm`；配置 `apps/api/src/config.ts`（`TOOL_CONFIRMATION_TTL_SEC`）与模板 `apps/api/.env.example`、`.env.example`、`docker-compose.yml`；工具域 `apps/api/src/tools/tool-registry.ts`（`save_memory`、`append_daily_note` 定义）、`tools.service.ts`（`executeSaveMemory`、`executeAppendDailyNote`，注入 `MemoryService`）、`tool-confirmations.service.ts`（`create` / `decide` / `waitForDecision` / `markCancelled`，150ms 轮询）；模块注册 `apps/api/src/app.module.ts`；网关确认流 `apps/api/src/gateway/ai-gateway.ts`（`shouldConfirm` / `createConfirmation` / `waitForConfirmation`、`tool_confirmation` 事件、拒绝/超时 `tool_result.reason`）；对话与 API `apps/api/src/chat/chat.service.ts`（`decideToolConfirmation`、写入工具确认回调）、`apps/api/src/chat/chat.controller.ts`（SSE `tool_confirmation`、`POST /api/conversations/:id/tool-confirmations/:confirmationId`）；前端 `apps/web/src/app/chat/ChatDrawer.tsx`（`confirming` / `denied` / `expired` 状态、内容预览、允许/拒绝按钮与 `decideTool`）、`apps/web/src/app/globals.css`（`.tool-confirm*` 与状态样式）、`apps/web/src/lib/memory-types.ts`（来源标签 `tool: 工具`）。
+- 测试：单元 `apps/api/test/unit/tool-confirmations.test.ts`（6：创建、决定与幂等、过期、等待与超时、记录不存在、中止置 cancelled）、`tools-service.test.ts`（+2 写入工具校验与写入、默认策略不可用）、`gateway.test.ts`（+6 允许/拒绝/超时/确认后不回退/等待中止/缺回调）、`config.test.ts`（+1 `TOOL_CONFIRMATION_TTL_SEC` 范围）；集成 `apps/api/test/integration/tools.integration.test.ts`（由 11 增至 18：写入场景 1–6 与确认 API 鉴权/校验/隔离/幂等共 7 个新用例）与 `startup.integration.test.ts`（+1 `TOOL_CONFIRMATION_TTL_SEC` 非法启动）；端到端 `apps/web/test/e2e.mjs`（5.1e 工具清单 5 项与写入确认段：允许写入落库、拒绝不落库、第二轮消息断言）与浏览器级 `apps/web/test/browser-e2e.mjs`（8.56 写入工具确认交互：等待确认文案与预览、点击允许完成、点击拒绝进入已拒绝、库内条目核对与清理）。合计 API 单元 226、Web 单元 20、集成 83。
+- 文档更新：技术现状（新增「域十：工具调用与写入确认（P4 第一、二批）」，更新总览目录结构/配置/运行记录/已知缺口/域二/域三/域五/域九/证据等级）、旅程地图（新增 J-013，更新 J-012）、决策台账 D-059、术语表（更新工具、工具策略、工具调用，新增工具确认）、Agent平台设计、总体设计、AI交互模式、隐私与信任设计、错误与降级矩阵、设计系统、交付索引与工作日志。
 
 ## 审查记录
 
-- 需求审查：待审查。
-- 代码审查：待审查。
-- 未运行或跳过的检查及原因：待验证。
+- 需求审查：主会话自审通过（待确认 4 项按默认建议执行，2026-12-31「继续」），验收场景 8 项与批次范围一致；无 P0/P1。
+- 代码审查：主会话逐文件自审 + typecheck/lint/全量门禁，P0/P1 为 0；实现中修复：写入场景 3 第二轮消息断言取 `assistant` 角色（原按固定下标误取 `user`）、`config.test.ts` 非法值断言简化为只匹配变量名（消息不回显取值）。
+- 未运行或跳过的检查及原因：无（全量门禁 11 阶段全部运行并通过）。
 
 ## 验证结果
 
-- 证据等级（实测 / 文档核对 / 待核验）：待验证。
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：待运行。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `92015d6`、骨架（见提交信息含 `REQ-20261231-tool-write`）。
+- 证据等级（实测 / 文档核对 / 待核验）：`实测`（2026-12-31 本机全量门禁 11 阶段 PASS：API 单元 226、Web 单元 20、集成 83、E2E、浏览器 E2E；临时 PostgreSQL 16 测试库 + 本机 Chrome）。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：全量 `gate-20261231T131052211Z.json`（11 阶段 PASS）；回填后快速门禁待回填。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `92015d6`、骨架 `92c1db4`、实现与文档（见提交信息含 `REQ-20261231-tool-write`）、回填（见提交信息含 `REQ-20261231-tool-write`）。

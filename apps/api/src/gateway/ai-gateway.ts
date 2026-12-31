@@ -55,12 +55,22 @@ export interface GatewayToolExecutionOutcome {
 export type GatewayToolChatEvent =
   | { type: 'text'; text: string }
   | { type: 'tool_call'; id: string; name: string; arguments: string }
-  | { type: 'tool_result'; id: string; name: string; ok: boolean; summary: string };
+  | { type: 'tool_result'; id: string; name: string; ok: boolean; summary: string; reason?: 'denied' | 'timeout' }
+  | { type: 'tool_confirmation'; id: string; confirmationId: string; name: string; arguments: string };
+
+export interface GatewayToolConfirmationDecision {
+  approved: boolean;
+  reason?: 'denied' | 'timeout';
+}
 
 export interface GatewayToolChatOptions {
   messages: UpstreamMessage[];
   tools: UpstreamToolSpec[];
   executeTool: (call: GatewayToolCall) => Promise<GatewayToolExecutionOutcome>;
+  /** 写入工具判定（D-059）：返回 true 时先创建确认记录、产出 tool_confirmation 并等待用户决定。 */
+  shouldConfirm?: (call: GatewayToolCall) => boolean;
+  createConfirmation?: (call: GatewayToolCall) => Promise<{ confirmationId: string }>;
+  waitForConfirmation?: (confirmationId: string, call: GatewayToolCall) => Promise<GatewayToolConfirmationDecision>;
   signal?: AbortSignal;
   maxRounds?: number;
   firstByteTimeoutMs?: number;
@@ -112,9 +122,12 @@ export class AiGateway {
   }
 
   /**
-   * 带工具调用循环的流式对话（D-058）：
+   * 带工具调用循环的流式对话（D-058 / D-059）：
    * 每轮调用上游并把文本增量与工具调用事件依次产出；模型返回 tool_calls 时逐个执行工具、
    * 产出 tool_call / tool_result 事件，并把 assistant(tool_calls) 与 role=tool 结果追加到下一轮消息。
+   * 写入工具（shouldConfirm 返回 true）先创建确认记录并产出 tool_confirmation 等待决定：
+   * 允许后才产出 tool_call 并执行；拒绝/超时不产出 tool_call、不执行，仅产出 tool_result(ok=false, reason)
+   * 并以 role=tool 告知模型继续生成。确认开始即视为已产出（此后不回退备用模型）。
    * 最多 maxRounds 轮（默认 5）；超限抛 UpstreamError（调用方保留已生成文本）。
    */
   async *streamChatWithTools(options: GatewayToolChatOptions): AsyncGenerator<GatewayToolChatEvent, void, void> {
@@ -160,11 +173,35 @@ export class AiGateway {
           });
           for (const call of calls) {
             if (options.signal?.aborted) throw new ChatAbortedError();
+            // 确认等待与工具执行均计入「已产出」：此后上游失败不回退，避免重复确认或重复写入（D-059）
             produced = true;
             const name = call.function.name;
             const args = call.function.arguments;
+            const toolCall: GatewayToolCall = { id: call.id, name, arguments: args };
+            if (options.shouldConfirm?.(toolCall)) {
+              if (!options.createConfirmation || !options.waitForConfirmation) {
+                throw new UpstreamError('工具确认服务不可用');
+              }
+              const { confirmationId } = await options.createConfirmation(toolCall);
+              if (options.signal?.aborted) throw new ChatAbortedError();
+              yield { type: 'tool_confirmation', id: call.id, confirmationId, name, arguments: args };
+              const decision = await options.waitForConfirmation(confirmationId, toolCall);
+              if (options.signal?.aborted) throw new ChatAbortedError();
+              if (!decision.approved) {
+                const reason = decision.reason ?? 'denied';
+                const summary = reason === 'timeout' ? '确认超时' : '用户拒绝';
+                // 拒绝/超时不产出 tool_call、不执行工具，仅以工具结果告知模型继续生成
+                yield { type: 'tool_result', id: call.id, name, ok: false, summary, reason };
+                const refusal =
+                  reason === 'timeout'
+                    ? `工具 ${name} 的用户确认已超时，未执行。请向用户说明未执行，不要重复调用该工具。`
+                    : `用户拒绝执行工具 ${name}，未执行。请勿再次调用该工具，直接向用户说明未执行。`;
+                messages.push({ role: 'tool', tool_call_id: call.id, content: refusal });
+                continue;
+              }
+            }
             yield { type: 'tool_call', id: call.id, name, arguments: args };
-            const outcome = await options.executeTool({ id: call.id, name, arguments: args });
+            const outcome = await options.executeTool(toolCall);
             if (options.signal?.aborted) throw new ChatAbortedError();
             yield { type: 'tool_result', id: call.id, name, ok: outcome.ok, summary: outcome.summary };
             messages.push({ role: 'tool', tool_call_id: call.id, content: outcome.content });

@@ -22,22 +22,51 @@ const TOOL_LABELS: Record<string, string> = {
   read_skill: '读取技能',
   search_memory: '检索记忆',
   get_current_time: '获取当前时间',
+  save_memory: '保存记忆',
+  append_daily_note: '追加今日日记',
 };
+
+type ToolStatus = 'confirming' | 'running' | 'done' | 'failed' | 'denied' | 'expired';
 
 interface ToolCallStatus {
   id: string;
   name: string;
-  status: 'running' | 'done' | 'failed';
+  status: ToolStatus;
+  /** 写入工具确认（D-059）：等待确认时的确认记录 id 与提交中标记。 */
+  confirmationId?: string;
+  arguments?: string;
+  submitting?: boolean;
 }
 
 function toolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name;
 }
 
-function toolStatusText(status: ToolCallStatus['status']): string {
+function toolStatusText(status: ToolStatus): string {
+  if (status === 'confirming') return '等待确认';
   if (status === 'running') return '正在调用工具';
   if (status === 'done') return '已完成';
+  if (status === 'denied') return '已拒绝';
+  if (status === 'expired') return '确认超时';
   return '失败';
+}
+
+const TOOL_PREVIEW_MAX = 200;
+
+/** 写入内容预览（D-059）：优先取参数 JSON 的 content 字段，解析失败则原样截断展示。 */
+function toolPreview(argumentsText?: string): string {
+  let text = (argumentsText ?? '').trim();
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const content = (parsed as Record<string, unknown>).content;
+      if (typeof content === 'string') text = content.trim();
+    }
+  } catch {
+    // 非法 JSON 按原文展示
+  }
+  if (text.length === 0) return '（无内容预览）';
+  return text.length > TOOL_PREVIEW_MAX ? `${text.slice(0, TOOL_PREVIEW_MAX)}…` : text;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -439,6 +468,42 @@ export function ChatDrawer({
     await loadDetail(id);
   }
 
+  /** 提交写入工具确认（D-059）：成功后不直接改状态，等待 SSE tool_call / tool_result 推进。 */
+  async function decideTool(confirmationId: string, decision: 'approve' | 'deny'): Promise<void> {
+    if (!activeId) return;
+    setToolCalls((prev) =>
+      prev.map((item) => (item.confirmationId === confirmationId ? { ...item, submitting: true } : item)),
+    );
+    const resetSubmitting = (): void => {
+      setToolCalls((prev) =>
+        prev.map((item) => (item.confirmationId === confirmationId ? { ...item, submitting: false } : item)),
+      );
+    };
+    try {
+      const res = await fetch(
+        `/api/conversations/${encodeURIComponent(activeId)}/tool-confirmations/${encodeURIComponent(confirmationId)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ decision }),
+        },
+      );
+      if (res.status === 401) {
+        redirectToLogin('/chat');
+        return;
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { code?: string };
+        setError(ERROR_TEXT[data.code ?? ''] ?? '提交确认失败，请稍后再试');
+        resetSubmitting();
+      }
+    } catch {
+      setError('网络错误，请稍后再试');
+      resetSubmitting();
+    }
+  }
+
   async function sendMessage(): Promise<void> {
     const content = input.trim();
     // sendingRef 同步加锁：避免 streaming 状态尚未渲染时极快双击发出两次请求
@@ -502,20 +567,42 @@ export function ChatDrawer({
               message.id === localAssistantId ? { ...message, content: message.content + text } : message,
             ),
           );
+        } else if (event === 'tool_confirmation') {
+          const id = typeof data.id === 'string' ? data.id : '';
+          const confirmationId = typeof data.confirmationId === 'string' ? data.confirmationId : '';
+          const name = typeof data.name === 'string' ? data.name : '';
+          const args = typeof data.arguments === 'string' ? data.arguments : '';
+          if (id && name && confirmationId) {
+            setToolCalls((prev) =>
+              prev.some((item) => item.id === id)
+                ? prev.map((item) =>
+                    item.id === id
+                      ? { ...item, name, confirmationId, arguments: args, status: 'confirming' }
+                      : item,
+                  )
+                : [...prev, { id, name, status: 'confirming', confirmationId, arguments: args }],
+            );
+          }
         } else if (event === 'tool_call') {
           const id = typeof data.id === 'string' ? data.id : '';
           const name = typeof data.name === 'string' ? data.name : '';
+          const args = typeof data.arguments === 'string' ? data.arguments : '';
           if (id && name) {
             setToolCalls((prev) =>
-              prev.some((item) => item.id === id) ? prev : [...prev, { id, name, status: 'running' }],
+              prev.some((item) => item.id === id)
+                ? prev.map((item) => (item.id === id ? { ...item, name, status: 'running' } : item))
+                : [...prev, { id, name, status: 'running', arguments: args }],
             );
           }
         } else if (event === 'tool_result') {
           const id = typeof data.id === 'string' ? data.id : '';
           const ok = data.ok === true;
+          const reason = typeof data.reason === 'string' ? data.reason : '';
+          const nextStatus: ToolStatus =
+            reason === 'denied' ? 'denied' : reason === 'timeout' ? 'expired' : ok ? 'done' : 'failed';
           if (id) {
             setToolCalls((prev) =>
-              prev.map((item) => (item.id === id ? { ...item, status: ok ? 'done' : 'failed' } : item)),
+              prev.map((item) => (item.id === id ? { ...item, status: nextStatus, submitting: false } : item)),
             );
           }
         } else if (event === 'done') {
@@ -786,6 +873,29 @@ export function ChatDrawer({
                                   <span className="tool-status-text">
                                     {toolStatusText(tool.status)}：{toolLabel(tool.name)}
                                   </span>
+                                  {tool.status === 'confirming' && tool.confirmationId ? (
+                                    <div className="tool-confirm">
+                                      <p className="tool-confirm-preview">{toolPreview(tool.arguments)}</p>
+                                      <div className="tool-confirm-actions">
+                                        <button
+                                          type="button"
+                                          className="btn btn--small tool-confirm-btn"
+                                          disabled={tool.submitting === true}
+                                          onClick={() => void decideTool(tool.confirmationId!, 'approve')}
+                                        >
+                                          允许
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn--small btn--ghost tool-confirm-btn"
+                                          disabled={tool.submitting === true}
+                                          onClick={() => void decideTool(tool.confirmationId!, 'deny')}
+                                        >
+                                          拒绝
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : null}
                                 </li>
                               ))}
                             </ul>

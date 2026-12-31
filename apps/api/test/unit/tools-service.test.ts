@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { ChatAbortedError } from '../../src/chat/upstream';
 import { loadConfig } from '../../src/config';
+import { MemoryService } from '../../src/memory/memory.service';
 import { PrismaService } from '../../src/prisma.service';
 import { ToolsService } from '../../src/tools/tools.service';
 import { TOOL_RESULT_MAX_CHARS } from '../../src/tools/tools-retrieval';
@@ -57,7 +58,12 @@ function createFakePrisma(
     agents?: FakeAgent[];
   } = {},
 ) {
-  const calls: { skillWhere?: Record<string, unknown>; entryWhere?: Record<string, unknown>; pageWhere?: Record<string, unknown> } = {};
+  const calls: {
+    skillWhere?: Record<string, unknown>;
+    entryWhere?: Record<string, unknown>;
+    pageWhere?: Record<string, unknown>;
+    entryCreate?: Record<string, unknown>;
+  } = {};
   const agents = options.agents ?? [];
   const prisma = {
     skill: {
@@ -78,6 +84,10 @@ function createFakePrisma(
       findMany: async (args: { where: Record<string, unknown> }) => {
         calls.entryWhere = args.where;
         return options.entries ?? [];
+      },
+      create: async (args: { data: Record<string, unknown> }) => {
+        calls.entryCreate = args.data;
+        return { id: 'entry-1', ...args.data };
       },
     },
     knowledgePage: {
@@ -100,8 +110,23 @@ function createFakePrisma(
   return { prisma: prisma as unknown as PrismaService, calls };
 }
 
-function service(prisma: PrismaService, env: Record<string, string> = {}): ToolsService {
-  return new ToolsService(prisma, loadConfig({ ...BASE_ENV, ...env }));
+function createFakeMemory() {
+  const calls: { appendDailyNote?: { workspaceId: string; body: Record<string, unknown> } } = {};
+  const memory = {
+    appendDailyNote: async (workspaceId: string, body: Record<string, unknown>) => {
+      calls.appendDailyNote = { workspaceId, body };
+      return { note: { id: 'note-1', date: '2026-12-31', content: `### 10:00\n${String(body.content)}` } };
+    },
+  };
+  return { memory: memory as unknown as MemoryService, calls };
+}
+
+function service(
+  prisma: PrismaService,
+  env: Record<string, string> = {},
+  memory?: MemoryService,
+): ToolsService {
+  return new ToolsService(prisma, loadConfig({ ...BASE_ENV, ...env }), memory ?? createFakeMemory().memory);
 }
 
 const MAIN = 'agent-main';
@@ -126,9 +151,12 @@ test('listTools：返回已注册工具与 enabled 开关，不含密钥或上�
   assert.equal(disabled.enabled, false);
   assert.deepEqual(
     disabled.tools.map((tool) => tool.name),
-    ['read_skill', 'search_memory', 'get_current_time'],
+    ['read_skill', 'search_memory', 'get_current_time', 'save_memory', 'append_daily_note'],
   );
-  assert.equal(disabled.tools.every((tool) => tool.kind === 'read'), true);
+  assert.deepEqual(
+    disabled.tools.map((tool) => tool.kind),
+    ['read', 'read', 'read', 'write', 'write'],
+  );
   const text = JSON.stringify(disabled);
   assert.equal(text.includes('sk-'), false);
   assert.equal(service(prisma, { TOOLS_ENABLED: 'true' }).listTools().enabled, true);
@@ -380,4 +408,97 @@ test('执行器：客户端已中止时抛 ChatAbortedError，不执行工具', 
   });
   await assert.rejects(execute({ id: 'c1', name: 'read_skill', arguments: '{"slug":"alpha"}' }), ChatAbortedError);
   assert.equal(calls.skillWhere, undefined);
+});
+
+test('save_memory：写入当前助手私有记忆（source=tool）；默认 kind=fact；参数非法不写库；默认策略下不可用', async () => {
+  const { prisma, calls } = createFakePrisma();
+  const tools = service(prisma);
+  const execute = tools.createExecutor({ workspaceId: 'personal', agentId: MAIN, allowedTools: ['save_memory'] });
+
+  const saved = await execute({ id: 'c1', name: 'save_memory', arguments: '{"content":"我喜欢喝手冲咖啡"}' });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.summary, '已保存记忆');
+  assert.ok(saved.content.includes('已保存到当前助手的私有记忆（类型：fact）：我喜欢喝手冲咖啡'));
+  assert.deepEqual(calls.entryCreate, {
+    workspaceId: 'personal',
+    agentId: MAIN,
+    kind: 'fact',
+    content: '我喜欢喝手冲咖啡',
+    tags: [],
+    privacyTier: 'private',
+    source: 'tool',
+    confidence: 1,
+  });
+
+  const withKind = await execute({
+    id: 'c2',
+    name: 'save_memory',
+    arguments: '{"content":"先验证再提交","kind":"lesson"}',
+  });
+  assert.equal(withKind.ok, true);
+  assert.equal((calls.entryCreate as Record<string, unknown>).kind, 'lesson');
+  assert.ok(withKind.content.includes('类型：lesson'));
+
+  // 参数非法：不写库
+  calls.entryCreate = undefined;
+  const badKind = await execute({ id: 'c3', name: 'save_memory', arguments: '{"content":"x","kind":"bad"}' });
+  assert.equal(badKind.ok, false);
+  assert.equal(badKind.summary, '参数不合法');
+  const empty = await execute({ id: 'c4', name: 'save_memory', arguments: '{"content":"   "}' });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.summary, '参数不合法');
+  const tooLong = await execute({
+    id: 'c5',
+    name: 'save_memory',
+    arguments: JSON.stringify({ content: '长'.repeat(1001) }),
+  });
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.summary, '参数不合法');
+  assert.equal(calls.entryCreate, undefined);
+
+  // 默认策略（只读允许、写入拒绝）：强行调用返回不可用且不写库
+  const defaultExecute = tools.createExecutor({ workspaceId: 'personal', agentId: MAIN });
+  const denied = await defaultExecute({ id: 'c6', name: 'save_memory', arguments: '{"content":"不应写入"}' });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.summary, '工具不可用');
+  assert.equal(calls.entryCreate, undefined);
+});
+
+test('append_daily_note：经 MemoryService 追加当前助手今日日记；参数非法不调用；默认策略下不可用', async () => {
+  const { prisma } = createFakePrisma();
+  const fakeMemory = createFakeMemory();
+  const tools = service(prisma, {}, fakeMemory.memory);
+  const execute = tools.createExecutor({
+    workspaceId: 'personal',
+    agentId: MAIN,
+    allowedTools: ['append_daily_note'],
+  });
+
+  const appended = await execute({ id: 'c1', name: 'append_daily_note', arguments: '{"content":"下午评审通过"}' });
+  assert.equal(appended.ok, true);
+  assert.equal(appended.summary, '已追加今日日记');
+  assert.equal(appended.content, '已追加到当前助手 2026-12-31 的每日日记。');
+  assert.deepEqual(fakeMemory.calls.appendDailyNote, {
+    workspaceId: 'personal',
+    body: { agentId: MAIN, content: '下午评审通过' },
+  });
+
+  fakeMemory.calls.appendDailyNote = undefined;
+  const empty = await execute({ id: 'c2', name: 'append_daily_note', arguments: '{"content":""}' });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.summary, '参数不合法');
+  const tooLong = await execute({
+    id: 'c3',
+    name: 'append_daily_note',
+    arguments: JSON.stringify({ content: '长'.repeat(2001) }),
+  });
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.summary, '参数不合法');
+  assert.equal(fakeMemory.calls.appendDailyNote, undefined);
+
+  const defaultExecute = tools.createExecutor({ workspaceId: 'personal', agentId: MAIN });
+  const denied = await defaultExecute({ id: 'c4', name: 'append_daily_note', arguments: '{"content":"x"}' });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.summary, '工具不可用');
+  assert.equal(fakeMemory.calls.appendDailyNote, undefined);
 });

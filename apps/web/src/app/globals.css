@@ -1423,6 +1423,7 @@ input {
 
 .tool-status-item {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 2px 8px;
@@ -1433,15 +1434,45 @@ input {
   color: var(--ink-2);
 }
 
-.tool-status-item--running {
+.tool-status-item--running,
+.tool-status-item--confirming {
   border-color: var(--tag-border);
   color: var(--accent-text);
 }
 
-.tool-status-item--failed {
+.tool-status-item--failed,
+.tool-status-item--denied,
+.tool-status-item--expired {
   border-color: var(--danger-line);
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.tool-confirm {
+  flex-basis: 100%;
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.tool-confirm-preview {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.tool-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tool-confirm-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .tool-status-dot {

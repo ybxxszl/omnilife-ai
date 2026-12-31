@@ -230,6 +230,18 @@ test('进程级启动失败：TOOLS_ENABLED 非法时非零退出且只报变量
   }
 });
 
+test('进程级启动失败：TOOL_CONFIRMATION_TTL_SEC 非法时非零退出且只报变量名', () => {
+  for (const raw of ['601', '1.5', 'abc', '-1']) {
+    const bad = runMain({ TOOL_CONFIRMATION_TTL_SEC: raw });
+    assert.equal(bad.status, 1, raw);
+    assert.match(bad.output, /TOOL_CONFIRMATION_TTL_SEC/, raw);
+    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
+  const zero = runMain({ TOOL_CONFIRMATION_TTL_SEC: '0' });
+  assert.equal(zero.status, 1);
+  assert.match(zero.output, /TOOL_CONFIRMATION_TTL_SEC/);
+});
+
 test('进程级启动失败：空库未配置/不合法 ADMIN_* 时非零退出，且不回显密码', async () => {
   await resetDatabase();
 

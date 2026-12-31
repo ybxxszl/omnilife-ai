@@ -947,6 +947,8 @@ test('场景 7：GET /api/tools 返回工具清单与 enabled，不泄露模型 
         { name: 'read_skill', kind: 'read', type: 'object' },
         { name: 'search_memory', kind: 'read', type: 'object' },
         { name: 'get_current_time', kind: 'read', type: 'object' },
+        { name: 'save_memory', kind: 'write', type: 'object' },
+        { name: 'append_daily_note', kind: 'write', type: 'object' },
       ],
     );
     assert.equal(body.tools.every((tool) => tool.description.length > 0), true);
@@ -992,6 +994,491 @@ test('场景 5 边界：TOOLS_ENABLED=true 但 allow 为空（无可用工具）
     const prompt = systemPrompt(firstRequest);
     assert.equal(prompt.includes('# 工具'), false);
     assert.ok(prompt.includes('## 技能 · 技能 Alpha\n[技能 · 技能 Alpha] 命中正文可见'));
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+async function readUntilEvent(
+  reader: ReturnType<typeof createSseReader>,
+  eventName: string,
+): Promise<ParsedEvent[]> {
+  const events: ParsedEvent[] = [];
+  for (;;) {
+    const event = await reader.next();
+    if (!event) return events;
+    events.push(event);
+    if (event.event === eventName) return events;
+  }
+}
+
+async function confirmTool(
+  ctx: TestContext,
+  cookie: string,
+  conversationId: string,
+  confirmationId: string,
+  decision: 'approve' | 'deny',
+): Promise<{ status: number; body: { confirmation?: { id: string; status: string }; code?: string } }> {
+  const res = await request(ctx, 'POST', `/conversations/${conversationId}/tool-confirmations/${confirmationId}`, {
+    cookie,
+    body: { decision },
+  });
+  return { status: res.status, body: (await res.json()) as { confirmation?: { id: string; status: string }; code?: string } };
+}
+
+test('写入场景 1：默认策略不发送写入工具；强行调用写入工具返回不可用且不产生 tool_confirmation、不写库', async () => {
+  const { ctx, cookie, upstream } = await setup();
+  try {
+    const conversationId = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_forced', name: 'save_memory', arguments: '{"content":"不应写入"}' }] },
+      { content: ['好'] },
+    ];
+    const res = await sendMessage(ctx, cookie, conversationId, '强行保存');
+    assert.equal(res.status, 200);
+    const events = await readAll(res);
+    assert.deepEqual(
+      events.map((item) => item.event),
+      ['tool_call', 'tool_result', 'delta', 'done'],
+    );
+    assert.equal(events[0].data.name, 'save_memory');
+    assert.equal(events[1].data.ok, false);
+    assert.equal(events[1].data.summary, '工具不可用');
+    assert.equal(events.some((item) => item.event === 'tool_confirmation'), false);
+    assert.deepEqual(requestToolNames(upstream.state.requests[0]), ['read_skill', 'search_memory', 'get_current_time']);
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 0);
+    assert.equal(await ctx.prisma.toolConfirmation.count({ where: { workspaceId: 'personal' } }), 0);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('写入场景 2：允许确认后执行 save_memory，写入当前助手私有记忆并继续生成；仅最终文本落库', async () => {
+  const { ctx, cookie, upstream, mainAgentId } = await setup();
+  try {
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['get_current_time', 'save_memory'] },
+    });
+    assert.equal(patchRes.status, 200);
+    const conversationId = await createConversation(ctx, cookie);
+    const args = '{"content":"我喜欢手冲咖啡","kind":"preference"}';
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_save', name: 'save_memory', arguments: args }] },
+      { content: ['已记住'] },
+    ];
+    const res = await sendMessage(ctx, cookie, conversationId, '记住我喜欢手冲咖啡');
+    assert.equal(res.status, 200);
+    const reader = createSseReader(res);
+    const before = await readUntilEvent(reader, 'tool_confirmation');
+    assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+    const confirmation = before[0].data as {
+      id: string;
+      confirmationId: string;
+      name: string;
+      arguments: string;
+    };
+    assert.equal(confirmation.id, 'call_save');
+    assert.equal(confirmation.name, 'save_memory');
+    assert.equal(confirmation.arguments, args);
+    assert.equal(typeof confirmation.confirmationId, 'string');
+    assert.ok(confirmation.confirmationId.length > 0);
+
+    // 等待期间记录为 pending
+    const pendingRow = await ctx.prisma.toolConfirmation.findUnique({ where: { id: confirmation.confirmationId } });
+    assert.equal(pendingRow?.status, 'pending');
+    assert.equal(pendingRow?.workspaceId, 'personal');
+    assert.equal(pendingRow?.conversationId, conversationId);
+    assert.equal(pendingRow?.toolCallId, 'call_save');
+    assert.equal(pendingRow?.toolName, 'save_memory');
+    assert.equal(pendingRow?.arguments, args);
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 0);
+
+    const approved = await confirmTool(ctx, cookie, conversationId, confirmation.confirmationId, 'approve');
+    assert.equal(approved.status, 200);
+    assert.deepEqual(approved.body, { confirmation: { id: confirmation.confirmationId, status: 'approved' } });
+
+    const after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.deepEqual(after[0].data, { id: 'call_save', name: 'save_memory', arguments: args });
+    assert.deepEqual(after[1].data, { id: 'call_save', name: 'save_memory', ok: true, summary: '已保存记忆' });
+    assert.equal((after.at(-1)?.data as { message: { content: string } }).message.content, '已记住');
+
+    // 确认记录已处理
+    const resolvedRow = await ctx.prisma.toolConfirmation.findUnique({ where: { id: confirmation.confirmationId } });
+    assert.equal(resolvedRow?.status, 'approved');
+    assert.ok(resolvedRow?.resolvedAt instanceof Date);
+
+    // 写入当前助手私有记忆
+    const entries = await ctx.prisma.memoryEntry.findMany({ where: { workspaceId: 'personal' } });
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].agentId, mainAgentId);
+    assert.equal(entries[0].kind, 'preference');
+    assert.equal(entries[0].content, '我喜欢手冲咖啡');
+    assert.deepEqual(entries[0].tags, []);
+    assert.equal(entries[0].privacyTier, 'private');
+    assert.equal(entries[0].source, 'tool');
+    assert.equal(entries[0].status, 'active');
+    assert.equal(entries[0].confidence, 1);
+
+    // 仅最终 assistant 文本落库
+    const dbMessages = await ctx.prisma.message.findMany({
+      where: { conversationId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    assert.deepEqual(
+      dbMessages.map((message) => ({ role: message.role, content: message.content })),
+      [
+        { role: 'user', content: '记住我喜欢手冲咖啡' },
+        { role: 'assistant', content: '已记住' },
+      ],
+    );
+
+    // 第一轮请求：tools 含写入工具，系统提示说明需确认；第二轮请求含 role=tool 结果
+    assert.equal(upstream.state.requests.length, 2);
+    assert.deepEqual(requestToolNames(upstream.state.requests[0]), ['get_current_time', 'save_memory']);
+    const prompt = systemPrompt(upstream.state.requests[0]);
+    assert.ok(prompt.includes('- save_memory：'));
+    assert.ok(prompt.includes('需要用户确认后才会写入'));
+    assert.equal(prompt.includes('- append_daily_note：'), false);
+    const toolMessage = requestMessages(upstream.state.requests[1]).find((message) => message.role === 'tool');
+    assert.equal(toolMessage?.tool_call_id, 'call_save');
+    assert.ok(
+      String(toolMessage?.content).includes('已保存到当前助手的私有记忆（类型：preference）：我喜欢手冲咖啡'),
+    );
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('写入场景 3：拒绝确认后不产出 tool_call、不执行不写库，tool_result 带 reason=denied 并继续生成', async () => {
+  const { ctx, cookie, upstream, mainAgentId } = await setup();
+  try {
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['save_memory'] },
+    });
+    assert.equal(patchRes.status, 200);
+    const conversationId = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_save', name: 'save_memory', arguments: '{"content":"不应写入"}' }] },
+      { content: ['好的，不保存'] },
+    ];
+    const res = await sendMessage(ctx, cookie, conversationId, '保存一下');
+    assert.equal(res.status, 200);
+    const reader = createSseReader(res);
+    const before = await readUntilEvent(reader, 'tool_confirmation');
+    assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+    const confirmationId = (before[0].data as { confirmationId: string }).confirmationId;
+
+    const denied = await confirmTool(ctx, cookie, conversationId, confirmationId, 'deny');
+    assert.equal(denied.status, 200);
+    assert.deepEqual(denied.body, { confirmation: { id: confirmationId, status: 'denied' } });
+
+    const after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_result', 'delta', 'done']);
+    assert.deepEqual(after[0].data, {
+      id: 'call_save',
+      name: 'save_memory',
+      ok: false,
+      summary: '用户拒绝',
+      reason: 'denied',
+    });
+    assert.equal((after.at(-1)?.data as { message: { content: string } }).message.content, '好的，不保存');
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 0);
+
+    const secondMessages = requestMessages(upstream.state.requests[1]);
+    const toolMessage = secondMessages.find((message) => message.role === 'tool');
+    assert.ok(String(toolMessage?.content).includes('用户拒绝执行工具 save_memory'));
+    const assistantCallMessage = secondMessages.find((message) => message.role === 'assistant');
+    assert.ok(assistantCallMessage);
+    assert.equal((assistantCallMessage.tool_calls as unknown[]).length, 1);
+    const dbMessages = await ctx.prisma.message.findMany({
+      where: { conversationId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    assert.deepEqual(
+      dbMessages.map((message) => ({ role: message.role, content: message.content })),
+      [
+        { role: 'user', content: '保存一下' },
+        { role: 'assistant', content: '好的，不保存' },
+      ],
+    );
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('写入场景 4：确认超时自动过期并继续生成；超时后再确认返回 expired 且不改变记录', async () => {
+  const { ctx, cookie, upstream, mainAgentId } = await setup({ overrides: { TOOL_CONFIRMATION_TTL_SEC: '1' } });
+  try {
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['append_daily_note'] },
+    });
+    assert.equal(patchRes.status, 200);
+    const conversationId = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_note', name: 'append_daily_note', arguments: '{"content":"超时内容"}' }] },
+      { content: ['超时了'] },
+    ];
+    const res = await sendMessage(ctx, cookie, conversationId, '记一下');
+    assert.equal(res.status, 200);
+    const reader = createSseReader(res);
+    const before = await readUntilEvent(reader, 'tool_confirmation');
+    assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+    const confirmationId = (before[0].data as { confirmationId: string }).confirmationId;
+
+    const after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_result', 'delta', 'done']);
+    assert.deepEqual(after[0].data, {
+      id: 'call_note',
+      name: 'append_daily_note',
+      ok: false,
+      summary: '确认超时',
+      reason: 'timeout',
+    });
+    assert.equal((after.at(-1)?.data as { message: { content: string } }).message.content, '超时了');
+    assert.equal(await ctx.prisma.dailyNote.count({ where: { workspaceId: 'personal' } }), 0);
+
+    const expiredRow = await ctx.prisma.toolConfirmation.findUnique({ where: { id: confirmationId } });
+    assert.equal(expiredRow?.status, 'expired');
+    assert.ok(expiredRow?.resolvedAt instanceof Date);
+
+    // 超时后再确认返回当前状态且不覆盖
+    const late = await confirmTool(ctx, cookie, conversationId, confirmationId, 'approve');
+    assert.equal(late.status, 200);
+    assert.deepEqual(late.body, { confirmation: { id: confirmationId, status: 'expired' } });
+    const stillExpired = await ctx.prisma.toolConfirmation.findUnique({ where: { id: confirmationId } });
+    assert.equal(stillExpired?.status, 'expired');
+    assert.equal(stillExpired?.resolvedAt?.getTime(), expiredRow?.resolvedAt?.getTime());
+
+    const toolMessage = requestMessages(upstream.state.requests[1]).find((message) => message.role === 'tool');
+    assert.ok(String(toolMessage?.content).includes('确认已超时'));
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('写入场景 5：等待确认期间中止置 cancelled、不执行不保存并释放生成锁', async () => {
+  const { ctx, cookie, upstream, mainAgentId } = await setup();
+  try {
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['save_memory'] },
+    });
+    assert.equal(patchRes.status, 200);
+    const conversationId = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_save', name: 'save_memory', arguments: '{"content":"中止内容"}' }] },
+      { content: ['不应出现'] },
+    ];
+    const controller = new AbortController();
+    const streamRes = await fetch(`${ctx.baseUrl}/conversations/${conversationId}/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie,
+        origin: ctx.config.appOrigin,
+      },
+      body: JSON.stringify({ content: '会被中止' }),
+      signal: controller.signal,
+    });
+    assert.equal(streamRes.status, 200);
+    const reader = createSseReader(streamRes);
+    const received: ParsedEvent[] = [];
+    let confirmationId = '';
+    for (;;) {
+      const event = await reader.next();
+      if (!event) break;
+      received.push(event);
+      if (event.event === 'tool_confirmation') {
+        confirmationId = String(event.data.confirmationId);
+        break;
+      }
+    }
+    assert.deepEqual(received.map((item) => item.event), ['tool_confirmation']);
+    assert.ok(confirmationId.length > 0);
+    controller.abort();
+    await reader.cancel();
+
+    await waitFor(
+      async () => {
+        const row = await ctx.prisma.conversation.findUnique({ where: { id: conversationId } });
+        return row && row.generatingAt === null ? row : null;
+      },
+      3000,
+      '中止后释放生成锁',
+    );
+    const cancelledRow = await ctx.prisma.toolConfirmation.findUnique({ where: { id: confirmationId } });
+    assert.equal(cancelledRow?.status, 'cancelled');
+    assert.ok(cancelledRow?.resolvedAt instanceof Date);
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 0);
+    const messages = await ctx.prisma.message.findMany({ where: { conversationId } });
+    assert.deepEqual(
+      messages.map((message) => ({ role: message.role, content: message.content })),
+      [{ role: 'user', content: '会被中止' }],
+    );
+    assert.equal(received.some((item) => item.event === 'error'), false);
+    assert.equal(upstream.state.requests.length, 1);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('写入场景 5：确认 API 鉴权、Origin、校验、归属隔离与幂等不覆盖', async () => {
+  const { ctx, cookie, upstream, mainAgentId } = await setup();
+  try {
+    await ctx.prisma.workspace.create({ data: { id: 'other', name: '他空间' } });
+    const otherAgent = await ctx.prisma.agent.create({
+      data: {
+        workspaceId: 'other',
+        slug: 'main',
+        name: '他空间助手',
+        emoji: '🤖',
+        theme: '其他空间',
+        isDefault: true,
+      },
+    });
+    const otherConversation = await ctx.prisma.conversation.create({
+      data: { workspaceId: 'other', agentId: otherAgent.id, title: '他空间会话' },
+    });
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['save_memory'] },
+    });
+    assert.equal(patchRes.status, 200);
+    const conversationId = await createConversation(ctx, cookie);
+    const otherLocalConversation = await createConversation(ctx, cookie);
+    upstream.state.steps = [
+      { toolCalls: [{ id: 'call_save', name: 'save_memory', arguments: '{"content":"不应写入"}' }] },
+      { content: ['未保存'] },
+    ];
+    const res = await sendMessage(ctx, cookie, conversationId, '保存一下');
+    assert.equal(res.status, 200);
+    const reader = createSseReader(res);
+    const before = await readUntilEvent(reader, 'tool_confirmation');
+    const confirmationId = (before[0].data as { confirmationId: string }).confirmationId;
+    const path = `/conversations/${conversationId}/tool-confirmations/${confirmationId}`;
+
+    // 未登录 401
+    let apiRes = await request(ctx, 'POST', path, { body: { decision: 'approve' } });
+    assert.equal(apiRes.status, 401);
+    // 非法 Origin 403
+    apiRes = await request(ctx, 'POST', path, {
+      cookie,
+      origin: 'http://evil.example',
+      body: { decision: 'approve' },
+    });
+    assert.equal(apiRes.status, 403);
+    assert.equal(((await apiRes.json()) as { code: string }).code, 'FORBIDDEN_ORIGIN');
+
+    // 非法 body 400
+    for (const body of [{}, { decision: 'yes' }, { decision: 1 }, { decision: null }, []]) {
+      apiRes = await request(ctx, 'POST', path, { cookie, body });
+      assert.equal(apiRes.status, 400, `应返回 400：${JSON.stringify(body)}`);
+      assert.equal(((await apiRes.json()) as { code: string }).code, 'VALIDATION_ERROR');
+    }
+
+    // 不存在、他会话、他空间 404
+    for (const target of [
+      `/conversations/${conversationId}/tool-confirmations/not-exist`,
+      `/conversations/${otherLocalConversation}/tool-confirmations/${confirmationId}`,
+      `/conversations/${otherConversation.id}/tool-confirmations/${confirmationId}`,
+    ]) {
+      apiRes = await request(ctx, 'POST', target, { cookie, body: { decision: 'approve' } });
+      assert.equal(apiRes.status, 404, `应返回 404：${target}`);
+      assert.equal(((await apiRes.json()) as { code: string }).code, 'NOT_FOUND');
+    }
+
+    // 拒绝生效；重复确认幂等返回 denied，不覆盖已有决定
+    const denied = await confirmTool(ctx, cookie, conversationId, confirmationId, 'deny');
+    assert.equal(denied.status, 200);
+    assert.deepEqual(denied.body, { confirmation: { id: confirmationId, status: 'denied' } });
+    const again = await confirmTool(ctx, cookie, conversationId, confirmationId, 'approve');
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.body, { confirmation: { id: confirmationId, status: 'denied' } });
+    const row = await ctx.prisma.toolConfirmation.findUnique({ where: { id: confirmationId } });
+    assert.equal(row?.status, 'denied');
+
+    const after = await reader.all();
+    assert.deepEqual(after.map((item) => item.event), ['tool_result', 'delta', 'done']);
+    assert.equal(after[0].data.summary, '用户拒绝');
+    assert.equal(after[0].data.reason, 'denied');
+    assert.equal(await ctx.prisma.memoryEntry.count({ where: { workspaceId: 'personal' } }), 0);
+  } finally {
+    await ctx.close();
+    await upstream.close();
+  }
+});
+
+test('写入场景 6：append_daily_note 确认后追加今日日记带 ### HH:mm，多次追加不覆盖；参数非法不写库', async () => {
+  const { ctx, cookie, upstream, mainAgentId } = await setup();
+  try {
+    const patchRes = await request(ctx, 'PATCH', `/agents/${mainAgentId}/tool-policy`, {
+      cookie,
+      body: { allow: ['append_daily_note'] },
+    });
+    assert.equal(patchRes.status, 200);
+
+    const runWrite = async (content: string, argumentContent: string): Promise<ParsedEvent[]> => {
+      const conversationId = await createConversation(ctx, cookie);
+      upstream.state.steps = [
+        {
+          toolCalls: [
+            { id: `call_${Date.now()}`, name: 'append_daily_note', arguments: JSON.stringify({ content: argumentContent }) },
+          ],
+        },
+        { content: [content] },
+      ];
+      const res = await sendMessage(ctx, cookie, conversationId, '记到日记');
+      assert.equal(res.status, 200);
+      const reader = createSseReader(res);
+      const before = await readUntilEvent(reader, 'tool_confirmation');
+      assert.deepEqual(before.map((item) => item.event), ['tool_confirmation']);
+      const confirmationId = (before[0].data as { confirmationId: string }).confirmationId;
+      const approved = await confirmTool(ctx, cookie, conversationId, confirmationId, 'approve');
+      assert.equal(approved.status, 200);
+      return reader.all();
+    };
+
+    const first = await runWrite('已追加', '上午完成评审');
+    assert.deepEqual(first.map((item) => item.event), ['tool_call', 'tool_result', 'delta', 'done']);
+    assert.equal(first[1].data.ok, true);
+    assert.equal(first[1].data.summary, '已追加今日日记');
+    const noteAfterFirst = await ctx.prisma.dailyNote.findFirst({
+      where: { workspaceId: 'personal', agentId: mainAgentId },
+    });
+    assert.ok(noteAfterFirst);
+    assert.match(noteAfterFirst.date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.match(noteAfterFirst.content, /^### \d{2}:\d{2}\n上午完成评审$/);
+
+    const second = await runWrite('已追加', '下午补充结论');
+    assert.equal(second[1].data.ok, true);
+    assert.equal(second[1].data.summary, '已追加今日日记');
+    const noteAfterSecond = await ctx.prisma.dailyNote.findFirst({
+      where: { workspaceId: 'personal', agentId: mainAgentId },
+    });
+    assert.ok(noteAfterSecond);
+    assert.equal(noteAfterSecond.id, noteAfterFirst.id);
+    assert.ok(noteAfterSecond.content.includes('上午完成评审'));
+    assert.ok(noteAfterSecond.content.includes('下午补充结论'));
+    assert.equal((noteAfterSecond.content.match(/### \d{2}:\d{2}/g) ?? []).length, 2);
+
+    // 参数非法：空内容 → 参数不合法，不写库
+    const invalid = await runWrite('参数不对', '');
+    assert.equal(invalid[1].data.ok, false);
+    assert.equal(invalid[1].data.summary, '参数不合法');
+    const noteAfterInvalid = await ctx.prisma.dailyNote.findFirst({
+      where: { workspaceId: 'personal', agentId: mainAgentId },
+    });
+    assert.equal(noteAfterInvalid?.content, noteAfterSecond.content);
   } finally {
     await ctx.close();
     await upstream.close();

@@ -4,7 +4,13 @@ import { Prisma } from '@prisma/client';
 import { AppConfig } from '../config';
 import { ChatAbortedError } from '../chat/upstream';
 import { notFound, validationError } from '../errors';
-import { validateMemoryQuery } from '../memory/memory-input';
+import {
+  validateDailyNoteContent,
+  validateMemoryEntryContent,
+  validateMemoryEntryKind,
+  validateMemoryQuery,
+} from '../memory/memory-input';
+import { MemoryService } from '../memory/memory.service';
 import { PrismaService } from '../prisma.service';
 import { validateSkillSlug } from '../skills/skills-input';
 import { APP_CONFIG } from '../tokens';
@@ -89,6 +95,7 @@ export class ToolsService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly memory: MemoryService,
   ) {}
 
   listTools(): { enabled: boolean; tools: ToolInfoView[] } {
@@ -200,6 +207,8 @@ export class ToolsService {
     if (name === 'read_skill') return this.executeReadSkill(args, context);
     if (name === 'search_memory') return this.executeSearchMemory(args, context);
     if (name === 'get_current_time') return this.executeGetCurrentTime();
+    if (name === 'save_memory') return this.executeSaveMemory(args, context);
+    if (name === 'append_daily_note') return this.executeAppendDailyNote(args, context);
     return { ok: false, summary: '工具不可用', content: `工具 ${sanitizeToolName(name)} 当前不可用。` };
   }
 
@@ -325,5 +334,72 @@ export class ToolsService {
     const now = new Date();
     const text = formatShanghaiDateTime(now);
     return { ok: true, summary: `当前时间 ${text}`, content: `当前时间（Asia/Shanghai）：${text}` };
+  }
+
+  /** 写入类工具（D-059）：由网关在用户确认允许后才会调用执行器；未授权时由外层统一返回不可用。 */
+  private async executeSaveMemory(
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    const content = validateMemoryEntryContent(args.content);
+    if (!content) {
+      return {
+        ok: false,
+        summary: '参数不合法',
+        content: '缺少或非法的 content 参数（1–1000 字符）。',
+      };
+    }
+    let kind: 'fact' | 'preference' | 'lesson' | 'decision' = 'fact';
+    if (args.kind !== undefined) {
+      const validKind = validateMemoryEntryKind(args.kind);
+      if (!validKind) {
+        return {
+          ok: false,
+          summary: '参数不合法',
+          content: 'kind 参数需为 fact、preference、lesson 或 decision。',
+        };
+      }
+      kind = validKind;
+    }
+    await this.prisma.memoryEntry.create({
+      data: {
+        workspaceId: context.workspaceId,
+        agentId: context.agentId,
+        kind,
+        content,
+        tags: [],
+        privacyTier: 'private',
+        source: 'tool',
+        confidence: 1,
+      },
+    });
+    return {
+      ok: true,
+      summary: '已保存记忆',
+      content: `已保存到当前助手的私有记忆（类型：${kind}）：${content}`,
+    };
+  }
+
+  private async executeAppendDailyNote(
+    args: Record<string, unknown>,
+    context: ToolExecutorContext,
+  ): Promise<ToolExecutionOutcome> {
+    const content = validateDailyNoteContent(args.content);
+    if (!content) {
+      return {
+        ok: false,
+        summary: '参数不合法',
+        content: '缺少或非法的 content 参数（1–2000 字符）。',
+      };
+    }
+    const { note } = await this.memory.appendDailyNote(context.workspaceId, {
+      agentId: context.agentId,
+      content,
+    });
+    return {
+      ok: true,
+      summary: '已追加今日日记',
+      content: `已追加到当前助手 ${note.date} 的每日日记。`,
+    };
   }
 }

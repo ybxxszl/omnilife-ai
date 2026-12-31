@@ -141,6 +141,7 @@ export const ENTRY_SOURCE_LABELS: Record<string, string> = {
   conversation: '对话提炼',
   task: '任务',
   import: '导入',
+  tool: '工具',
 };
 
 export const IMPORT_ACTION_LABELS: Record<string, string> = {

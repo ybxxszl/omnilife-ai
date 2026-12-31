@@ -23,6 +23,8 @@ const MODEL_API_KEY = 'sk-browser-e2e-secret';
 const MODEL_NAME = 'browser-e2e-model';
 const STOP_MARKER = '停止生成测试';
 const TOOL_MARKER = '工具状态测试';
+const WRITE_MARKER = '写入确认测试';
+const DENY_MARKER = '写入拒绝测试';
 const NORMAL_DELTAS = ['浏览器', '流式', '渲染完成'];
 
 function findChrome() {
@@ -127,6 +129,36 @@ async function startFakeUpstream() {
       }
       requests.push({ url: req.url, body });
       const lastMessage = (body?.messages ?? []).at(-1);
+      const wantsWriteTool =
+        Array.isArray(body?.tools) &&
+        body.tools.some((tool) => tool.function?.name === 'save_memory') &&
+        lastMessage?.role === 'user' &&
+        typeof lastMessage.content === 'string' &&
+        (lastMessage.content.includes(WRITE_MARKER) || lastMessage.content.includes(DENY_MARKER));
+      if (wantsWriteTool) {
+        const args = JSON.stringify({ content: '浏览器保存的偏好：喝乌龙茶', kind: 'preference' });
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_browser_write',
+                      type: 'function',
+                      function: { name: 'save_memory', arguments: args },
+                    },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       const wantsTool =
         Array.isArray(body?.tools) &&
         body.tools.length > 0 &&
@@ -630,6 +662,112 @@ async function main() {
   );
   assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '流式结束后应清除工具状态');
 
+  // 8.56 写入工具确认交互（D-059）：等待确认展示预览与允许/拒绝按钮；允许后写入记忆，拒绝不写入
+  const policyResult = await cdp.evaluate(`(async () => {
+    const convRes = await fetch('/api/conversations', { credentials: 'same-origin', cache: 'no-store' });
+    const convData = await convRes.json();
+    const active = convData.conversations[0];
+    const res = await fetch('/api/agents/' + encodeURIComponent(active.agentId) + '/tool-policy', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ allow: ['get_current_time', 'save_memory'] }),
+    });
+    return { status: res.status, body: await res.json() };
+  })()`);
+  assert.equal(policyResult.status, 200);
+  assert.deepEqual(policyResult.body.tools, ['get_current_time', 'save_memory']);
+
+  // 允许：等待确认 → 点击允许 → 已完成 → 最终回复完成并清除工具状态
+  await cdp.click('.chat-input');
+  await cdp.typeText(`${WRITE_MARKER} 记住我的偏好`);
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  const confirming = await cdp.waitFor(`(() => {
+    const item = document.querySelector('.tool-status-item--confirming[data-tool-name="save_memory"]');
+    if (!item) return null;
+    return {
+      text: item.querySelector('.tool-status-text')?.textContent ?? '',
+      preview: item.querySelector('.tool-confirm-preview')?.textContent ?? '',
+      buttons: [...item.querySelectorAll('.tool-confirm-btn')].map((b) => b.textContent.trim()),
+      disabled: [...item.querySelectorAll('.tool-confirm-btn')].some((b) => b.disabled),
+    };
+  })()`, 15_000, '写入工具等待确认');
+  assert.equal(confirming.text, '等待确认：保存记忆');
+  assert.equal(confirming.preview, '浏览器保存的偏好：喝乌龙茶');
+  assert.deepEqual(confirming.buttons, ['允许', '拒绝']);
+  assert.equal(confirming.disabled, false, '确认按钮初始应可点击');
+  await cdp.click('.tool-status-item--confirming[data-tool-name="save_memory"] .tool-confirm-btn:not(.btn--ghost)');
+  const allowedDone = await cdp.waitFor(`(() => {
+    const item = document.querySelector('.tool-status-item--done[data-tool-name="save_memory"]');
+    return item ? item.querySelector('.tool-status-text')?.textContent ?? '' : null;
+  })()`, 15_000, '允许后工具完成状态');
+  assert.equal(allowedDone, '已完成：保存记忆');
+  await cdp.waitFor(
+    '[...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送")) && [...document.querySelectorAll(".msg--assistant .msg-body")].at(-1)?.textContent?.includes("浏览器流式渲染完成")',
+    20_000,
+    '写入确认后最终回复完成',
+  );
+  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '写入对话结束后应清除工具状态');
+  const savedEntry = await cdp.evaluate(`(async () => {
+    const res = await fetch('/api/memory/entries', { credentials: 'same-origin', cache: 'no-store' });
+    const data = await res.json();
+    return data.entries.find((entry) => entry.content === '浏览器保存的偏好：喝乌龙茶') ?? null;
+  })()`);
+  assert.ok(savedEntry, '允许确认后应写入记忆条目');
+  assert.equal(savedEntry.source, 'tool');
+  assert.equal(savedEntry.privacyTier, 'private');
+  assert.equal(savedEntry.kind, 'preference');
+  assert.equal(savedEntry.status, 'active');
+
+  // 拒绝：等待确认 → 点击拒绝 → 已拒绝 → 不写库、不新增记忆条目
+  await cdp.click('.chat-input');
+  await cdp.typeText(`${DENY_MARKER} 不要保存`);
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  await cdp.waitFor(
+    '!!document.querySelector(\'.tool-status-item--confirming[data-tool-name="save_memory"]\')',
+    15_000,
+    '第二次写入等待确认',
+  );
+  await cdp.click('.tool-status-item--confirming[data-tool-name="save_memory"] .tool-confirm-btn.btn--ghost');
+  const deniedStatus = await cdp.waitFor(`(() => {
+    const item = document.querySelector('.tool-status-item--denied[data-tool-name="save_memory"]');
+    return item ? item.querySelector('.tool-status-text')?.textContent ?? '' : null;
+  })()`, 15_000, '拒绝后工具状态');
+  assert.equal(deniedStatus, '已拒绝：保存记忆');
+  await cdp.waitFor(
+    '[...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送")) && [...document.querySelectorAll(".msg--assistant .msg-body")].at(-1)?.textContent?.includes("浏览器流式渲染完成")',
+    20_000,
+    '拒绝确认后最终回复完成',
+  );
+  assert.equal(await cdp.evaluate('!document.querySelector(".tool-status")'), true, '拒绝对话结束后应清除工具状态');
+  const entriesAfterDeny = await cdp.evaluate(`(async () => {
+    const res = await fetch('/api/memory/entries', { credentials: 'same-origin', cache: 'no-store' });
+    return (await res.json()).entries;
+  })()`);
+  assert.equal(
+    entriesAfterDeny.filter((entry) => entry.content === '浏览器保存的偏好：喝乌龙茶').length,
+    1,
+    '拒绝确认不应新增记忆条目',
+  );
+
+  // 清理：删除测试记忆条目并恢复默认工具策略，避免影响后续记忆抽屉用例
+  const cleanupStatus = await cdp.evaluate(`(async () => {
+    const delRes = await fetch('/api/memory/entries/${savedEntry.id}', { method: 'DELETE', credentials: 'same-origin' });
+    const convRes = await fetch('/api/conversations', { credentials: 'same-origin', cache: 'no-store' });
+    const active = (await convRes.json()).conversations[0];
+    const patchRes = await fetch('/api/agents/' + encodeURIComponent(active.agentId) + '/tool-policy', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ allow: null, deny: [] }),
+    });
+    return { del: delRes.status, patch: patchRes.status };
+  })()`);
+  assert.equal(cleanupStatus.del, 204);
+  assert.equal(cleanupStatus.patch, 200);
+
   // 8.6 记忆管理抽屉：顶栏入口、标签页、新建/删除条目、新建知识页、导入预览与执行、导出
   await cdp.pressKey('Escape');
   await cdp.waitFor('!document.querySelector("#chat-drawer")', 10_000, '关闭对话抽屉');
@@ -757,7 +895,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、记忆管理、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、记忆管理、后端故障提示');
 }
 
 try {

@@ -555,6 +555,274 @@ test('streamChatWithTools：工具执行期间客户端中止抛 ChatAbortedErro
   }
 });
 
+test('streamChatWithTools：写入工具确认允许后才产出 tool_call 并执行，结果以 role=tool 回传继续生成', async () => {
+  let requestCount = 0;
+  const upstream = await startUpstream({
+    '/primary': (req, res, body) => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        sseToolCalls([{ index: 0, id: 'call_w', name: 'save_memory', arguments: '{"content":"喜欢喝咖啡"}' }])(req, res, body);
+        return;
+      }
+      sseText(['已保存'])(req, res, body);
+    },
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    const created: { id: string; name: string; arguments: string }[] = [];
+    const waited: { confirmationId: string; name: string }[] = [];
+    const executed: string[] = [];
+    const events = await collectToolEvents(
+      gateway.streamChatWithTools({
+        messages: [{ role: 'user', content: '帮我记住喜欢喝咖啡' }],
+        tools: TOOLS,
+        executeTool: async (call) => {
+          executed.push(call.id);
+          return { ok: true, summary: '已保存记忆', content: '已保存到当前助手的私有记忆：喜欢喝咖啡' };
+        },
+        shouldConfirm: () => true,
+        createConfirmation: async (call) => {
+          created.push(call);
+          return { confirmationId: 'conf-1' };
+        },
+        waitForConfirmation: async (confirmationId, call) => {
+          waited.push({ confirmationId, name: call.name });
+          return { approved: true };
+        },
+      }),
+    );
+    assert.deepEqual(created, [{ id: 'call_w', name: 'save_memory', arguments: '{"content":"喜欢喝咖啡"}' }]);
+    assert.deepEqual(waited, [{ confirmationId: 'conf-1', name: 'save_memory' }]);
+    assert.deepEqual(executed, ['call_w']);
+    assert.deepEqual(events, [
+      {
+        type: 'tool_confirmation',
+        id: 'call_w',
+        confirmationId: 'conf-1',
+        name: 'save_memory',
+        arguments: '{"content":"喜欢喝咖啡"}',
+      },
+      { type: 'tool_call', id: 'call_w', name: 'save_memory', arguments: '{"content":"喜欢喝咖啡"}' },
+      { type: 'tool_result', id: 'call_w', name: 'save_memory', ok: true, summary: '已保存记忆' },
+      { type: 'text', text: '已保存' },
+    ]);
+    const secondMessages = (upstream.requests[1].body as { messages: Record<string, unknown>[] }).messages;
+    assert.deepEqual(secondMessages.slice(-1), [
+      { role: 'tool', tool_call_id: 'call_w', content: '已保存到当前助手的私有记忆：喜欢喝咖啡' },
+    ]);
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：用户拒绝时不产出 tool_call、不执行，tool_result 带 reason=denied 并回传拒绝说明继续生成', async () => {
+  let requestCount = 0;
+  const upstream = await startUpstream({
+    '/primary': (req, res, body) => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        sseToolCalls([{ index: 0, id: 'call_w', name: 'save_memory', arguments: '{"content":"x"}' }])(req, res, body);
+        return;
+      }
+      sseText(['好的，不保存'])(req, res, body);
+    },
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    let executions = 0;
+    const events = await collectToolEvents(
+      gateway.streamChatWithTools({
+        messages: [{ role: 'user', content: '保存一下' }],
+        tools: TOOLS,
+        executeTool: async () => {
+          executions += 1;
+          return { ok: true, summary: '不应执行', content: '不应执行' };
+        },
+        shouldConfirm: () => true,
+        createConfirmation: async () => ({ confirmationId: 'conf-deny' }),
+        waitForConfirmation: async () => ({ approved: false, reason: 'denied' }),
+      }),
+    );
+    assert.equal(executions, 0);
+    assert.deepEqual(events, [
+      { type: 'tool_confirmation', id: 'call_w', confirmationId: 'conf-deny', name: 'save_memory', arguments: '{"content":"x"}' },
+      { type: 'tool_result', id: 'call_w', name: 'save_memory', ok: false, summary: '用户拒绝', reason: 'denied' },
+      { type: 'text', text: '好的，不保存' },
+    ]);
+    const secondMessages = (upstream.requests[1].body as { messages: Record<string, unknown>[] }).messages;
+    const toolMessage = secondMessages[secondMessages.length - 1] as { role: string; tool_call_id: string; content: string };
+    assert.equal(toolMessage.role, 'tool');
+    assert.equal(toolMessage.tool_call_id, 'call_w');
+    assert.ok(toolMessage.content.includes('用户拒绝执行工具 save_memory'));
+    // assistant(tool_calls) 仍在第二轮消息中
+    assert.equal(secondMessages[1].role, 'assistant');
+    assert.equal((secondMessages[1].tool_calls as unknown[]).length, 1);
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：确认超时时 tool_result 带 reason=timeout，不执行并继续生成', async () => {
+  let requestCount = 0;
+  const upstream = await startUpstream({
+    '/primary': (req, res, body) => {
+      requestCount += 1;
+      if (requestCount === 1) {
+        sseToolCalls([{ index: 0, id: 'call_w', name: 'append_daily_note', arguments: '{"content":"x"}' }])(req, res, body);
+        return;
+      }
+      sseText(['确认超时了'])(req, res, body);
+    },
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    let executions = 0;
+    const events = await collectToolEvents(
+      gateway.streamChatWithTools({
+        messages: [{ role: 'user', content: '记一下' }],
+        tools: TOOLS,
+        executeTool: async () => {
+          executions += 1;
+          return { ok: true, summary: '不应执行', content: '不应执行' };
+        },
+        shouldConfirm: () => true,
+        createConfirmation: async () => ({ confirmationId: 'conf-timeout' }),
+        waitForConfirmation: async () => ({ approved: false, reason: 'timeout' }),
+      }),
+    );
+    assert.equal(executions, 0);
+    assert.deepEqual(events, [
+      {
+        type: 'tool_confirmation',
+        id: 'call_w',
+        confirmationId: 'conf-timeout',
+        name: 'append_daily_note',
+        arguments: '{"content":"x"}',
+      },
+      { type: 'tool_result', id: 'call_w', name: 'append_daily_note', ok: false, summary: '确认超时', reason: 'timeout' },
+      { type: 'text', text: '确认超时了' },
+    ]);
+    const secondMessages = (upstream.requests[1].body as { messages: Record<string, unknown>[] }).messages;
+    const toolMessage = secondMessages[secondMessages.length - 1] as { content: string };
+    assert.ok(toolMessage.content.includes('确认已超时'));
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：确认开始后上游失败不回退备用模型', async () => {
+  let round = 0;
+  const upstream = await startUpstream({
+    '/primary': (req, res, body) => {
+      round += 1;
+      if (round === 1) {
+        sseToolCalls([{ index: 0, id: 'call_w', name: 'save_memory', arguments: '{"content":"x"}' }])(req, res, body);
+        return;
+      }
+      httpError(500)(req, res, body);
+    },
+    '/fallback': sseText(['不应出现']),
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`, `${upstream.baseUrl}/fallback`);
+    const received: GatewayToolChatEvent[] = [];
+    await assert.rejects(
+      (async () => {
+        for await (const event of gateway.streamChatWithTools({
+          messages: [{ role: 'user', content: '保存' }],
+          tools: TOOLS,
+          executeTool: async () => ({ ok: true, summary: '已保存', content: '结果' }),
+          shouldConfirm: () => true,
+          createConfirmation: async () => ({ confirmationId: 'conf-1' }),
+          waitForConfirmation: async () => ({ approved: true }),
+        })) {
+          received.push(event);
+        }
+      })(),
+      (error: unknown) => error instanceof UpstreamError && error.message === '模型服务返回错误（HTTP 500）',
+    );
+    assert.deepEqual(
+      received.map((event) => event.type),
+      ['tool_confirmation', 'tool_call', 'tool_result'],
+    );
+    assert.deepEqual(upstream.requests.map((item) => item.path), [
+      '/primary/chat/completions',
+      '/primary/chat/completions',
+    ]);
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：等待确认期间中止抛 ChatAbortedError，不执行工具、不发起下一轮', async () => {
+  const upstream = await startUpstream({
+    '/primary': sseToolCalls([{ index: 0, id: 'call_w', name: 'save_memory', arguments: '{"content":"x"}' }]),
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    const controller = new AbortController();
+    let executions = 0;
+    const gen = gateway.streamChatWithTools({
+      messages: [{ role: 'user', content: '保存' }],
+      tools: TOOLS,
+      signal: controller.signal,
+      executeTool: async () => {
+        executions += 1;
+        return { ok: true, summary: '已保存', content: '结果' };
+      },
+      shouldConfirm: () => true,
+      createConfirmation: async () => ({ confirmationId: 'conf-abort' }),
+      waitForConfirmation: async (_confirmationId, _call) => {
+        await new Promise<void>((resolve, reject) => {
+          if (controller.signal.aborted) {
+            reject(new ChatAbortedError());
+            return;
+          }
+          controller.signal.addEventListener('abort', () => reject(new ChatAbortedError()), { once: true });
+        });
+        return { approved: true };
+      },
+    });
+    const first = await gen.next();
+    assert.equal(first.value?.type, 'tool_confirmation');
+    const pending = gen.next();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort();
+    await assert.rejects(pending, ChatAbortedError);
+    assert.equal(executions, 0);
+    assert.equal(upstream.requests.length, 1);
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('streamChatWithTools：shouldConfirm 为 true 但缺少确认回调时抛 UpstreamError 且不执行工具', async () => {
+  const upstream = await startUpstream({
+    '/primary': sseToolCalls([{ index: 0, id: 'call_w', name: 'save_memory', arguments: '{"content":"x"}' }]),
+  });
+  try {
+    const gateway = gatewayFor(`${upstream.baseUrl}/primary`);
+    let executions = 0;
+    await assert.rejects(
+      collectToolEvents(
+        gateway.streamChatWithTools({
+          messages: [{ role: 'user', content: '保存' }],
+          tools: TOOLS,
+          executeTool: async () => {
+            executions += 1;
+            return { ok: true, summary: '已保存', content: '结果' };
+          },
+          shouldConfirm: () => true,
+        }),
+      ),
+      (error: unknown) => error instanceof UpstreamError && error.message === '工具确认服务不可用',
+    );
+    assert.equal(executions, 0);
+  } finally {
+    await upstream.close();
+  }
+});
+
 test('未配置模型：streamChat 与 complete 均抛 MODEL_NOT_CONFIGURED', async () => {
   const gateway = new AiGateway(loadConfig({ ...BASE_ENV }));
   assert.equal(gateway.isConfigured(), false);

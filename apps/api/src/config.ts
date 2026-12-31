@@ -18,6 +18,8 @@ export interface AppConfig {
   memoryAutofillHour: number;
   /** 工具调用总开关（D-058）：默认关闭；关闭时与 P3 行为一致（不向上游发送 tools、技能正文仍预注入）。 */
   toolsEnabled: boolean;
+  /** 写入工具确认等待上限（D-059）：秒，默认 120，范围 1–600。 */
+  toolConfirmationTtlSec: number;
   /** 模型服务配置（D-031）：来自 MODEL_* 环境变量，null 表示未配置。 */
   modelSettings: ModelSettings | null;
   adminUsername?: string;
@@ -40,6 +42,8 @@ const DEFAULT_MEMORY_AUTOFILL_ENABLED = 'false';
 const DEFAULT_MEMORY_AUTOFILL_HOUR = '1';
 const MEMORY_AUTOFILL_HOUR_MAX = 23;
 const DEFAULT_TOOLS_ENABLED = 'false';
+const DEFAULT_TOOL_CONFIRMATION_TTL_SEC = '120';
+const TOOL_CONFIRMATION_TTL_MAX = 600;
 
 function parseBoolean(name: string, raw: string): boolean {
   if (raw === 'true') return true;
@@ -151,6 +155,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
       MEMORY_AUTOFILL_HOUR_MAX,
     ),
     toolsEnabled: parseBoolean('TOOLS_ENABLED', env.TOOLS_ENABLED ?? DEFAULT_TOOLS_ENABLED),
+    toolConfirmationTtlSec: parsePositiveInt(
+      'TOOL_CONFIRMATION_TTL_SEC',
+      env.TOOL_CONFIRMATION_TTL_SEC ?? DEFAULT_TOOL_CONFIRMATION_TTL_SEC,
+      TOOL_CONFIRMATION_TTL_MAX,
+    ),
     modelSettings: parseModelSettingsOrThrow(env),
     adminUsername: env.ADMIN_USERNAME,
     adminPassword: env.ADMIN_PASSWORD,

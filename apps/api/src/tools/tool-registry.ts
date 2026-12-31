@@ -9,6 +9,7 @@ export type ToolKind = 'read' | 'write';
 export interface ToolParameterProperty {
   type: 'string' | 'number' | 'boolean';
   description: string;
+  enum?: string[];
 }
 
 export interface ToolParametersSchema {
@@ -61,6 +62,37 @@ export const BUILTIN_TOOLS: ToolDefinition[] = [
       type: 'object',
       properties: {},
       required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_memory',
+    description: '把一条值得长期记住的信息保存为当前助手的私有记忆。需要用户确认后才会写入。',
+    kind: 'write',
+    parameters: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: '要保存的记忆内容，1–1000 字符' },
+        kind: {
+          type: 'string',
+          description: '记忆类型，默认 fact',
+          enum: ['fact', 'preference', 'lesson', 'decision'],
+        },
+      },
+      required: ['content'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'append_daily_note',
+    description: '把一段内容追加到当前助手今天的每日日记。需要用户确认后才会写入。',
+    kind: 'write',
+    parameters: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', description: '要追加到今日日记的内容，1–2000 字符' },
+      },
+      required: ['content'],
       additionalProperties: false,
     },
   },

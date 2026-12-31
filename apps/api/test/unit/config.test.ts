@@ -30,6 +30,7 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.memoryAutofillEnabled, false);
   assert.equal(config.memoryAutofillHour, 1);
   assert.equal(config.toolsEnabled, false);
+  assert.equal(config.toolConfirmationTtlSec, 120);
 });
 
 test('上下文预算变量：接受 0 到 500000 的整数，非法值启动失败且只报变量名', () => {
@@ -151,4 +152,12 @@ test('整数变量必须为正整数且端口不越界', () => {
   assert.throws(() => loadConfig({ ...baseEnv, API_PORT: 'abc' }), /API_PORT/);
   assert.throws(() => loadConfig({ ...baseEnv, LOGIN_RATE_LIMIT_MAX: '-1' }), /LOGIN_RATE_LIMIT_MAX/);
   assert.throws(() => loadConfig({ ...baseEnv, LOGIN_RATE_LIMIT_WINDOW_SEC: '1.5' }), /LOGIN_RATE_LIMIT_WINDOW_SEC/);
+});
+
+test('TOOL_CONFIRMATION_TTL_SEC 只接受 1 到 600 的整数，非法值启动失败且只报变量名', () => {
+  assert.equal(loadConfig({ ...baseEnv, TOOL_CONFIRMATION_TTL_SEC: '1' }).toolConfirmationTtlSec, 1);
+  assert.equal(loadConfig({ ...baseEnv, TOOL_CONFIRMATION_TTL_SEC: '600' }).toolConfirmationTtlSec, 600);
+  for (const raw of ['0', '601', '-1', '1.5', 'abc', '']) {
+    assert.throws(() => loadConfig({ ...baseEnv, TOOL_CONFIRMATION_TTL_SEC: raw }), /TOOL_CONFIRMATION_TTL_SEC/);
+  }
 });

@@ -52,6 +52,18 @@ export class ChatController {
     await this.chat.deleteConversation(requireWorkspace(req).id, id);
   }
 
+  /** 提交写入工具确认决定（D-059）：approve / deny；需登录且经全局 Origin 守卫。 */
+  @Post('conversations/:id/tool-confirmations/:confirmationId')
+  @HttpCode(200)
+  decideToolConfirmation(
+    @Req() req: AppRequest,
+    @Param('id') id: string,
+    @Param('confirmationId') confirmationId: string,
+    @Body() body: unknown,
+  ): Promise<unknown> {
+    return this.chat.decideToolConfirmation(requireWorkspace(req).id, id, confirmationId, body);
+  }
+
   /** 发送消息：SSE 流式返回（D-023）；建流前的校验/状态错误仍走普通 JSON 错误体。 */
   @Post('conversations/:id/messages')
   async sendMessage(
@@ -96,6 +108,7 @@ export class ChatController {
         },
         delta: (text) => write('delta', { text }),
         toolCall: (payload) => write('tool_call', payload),
+        toolConfirmation: (payload) => write('tool_confirmation', payload),
         toolResult: (payload) => write('tool_result', payload),
         done: (payload) => write('done', payload),
         error: (payload) => write('error', payload),

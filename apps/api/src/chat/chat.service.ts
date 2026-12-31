@@ -11,6 +11,7 @@ import { PrismaService } from '../prisma.service';
 import { SkillsService } from '../skills/skills.service';
 import { APP_CONFIG } from '../tokens';
 import { ToolDefinition } from '../tools/tool-registry';
+import { ToolConfirmationsService } from '../tools/tool-confirmations.service';
 import { buildToolsSection } from '../tools/tools-retrieval';
 import { ToolsService } from '../tools/tools.service';
 import { trimHistoryToBudget } from './context-budget';
@@ -55,8 +56,16 @@ export interface StreamHandlers {
   delta(text: string): void;
   /** 工具调用开始（D-058）：仅 SSE 展示，不落库。 */
   toolCall?(payload: { id: string; name: string; arguments: string }): void;
-  /** 工具执行结束（D-058）：ok=false 表示工具不可用、参数非法或执行失败。 */
-  toolResult?(payload: { id: string; name: string; ok: boolean; summary: string }): void;
+  /** 写入工具等待用户确认（D-059）：仅 SSE 展示，不落库。 */
+  toolConfirmation?(payload: { id: string; confirmationId: string; name: string; arguments: string }): void;
+  /** 工具执行结束（D-058 / D-059）：ok=false 表示工具不可用、参数非法、执行失败、用户拒绝或确认超时。 */
+  toolResult?(payload: {
+    id: string;
+    name: string;
+    ok: boolean;
+    summary: string;
+    reason?: 'denied' | 'timeout';
+  }): void;
   done(payload: { message: MessageView; conversation: ConversationView }): void;
   error(payload: { code: string; message: string }): void;
 }
@@ -98,9 +107,20 @@ export class ChatService {
     private readonly memory: MemoryService,
     private readonly skills: SkillsService,
     private readonly tools: ToolsService,
+    private readonly confirmations: ToolConfirmationsService,
     private readonly gateway: AiGateway,
     private readonly jobs: JobsService,
   ) {}
+
+  /** 提交写入工具确认决定（D-059）：按空间与会话归属隔离，幂等返回当前状态。 */
+  decideToolConfirmation(
+    workspaceId: string,
+    conversationId: string,
+    confirmationId: string,
+    body: unknown,
+  ): Promise<{ confirmation: { id: string; status: string } }> {
+    return this.confirmations.decide(workspaceId, conversationId, confirmationId, body);
+  }
 
   /** 模型服务是否已通过环境变量配置（D-031）；只返回布尔值，不暴露配置内容。 */
   getStatus(): { modelConfigured: boolean } {
@@ -308,6 +328,9 @@ export class ChatService {
             allowedTools: availableTools.map((tool) => tool.name),
             signal,
           });
+          const writeTools = new Set(
+            availableTools.filter((tool) => tool.kind === 'write').map((tool) => tool.name),
+          );
           for await (const event of this.gateway.streamChatWithTools({
             messages,
             tools: availableTools.map((tool) => ({
@@ -315,6 +338,14 @@ export class ChatService {
               function: { name: tool.name, description: tool.description, parameters: tool.parameters },
             })),
             executeTool,
+            // 仅当前助手可用清单里的写入工具需确认（D-059）；未授权写入工具走执行器返回不可用，不触发确认
+            shouldConfirm: (call) => writeTools.has(call.name),
+            createConfirmation: async (call) => {
+              const created = await this.confirmations.create(workspaceId, conversation.id, call);
+              return { confirmationId: created.id };
+            },
+            waitForConfirmation: (confirmationId) =>
+              this.confirmations.waitForDecision(workspaceId, conversation.id, confirmationId, signal),
             signal,
           })) {
             if (event.type === 'text') {
@@ -322,8 +353,21 @@ export class ChatService {
               handlers.delta(event.text);
             } else if (event.type === 'tool_call') {
               handlers.toolCall?.({ id: event.id, name: event.name, arguments: event.arguments });
+            } else if (event.type === 'tool_confirmation') {
+              handlers.toolConfirmation?.({
+                id: event.id,
+                confirmationId: event.confirmationId,
+                name: event.name,
+                arguments: event.arguments,
+              });
             } else {
-              handlers.toolResult?.({ id: event.id, name: event.name, ok: event.ok, summary: event.summary });
+              handlers.toolResult?.({
+                id: event.id,
+                name: event.name,
+                ok: event.ok,
+                summary: event.summary,
+                ...(event.reason ? { reason: event.reason } : {}),
+              });
             }
           }
         } else {
