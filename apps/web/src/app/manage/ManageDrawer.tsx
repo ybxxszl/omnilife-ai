@@ -7,6 +7,7 @@ import { memoryRequest } from '@/lib/memory-client';
 import type { ToolCatalog } from '@/lib/manage-types';
 import { AgentsPanel } from './AgentsPanel';
 import { McpPanel } from './McpPanel';
+import { ScheduledTasksPanel } from './ScheduledTasksPanel';
 import { SkillsPanel } from './SkillsPanel';
 import { ToolPolicyPanel } from './ToolPolicyPanel';
 
@@ -15,6 +16,7 @@ const TABS = [
   { key: 'skills', label: '技能' },
   { key: 'tools', label: '工具授权' },
   { key: 'mcp', label: 'MCP 服务' },
+  { key: 'tasks', label: '定时任务' },
 ] as const;
 
 type ManageTab = (typeof TABS)[number]['key'];
@@ -140,7 +142,7 @@ export function ManageDrawer({ onClose, onAgentsRefresh }: ManageDrawerProps) {
           <div className="drawer-head-title">
             <p className="overline">OmniLife AI</p>
             <h2 id="manage-drawer-title">平台管理</h2>
-            <p className="memory-subtitle">助手、技能、工具授权与 MCP 服务，都在这里打理。</p>
+            <p className="memory-subtitle">助手、技能、工具授权、MCP 服务与定时任务，都在这里打理。</p>
           </div>
           <button
             ref={closeBtnRef}
@@ -192,6 +194,7 @@ export function ManageDrawer({ onClose, onAgentsRefresh }: ManageDrawerProps) {
             <ToolPolicyPanel focusAgentId={policyRequest?.agentId ?? null} focusSeq={policyRequest?.seq ?? 0} />
           ) : null}
           {activeTab === 'mcp' ? <McpPanel mcpEnabled={mcpEnabled} /> : null}
+          {activeTab === 'tasks' ? <ScheduledTasksPanel /> : null}
         </div>
       </aside>
     </div>

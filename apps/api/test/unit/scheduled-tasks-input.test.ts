@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  INBOX_DEFAULT_LIMIT,
+  INBOX_MAX_LIMIT,
+  TASK_NAME_MAX,
+  TASK_PROMPT_MAX,
+  TASK_RUNS_DEFAULT_LIMIT,
+  TASK_RUNS_MAX_LIMIT,
+  parseBooleanParam,
+  parseLimitParam,
+  validateTaskDelivery,
+  validateTaskEnabled,
+  validateTaskName,
+  validateTaskPrompt,
+} from '../../src/jobs/scheduled-tasks-input';
+
+test('任务名称：去空白 1–50 字符且无控制字符', () => {
+  assert.equal(validateTaskName('  每日简报  '), '每日简报');
+  assert.equal(validateTaskName('a'.repeat(TASK_NAME_MAX)), 'a'.repeat(TASK_NAME_MAX));
+  assert.equal(validateTaskName(''), null);
+  assert.equal(validateTaskName('   '), null);
+  assert.equal(validateTaskName('a'.repeat(TASK_NAME_MAX + 1)), null);
+  assert.equal(validateTaskName('每日\n简报'), null);
+  assert.equal(validateTaskName('每日\u0000简报'), null);
+  assert.equal(validateTaskName(123), null);
+  assert.equal(validateTaskName(null), null);
+});
+
+test('任务指令：去空白 1–2000 字符，允许换行与制表，拒绝其他控制字符', () => {
+  assert.equal(validateTaskPrompt('  总结今天的工作\n- 第一项\t细节  '), '总结今天的工作\n- 第一项\t细节');
+  assert.equal(validateTaskPrompt('a'.repeat(TASK_PROMPT_MAX)), 'a'.repeat(TASK_PROMPT_MAX));
+  assert.equal(validateTaskPrompt(''), null);
+  assert.equal(validateTaskPrompt('   '), null);
+  assert.equal(validateTaskPrompt('a'.repeat(TASK_PROMPT_MAX + 1)), null);
+  assert.equal(validateTaskPrompt('指令\u0007响铃'), null);
+  assert.equal(validateTaskPrompt('指令\u0000'), null);
+  assert.equal(validateTaskPrompt(['a']), null);
+});
+
+test('投递方式与启用开关：仅接受约定取值', () => {
+  assert.equal(validateTaskDelivery('none'), 'none');
+  assert.equal(validateTaskDelivery('inbox'), 'inbox');
+  assert.equal(validateTaskDelivery('email'), null);
+  assert.equal(validateTaskDelivery(1), null);
+  assert.equal(validateTaskEnabled(true), true);
+  assert.equal(validateTaskEnabled(false), false);
+  assert.equal(validateTaskEnabled('true'), null);
+  assert.equal(validateTaskEnabled(1), null);
+});
+
+test('分页条数：默认值、边界与非法值', () => {
+  assert.equal(parseLimitParam(undefined, TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), 20);
+  assert.equal(parseLimitParam('1', TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), 1);
+  assert.equal(parseLimitParam('100', TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), 100);
+  assert.equal(parseLimitParam(50, TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), 50);
+  assert.equal(parseLimitParam('0', TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), null);
+  assert.equal(parseLimitParam('101', TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), null);
+  assert.equal(parseLimitParam('abc', TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), null);
+  assert.equal(parseLimitParam('1.5', TASK_RUNS_DEFAULT_LIMIT, TASK_RUNS_MAX_LIMIT), null);
+  assert.equal(parseLimitParam(undefined, INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT), 20);
+  assert.equal(parseLimitParam('100', INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT), 100);
+  assert.equal(parseLimitParam('101', INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT), null);
+});
+
+test('布尔查询参数：未提供返回 undefined，非法返回 null', () => {
+  assert.equal(parseBooleanParam(undefined), undefined);
+  assert.equal(parseBooleanParam('true'), true);
+  assert.equal(parseBooleanParam('false'), false);
+  assert.equal(parseBooleanParam(true), true);
+  assert.equal(parseBooleanParam(false), false);
+  assert.equal(parseBooleanParam('1'), null);
+  assert.equal(parseBooleanParam(1), null);
+  assert.equal(parseBooleanParam('yes'), null);
+});

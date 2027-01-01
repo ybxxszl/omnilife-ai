@@ -1,0 +1,121 @@
+/** 定时任务与站内收件箱的展示类型与文案映射（D-063，REQ-20270101-scheduled-tasks；纯函数便于单测）。 */
+
+import { formatDateTime } from './memory-format';
+
+export type TaskDelivery = 'none' | 'inbox';
+export type TaskRunStatus = 'running' | 'success' | 'failed' | 'skipped';
+export type TaskRunTrigger = 'event' | 'schedule' | 'manual';
+
+export interface TaskRunSummary {
+  id: string;
+  taskId: string;
+  status: TaskRunStatus;
+  trigger: TaskRunTrigger;
+  startedAt: string;
+  finishedAt: string | null;
+  summary: string | null;
+  error: string | null;
+  conversationId: string | null;
+  inboxItemId: string | null;
+}
+
+export interface TaskAgentRef {
+  id: string;
+  slug: string;
+  name: string;
+  emoji: string;
+}
+
+export interface ScheduledTaskSummary {
+  id: string;
+  name: string;
+  prompt: string;
+  schedule: string;
+  timezone: string;
+  delivery: TaskDelivery;
+  enabled: boolean;
+  agentId: string;
+  agent: TaskAgentRef;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastRun: TaskRunSummary | null;
+}
+
+export interface InboxItemSummary {
+  id: string;
+  title: string;
+  content: string;
+  taskId: string | null;
+  taskName: string | null;
+  runId: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export const TASK_DELIVERY_LABELS: Record<TaskDelivery, string> = {
+  none: '仅记录',
+  inbox: '投递到收件箱',
+};
+
+export const TASK_RUN_STATUS_LABELS: Record<TaskRunStatus, string> = {
+  running: '执行中',
+  success: '已完成',
+  failed: '失败',
+  skipped: '已跳过',
+};
+
+export const TASK_TRIGGER_LABELS: Record<TaskRunTrigger, string> = {
+  schedule: '定时触发',
+  manual: '手动触发',
+  event: '事件触发',
+};
+
+export const TASK_TIMEZONE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'Asia/Shanghai', label: 'Asia/Shanghai（北京时间）' },
+  { value: 'UTC', label: 'UTC' },
+];
+
+/** 执行时间展示：空值显示破折号，其余按北京时间 `YYYY-MM-DD HH:mm`。 */
+export function formatTaskTime(iso: string | null): string {
+  return iso ? formatDateTime(iso) : '—';
+}
+
+/** 调度摘要：`0 8 * * * · Asia/Shanghai`。 */
+export function formatTaskSchedule(schedule: string, timezone: string): string {
+  return `${schedule} · ${timezone}`;
+}
+
+/** 最近一次执行摘要：优先错误，其次摘要，都没有时显示状态文案。 */
+export function describeTaskRun(run: TaskRunSummary | null): string {
+  if (!run) return '还没有执行过';
+  const status = TASK_RUN_STATUS_LABELS[run.status] ?? run.status;
+  if (run.status === 'failed') return `${status}：${run.error ?? '任务执行失败'}`;
+  return `${status}${run.summary ? `：${run.summary}` : ''}`;
+}
+
+/** 收件箱未读文案。 */
+export function describeUnread(unreadCount: number): string {
+  return unreadCount > 0 ? `${unreadCount} 条未读` : '没有未读';
+}
+
+/** 前端表单基础校验（与后端规则一致：名称 1–50、指令 1–2000、cron 5 字段）；合法返回 null。 */
+export function validateTaskForm(input: {
+  name: string;
+  prompt: string;
+  schedule: string;
+  agentId: string;
+}): string | null {
+  const name = input.name.trim();
+  if (!name) return '先给任务起个名字，写 1–50 个字。';
+  if (name.length > 50) return '任务名称最多 50 个字。';
+  const prompt = input.prompt.trim();
+  if (!prompt) return '任务指令不能为空，写清要助手每次做什么。';
+  if (prompt.length > 2000) return '任务指令最多 2000 个字。';
+  const schedule = input.schedule.trim();
+  if (!schedule) return '执行时间不能为空，例如 0 8 * * *（每天 8:00）。';
+  if (schedule.split(/\s+/).length !== 5) return '执行时间要写 5 段 cron：分 时 日 月 周，例如 0 8 * * *。';
+  if (!input.agentId) return '请选择一个助手来执行这个任务。';
+  return null;
+}

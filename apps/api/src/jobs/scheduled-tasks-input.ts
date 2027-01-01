@@ -1,0 +1,60 @@
+/**
+ * 定时任务与站内收件箱输入校验（D-063，REQ-20270101-scheduled-tasks）：
+ * 合法返回规范化后的值，非法返回 null，由调用方统一映射为 400 VALIDATION_ERROR。
+ */
+
+export const TASK_NAME_MAX = 50;
+export const TASK_PROMPT_MAX = 2000;
+export const TASK_RUNS_DEFAULT_LIMIT = 20;
+export const TASK_RUNS_MAX_LIMIT = 100;
+export const INBOX_DEFAULT_LIMIT = 20;
+export const INBOX_MAX_LIMIT = 100;
+
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+// 任务指令允许换行、制表与回车，其余控制字符拒绝
+const FORBIDDEN_TEXT_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+/** 任务名称：去首尾空白后 1–50 字符，无控制字符。 */
+export function validateTaskName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > TASK_NAME_MAX) return null;
+  if (CONTROL_CHARS.test(trimmed)) return null;
+  return trimmed;
+}
+
+/** 任务指令：去首尾空白后 1–2000 字符，允许换行与制表，拒绝 NUL 等控制字符。 */
+export function validateTaskPrompt(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > TASK_PROMPT_MAX) return null;
+  if (FORBIDDEN_TEXT_CONTROL.test(trimmed)) return null;
+  return trimmed;
+}
+
+/** 投递方式：仅 `none` 或 `inbox`。 */
+export function validateTaskDelivery(value: unknown): 'none' | 'inbox' | null {
+  return value === 'none' || value === 'inbox' ? value : null;
+}
+
+/** 启用开关：必须为布尔值。 */
+export function validateTaskEnabled(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** 分页条数：正整数，1–max；未提供返回默认值；非法返回 null。 */
+export function parseLimitParam(value: unknown, defaultValue: number, max: number): number | null {
+  if (value === undefined) return defaultValue;
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > max) return null;
+  return parsed;
+}
+
+/** 布尔查询参数：接受 `true`/`false` 字符串或布尔值；未提供返回 undefined；非法返回 null。 */
+export function parseBooleanParam(value: unknown): boolean | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return null;
+}

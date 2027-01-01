@@ -430,6 +430,13 @@ export class JobsService {
     }
   }
 
+  /** 内置任务手动触发（D-063）：仅每日自动填充允许；记忆提炼为事件驱动，不接受手动触发。 */
+  async runBuiltInJob(workspaceId: string, type: string): Promise<{ outcome: AutofillOutcome }> {
+    if (type !== 'daily_autofill') throw validationError();
+    const outcome = await this.runDailyAutofill(workspaceId, { trigger: 'manual' });
+    return { outcome };
+  }
+
   /** 任务列表与最近一次执行（只读 API，D-054）。 */
   async listJobs(workspaceId: string): Promise<{ jobs: JobView[] }> {
     const jobs = await this.prisma.job.findMany({

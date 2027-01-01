@@ -5,13 +5,15 @@ import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import { JobsService } from './jobs.service';
 import { isAutofillHourReached, shanghaiYesterdayDateString } from './memory-autofill';
+import { ScheduledTasksService } from './scheduled-tasks.service';
 
 export const SCHEDULER_TICK_INTERVAL_MS = 60_000;
 
 /**
- * 进程内定时调度器（D-054）：仅负责每日自动填充。
+ * 进程内定时调度器（D-054 / D-063）：负责每日自动填充与用户自定义定时任务。
  * 由 main 在应用监听后调用 start()（集成测试不启动定时器，可直接调用 tick() 验证）；
- * 每分钟检查一次：已到配置小时且游标落后于昨天时触发一次，失败由 JobsService 记 JobRun，不崩溃进程。
+ * 每分钟检查一次：已到配置小时且游标落后于昨天时触发每日自动填充；已到 nextRunAt 的启用定时任务逐条执行。
+ * 单条失败由执行记录留痕，不崩溃进程。
  */
 @Injectable()
 export class JobsSchedulerService implements OnModuleDestroy {
@@ -21,10 +23,12 @@ export class JobsSchedulerService implements OnModuleDestroy {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly prisma: PrismaService,
     private readonly jobs: JobsService,
+    private readonly tasks: ScheduledTasksService,
   ) {}
 
   start(): void {
-    if (!this.config.memoryAutofillEnabled || this.timer) return;
+    // 始终启动定时器（D-063）：即使自动填充关闭，也要处理用户自定义定时任务
+    if (this.timer) return;
     this.timer = setInterval(() => {
       void this.tick().catch((error: unknown) => {
         const name = error instanceof Error ? error.name : 'UnknownError';
@@ -49,23 +53,29 @@ export class JobsSchedulerService implements OnModuleDestroy {
     this.stop();
   }
 
-  /** 单次调度检查：到点、未处理过昨天且模型可用时触发每日自动填充。 */
+  /** 单次调度检查：每日自动填充（到点、未处理过昨天且模型可用）与到期用户定时任务。 */
   async tick(now: Date = new Date()): Promise<void> {
-    if (!this.jobs.isAutofillEnabled()) return;
-    if (!isAutofillHourReached(now, this.config.memoryAutofillHour)) return;
-    const targetDate = shanghaiYesterdayDateString(now);
-    const jobs = await this.prisma.job.findMany({
-      where: { type: 'daily_autofill', enabled: true },
-      select: { workspaceId: true, cursor: true },
-    });
-    for (const job of jobs) {
-      if (job.cursor && job.cursor >= targetDate) continue;
-      try {
-        await this.jobs.runDailyAutofill(job.workspaceId, { targetDate, trigger: 'schedule', now });
-      } catch (error) {
-        const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[api] 定时任务执行异常 ${name}`);
+    if (this.jobs.isAutofillEnabled() && isAutofillHourReached(now, this.config.memoryAutofillHour)) {
+      const targetDate = shanghaiYesterdayDateString(now);
+      const jobs = await this.prisma.job.findMany({
+        where: { type: 'daily_autofill', enabled: true },
+        select: { workspaceId: true, cursor: true },
+      });
+      for (const job of jobs) {
+        if (job.cursor && job.cursor >= targetDate) continue;
+        try {
+          await this.jobs.runDailyAutofill(job.workspaceId, { targetDate, trigger: 'schedule', now });
+        } catch (error) {
+          const name = error instanceof Error ? error.name : 'UnknownError';
+          console.error(`[api] 定时任务执行异常 ${name}`);
+        }
       }
+    }
+    try {
+      await this.tasks.runDueTasks(now);
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      console.error(`[api] 定时任务调度异常 ${name}`);
     }
   }
 }

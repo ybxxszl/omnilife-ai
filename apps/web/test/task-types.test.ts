@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  TASK_DELIVERY_LABELS,
+  TASK_RUN_STATUS_LABELS,
+  TASK_TIMEZONE_OPTIONS,
+  TASK_TRIGGER_LABELS,
+  describeTaskRun,
+  describeUnread,
+  formatTaskSchedule,
+  formatTaskTime,
+  validateTaskForm,
+  type TaskRunSummary,
+} from '../src/lib/task-types';
+
+test('定时任务文案映射（D-063）：投递方式、执行状态与触发方式', () => {
+  assert.equal(TASK_DELIVERY_LABELS.none, '仅记录');
+  assert.equal(TASK_DELIVERY_LABELS.inbox, '投递到收件箱');
+  assert.equal(TASK_RUN_STATUS_LABELS.success, '已完成');
+  assert.equal(TASK_RUN_STATUS_LABELS.failed, '失败');
+  assert.equal(TASK_RUN_STATUS_LABELS.skipped, '已跳过');
+  assert.equal(TASK_RUN_STATUS_LABELS.running, '执行中');
+  assert.equal(TASK_TRIGGER_LABELS.schedule, '定时触发');
+  assert.equal(TASK_TRIGGER_LABELS.manual, '手动触发');
+  assert.deepEqual(
+    TASK_TIMEZONE_OPTIONS.map((item) => item.value),
+    ['Asia/Shanghai', 'UTC'],
+  );
+});
+
+test('定时任务时间与调度展示：空值显示破折号，时间按北京时间格式化', () => {
+  assert.equal(formatTaskTime(null), '—');
+  assert.equal(formatTaskTime('2027-01-01T00:30:00.000Z'), '2027-01-01 08:30');
+  assert.equal(formatTaskSchedule('0 8 * * *', 'Asia/Shanghai'), '0 8 * * * · Asia/Shanghai');
+});
+
+test('最近一次执行摘要：无记录、成功、失败与跳过', () => {
+  const base: TaskRunSummary = {
+    id: 'run-1',
+    taskId: 'task-1',
+    status: 'success',
+    trigger: 'manual',
+    startedAt: '2027-01-01T00:00:00.000Z',
+    finishedAt: '2027-01-01T00:00:02.000Z',
+    summary: '已生成回复（10 字）',
+    error: null,
+    conversationId: 'conv-1',
+    inboxItemId: null,
+  };
+  assert.equal(describeTaskRun(null), '还没有执行过');
+  assert.equal(describeTaskRun(base), '已完成：已生成回复（10 字）');
+  assert.equal(describeTaskRun({ ...base, status: 'failed', summary: null, error: '任务执行失败' }), '失败：任务执行失败');
+  assert.equal(describeTaskRun({ ...base, status: 'skipped', summary: '未配置模型，已跳过' }), '已跳过：未配置模型，已跳过');
+  assert.equal(describeTaskRun({ ...base, status: 'success', summary: null }), '已完成');
+});
+
+test('收件箱未读文案', () => {
+  assert.equal(describeUnread(0), '没有未读');
+  assert.equal(describeUnread(3), '3 条未读');
+});
+
+test('任务表单基础校验：名称、指令、cron 5 段与助手', () => {
+  const valid = { name: '每日简报', prompt: '总结昨天的工作', schedule: '0 8 * * *', agentId: 'agent-1' };
+  assert.equal(validateTaskForm(valid), null);
+  assert.match(validateTaskForm({ ...valid, name: '  ' }) ?? '', /名字/);
+  assert.match(validateTaskForm({ ...valid, name: 'a'.repeat(51) }) ?? '', /最多 50/);
+  assert.match(validateTaskForm({ ...valid, prompt: ' ' }) ?? '', /指令不能为空/);
+  assert.match(validateTaskForm({ ...valid, prompt: 'a'.repeat(2001) }) ?? '', /最多 2000/);
+  assert.match(validateTaskForm({ ...valid, schedule: '' }) ?? '', /不能为空/);
+  assert.match(validateTaskForm({ ...valid, schedule: '0 8 * *' }) ?? '', /5 段/);
+  assert.match(validateTaskForm({ ...valid, agentId: '' }) ?? '', /助手/);
+});

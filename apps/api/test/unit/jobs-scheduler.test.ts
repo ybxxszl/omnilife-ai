@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { loadConfig } from '../../src/config';
 import { JobsSchedulerService } from '../../src/jobs/jobs-scheduler.service';
 import { JobsService } from '../../src/jobs/jobs.service';
+import { ScheduledTasksService } from '../../src/jobs/scheduled-tasks.service';
 import { PrismaService } from '../../src/prisma.service';
 
 const BASE_ENV = {
@@ -22,6 +23,7 @@ function makeScheduler(options: {
   jobs?: JobRow[];
   modelConfigured?: boolean;
   failWorkspaces?: string[];
+  tasksFail?: boolean;
 }) {
   const config = loadConfig({
     ...BASE_ENV,
@@ -50,7 +52,19 @@ function makeScheduler(options: {
       return { status: 'success', date: opts.targetDate ?? null, factsWritten: 0, factsSkipped: 0, summary: 'ok' };
     },
   } as unknown as JobsService;
-  return { scheduler: new JobsSchedulerService(config, prisma, jobs), calls, getFindManyCalls: () => findManyCalls };
+  const taskTicks: Date[] = [];
+  const tasks = {
+    runDueTasks: async (now: Date = new Date()) => {
+      taskTicks.push(now);
+      if (options.tasksFail) throw new Error('tasks boom');
+    },
+  } as unknown as ScheduledTasksService;
+  return {
+    scheduler: new JobsSchedulerService(config, prisma, jobs, tasks),
+    calls,
+    taskTicks,
+    getFindManyCalls: () => findManyCalls,
+  };
 }
 
 // 上海 2026-12-30 01:00 = UTC 2026-12-29 17:00
@@ -105,4 +119,15 @@ test('调度器：游标已到昨天则跳过；多任务中单个失败不影�
   await mixed.scheduler.tick(AT_ONE_AM);
   assert.deepEqual(mixed.calls.map((call) => call.workspaceId), ['personal', 'broken']);
   assert.equal(mixed.calls[1].targetDate, '2026-12-29');
+});
+
+test('调度器：自动填充未开启时仍执行用户定时任务检查；定时任务检查异常不影响调度器', async () => {
+  const disabled = makeScheduler({ enabled: false });
+  await disabled.scheduler.tick(AT_ONE_AM);
+  assert.equal(disabled.calls.length, 0);
+  assert.deepEqual(disabled.taskTicks, [AT_ONE_AM]);
+
+  const failingTasks = makeScheduler({ enabled: false, tasksFail: true });
+  await assert.doesNotReject(() => failingTasks.scheduler.tick(AT_ONE_AM));
+  assert.equal(failingTasks.taskTicks.length, 1);
 });

@@ -7,6 +7,7 @@ import { BrandMark } from '@/components/BrandMark';
 import { redirectToLogin } from '@/lib/memory-client';
 import type { AgentSummary, ChatMessage, ConversationSummary } from '@/lib/server-api';
 import { ChatDrawer } from './chat/ChatDrawer';
+import { InboxDrawer } from './inbox/InboxDrawer';
 import { ManageDrawer } from './manage/ManageDrawer';
 import { MemoryDrawer } from './memory/MemoryDrawer';
 import { LogoutButton } from './LogoutButton';
@@ -47,6 +48,8 @@ export function HomeView({
   const [chatOpen, setChatOpen] = useState(initialOpen);
   const [memoryOpen, setMemoryOpen] = useState(initialMemoryOpen);
   const [manageOpen, setManageOpen] = useState(initialManageOpen);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
   // 助手列表在平台管理里增删改/启停后由客户端刷新，对话与记忆抽屉共用同一份
   const [agentList, setAgentList] = useState<AgentSummary[]>(agents);
   // SSR 预取的会话快照只用于首次打开；关闭后再次打开时改为客户端重新拉取，避免显示旧数据
@@ -60,6 +63,9 @@ export function HomeView({
   const lastManageTriggerRef = useRef<HTMLElement | null>(null);
   const manageNavTriggerRef = useRef<HTMLButtonElement | null>(null);
   const wasManageOpenRef = useRef(initialManageOpen);
+  const lastInboxTriggerRef = useRef<HTMLElement | null>(null);
+  const inboxNavTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const wasInboxOpenRef = useRef(false);
 
   const initial = username.trim().charAt(0) || '?';
 
@@ -70,8 +76,20 @@ export function HomeView({
     }
     setMemoryOpen(false);
     setManageOpen(false);
+    setInboxOpen(false);
     setChatOpen(true);
   };
+
+  const refreshUnread = useCallback(async (): Promise<void> => {
+    try {
+      const res = await fetch('/api/inbox/unread-count', { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { unreadCount?: number };
+      if (typeof data.unreadCount === 'number') setUnreadCount(data.unreadCount);
+    } catch {
+      // 未读数加载失败不打断首页
+    }
+  }, []);
 
   const closeChat = useCallback((): void => {
     if (typeof window !== 'undefined' && window.location.pathname === '/chat') {
@@ -79,7 +97,8 @@ export function HomeView({
     }
     setSnapshotUsable(false);
     setChatOpen(false);
-  }, []);
+    void refreshUnread();
+  }, [refreshUnread]);
 
   const openMemory = (event: ReactMouseEvent<HTMLElement>): void => {
     lastMemoryTriggerRef.current = event.currentTarget;
@@ -89,6 +108,7 @@ export function HomeView({
     setSnapshotUsable(false);
     setChatOpen(false);
     setManageOpen(false);
+    setInboxOpen(false);
     setMemoryOpen(true);
   };
 
@@ -97,7 +117,8 @@ export function HomeView({
       window.history.replaceState(null, '', '/');
     }
     setMemoryOpen(false);
-  }, []);
+    void refreshUnread();
+  }, [refreshUnread]);
 
   const openManage = (event: ReactMouseEvent<HTMLElement>): void => {
     lastManageTriggerRef.current = event.currentTarget;
@@ -107,6 +128,7 @@ export function HomeView({
     setSnapshotUsable(false);
     setChatOpen(false);
     setMemoryOpen(false);
+    setInboxOpen(false);
     setManageOpen(true);
   };
 
@@ -115,7 +137,34 @@ export function HomeView({
       window.history.replaceState(null, '', '/');
     }
     setManageOpen(false);
+    void refreshUnread();
+  }, [refreshUnread]);
+
+  const openInbox = (event: ReactMouseEvent<HTMLElement>): void => {
+    lastInboxTriggerRef.current = event.currentTarget;
+    if (typeof window !== 'undefined' && (window.location.pathname === '/chat' || window.location.pathname === '/memory' || window.location.pathname === '/manage')) {
+      window.history.replaceState(null, '', '/');
+    }
+    setSnapshotUsable(false);
+    setChatOpen(false);
+    setMemoryOpen(false);
+    setManageOpen(false);
+    setInboxOpen(true);
+  };
+
+  const closeInbox = useCallback((): void => {
+    setInboxOpen(false);
   }, []);
+
+  // 收件箱未读数：首页加载与窗口重新聚焦时拉取；关闭其他抽屉与收件箱内操作后也会刷新
+  useEffect(() => {
+    void refreshUnread();
+    const onFocus = (): void => {
+      void refreshUnread();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshUnread]);
 
   const refreshAgents = useCallback(async (): Promise<void> => {
     try {
@@ -171,6 +220,19 @@ export function HomeView({
     wasManageOpenRef.current = manageOpen;
   }, [manageOpen]);
 
+  // 收件箱抽屉关闭后归还焦点给触发元素或顶栏「收件箱」按钮
+  useEffect(() => {
+    if (wasInboxOpenRef.current && !inboxOpen) {
+      const trigger = lastInboxTriggerRef.current;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      } else {
+        inboxNavTriggerRef.current?.focus();
+      }
+    }
+    wasInboxOpenRef.current = inboxOpen;
+  }, [inboxOpen]);
+
   return (
     <main className="home">
       <nav className="home-nav">
@@ -213,6 +275,22 @@ export function HomeView({
             onClick={openManage}
           >
             平台管理
+          </button>
+          <button
+            ref={inboxNavTriggerRef}
+            type="button"
+            className="nav-link inbox-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={inboxOpen}
+            aria-controls="inbox-drawer"
+            onClick={openInbox}
+          >
+            收件箱
+            {unreadCount > 0 ? (
+              <span className="inbox-badge" aria-label={`${unreadCount} 条未读`}>
+                {unreadCount}
+              </span>
+            ) : null}
           </button>
           <span className="who">
             你好，<b>{username}</b>
@@ -333,7 +411,7 @@ export function HomeView({
         aria-expanded={chatOpen}
         aria-controls="chat-drawer"
         aria-label="打开对话中心"
-        hidden={chatOpen || memoryOpen || manageOpen}
+        hidden={chatOpen || memoryOpen || manageOpen || inboxOpen}
         onClick={openChat}
       >
         <span className="chat-fab-orb" aria-hidden="true">
@@ -362,6 +440,8 @@ export function HomeView({
       {memoryOpen ? <MemoryDrawer agents={agentList} onClose={closeMemory} /> : null}
 
       {manageOpen ? <ManageDrawer onClose={closeManage} onAgentsRefresh={refreshAgents} /> : null}
+
+      {inboxOpen ? <InboxDrawer onClose={closeInbox} onUnreadChange={setUnreadCount} /> : null}
     </main>
   );
 }

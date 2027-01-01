@@ -40,7 +40,18 @@ async function startFakeUpstream() {
         body = null;
       }
       requests.push({ url: req.url, method: req.method, headers: req.headers, body });
-      assert.equal(body?.stream, true, 'E2E 替身上游只应收到流式请求');
+      if (body?.stream !== true) {
+        // 非流式补全（D-063）：定时任务执行走非流式 /chat/completions；每日自动填充返回 JSON 共享事实
+        const messages = Array.isArray(body?.messages) ? body.messages : [];
+        const systemContent =
+          messages[0]?.role === 'system' && typeof messages[0].content === 'string' ? messages[0].content : '';
+        const content = systemContent.includes('每日记忆整理助手')
+          ? JSON.stringify({ facts: [] })
+          : 'E2E 定时任务回复：早安，今天也要好好吃饭。';
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       const messages = Array.isArray(body?.messages) ? body.messages : [];
       const lastMessage = messages.at(-1);
@@ -1494,6 +1505,129 @@ async function main() {
     body: JSON.stringify({ enabled: false }),
   });
   assert.equal(res.status, 200);
+
+  // 5.1g 定时任务与站内收件箱（D-063）：CRUD/校验、手动触发隔离会话、投递收件箱与已读、内置任务手动触发
+  res = await fetch(`${webOrigin}/api/scheduled-tasks`);
+  assert.equal(res.status, 401);
+  res = await fetch(`${webOrigin}/api/scheduled-tasks`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { tasks: [] });
+
+  res = await fetch(`${webOrigin}/api/scheduled-tasks`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ name: 'E2E 每日简报', prompt: '总结昨天的工作', schedule: '0 8 * * *', delivery: 'inbox' }),
+  });
+  assert.equal(res.status, 201);
+  const e2eTask = (await res.json()).task;
+  assert.equal(e2eTask.name, 'E2E 每日简报');
+  assert.equal(e2eTask.timezone, 'Asia/Shanghai');
+  assert.equal(e2eTask.delivery, 'inbox');
+  assert.equal(e2eTask.enabled, true);
+  assert.ok(e2eTask.nextRunAt, '启用任务应有下次执行时间');
+  res = await fetch(`${webOrigin}/api/scheduled-tasks`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ name: 'E2E 坏任务', prompt: 'x', schedule: 'bad' }),
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).code, 'VALIDATION_ERROR');
+
+  // 手动触发：隔离会话执行并投递到收件箱
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${e2eTask.id}/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  const runText = await res.text();
+  assert.equal(runText.includes(MODEL_API_KEY), false);
+  assert.equal(runText.includes(fakeUpstream.baseUrl), false);
+  const e2eRun = JSON.parse(runText);
+  assert.equal(e2eRun.run.status, 'success');
+  assert.equal(e2eRun.run.trigger, 'manual');
+  assert.ok(e2eRun.run.summary.startsWith('已生成回复（'));
+  assert.ok(e2eRun.run.summary.endsWith('，已投递到收件箱'));
+  assert.ok(e2eRun.run.conversationId && e2eRun.run.inboxItemId);
+  assert.ok(e2eRun.task.lastRunAt);
+
+  // 隔离会话不进用户会话列表与整包导出，但仍可按 id 读取
+  res = await fetch(`${webOrigin}/api/conversations`, { headers: { cookie } });
+  const convAfterTask = await res.json();
+  assert.equal(convAfterTask.conversations.some((item) => item.id === e2eRun.run.conversationId), false);
+  res = await fetch(`${webOrigin}/api/conversations/export`, { headers: { cookie } });
+  const exportAfterTask = await res.json();
+  assert.equal(
+    exportAfterTask.files.some((file) => file.path.includes(e2eRun.run.conversationId.slice(0, 8))),
+    false,
+  );
+  res = await fetch(`${webOrigin}/api/conversations/${e2eRun.run.conversationId}`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const isolatedConversation = await res.json();
+  assert.equal(isolatedConversation.conversation.title, '定时任务：E2E 每日简报');
+  assert.deepEqual(
+    isolatedConversation.messages.map((message) => message.content),
+    ['总结昨天的工作', 'E2E 定时任务回复：早安，今天也要好好吃饭。'],
+  );
+
+  // 收件箱：未读数、列表、标为已读
+  res = await fetch(`${webOrigin}/api/inbox/unread-count`, { headers: { cookie } });
+  assert.deepEqual(await res.json(), { unreadCount: 1 });
+  res = await fetch(`${webOrigin}/api/inbox`, { headers: { cookie } });
+  const inboxBody = await res.json();
+  assert.equal(inboxBody.unreadCount, 1);
+  assert.equal(inboxBody.items.length, 1);
+  assert.equal(inboxBody.items[0].title, '定时任务：E2E 每日简报');
+  assert.equal(inboxBody.items[0].content, 'E2E 定时任务回复：早安，今天也要好好吃饭。');
+  assert.equal(inboxBody.items[0].taskName, 'E2E 每日简报');
+  assert.equal(inboxBody.items[0].readAt, null);
+  res = await fetch(`${webOrigin}/api/inbox/${inboxBody.items[0].id}/read`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  assert.ok((await res.json()).item.readAt);
+  res = await fetch(`${webOrigin}/api/inbox/unread-count`, { headers: { cookie } });
+  assert.deepEqual(await res.json(), { unreadCount: 0 });
+
+  // 停用与删除任务：停用清空下次执行时间，删除后收件箱条目保留且任务关联置空
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${e2eTask.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).task.nextRunAt, null);
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${e2eTask.id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
+  res = await fetch(`${webOrigin}/api/inbox`, { headers: { cookie } });
+  const inboxAfterDelete = await res.json();
+  assert.equal(inboxAfterDelete.items.length, 1);
+  assert.equal(inboxAfterDelete.items[0].taskId, null);
+  assert.equal(inboxAfterDelete.items[0].taskName, null);
+
+  // 内置任务手动触发：每日自动填充可手动触发，记忆提炼为事件驱动拒绝手动触发
+  res = await fetch(`${webOrigin}/api/jobs/memory_extract/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/jobs/daily_autofill/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  const autofillRun = await res.json();
+  assert.equal(autofillRun.outcome.status, 'success');
+  assert.equal(autofillRun.outcome.summary, '无新内容');
+  res = await fetch(`${webOrigin}/api/jobs/daily_autofill/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).outcome.status, 'skipped');
 
   // 5.2 未配置模型（同端口切换为 MODEL_* 空串的 API）：status false、发送 400、/chat 显示提示并禁用输入
   configuredApiOutput += apiService.getOutput();

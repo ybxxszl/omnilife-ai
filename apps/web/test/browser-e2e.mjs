@@ -130,6 +130,16 @@ async function startFakeUpstream() {
         body = null;
       }
       requests.push({ url: req.url, body });
+      if (body?.stream !== true) {
+        // 非流式补全（D-063）：定时任务执行走非流式 /chat/completions
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: '浏览器定时任务回复：今天的简报。' } }],
+          }),
+        );
+        return;
+      }
       const lastMessage = (body?.messages ?? []).at(-1);
       const mcpToolName = Array.isArray(body?.tools)
         ? body.tools
@@ -1225,7 +1235,7 @@ async function main() {
   assert.equal(await cdp.evaluate('document.querySelector("#manage-drawer").getAttribute("aria-modal")'), 'true');
   assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '关闭平台管理', '初始焦点应在关闭按钮');
   assert.equal(await cdp.evaluate('document.querySelector(".manage-trigger").getAttribute("aria-expanded")'), 'true');
-  assert.equal(await cdp.evaluate('document.querySelectorAll("#manage-drawer .memory-tab").length'), 4, '平台管理应有四个标签页');
+  assert.equal(await cdp.evaluate('document.querySelectorAll("#manage-drawer .memory-tab").length'), 5, '平台管理应有五个标签页');
   await cdp.waitFor(
     'document.querySelector("#manage-panel-agents")?.innerText.includes("豆沙包")',
     10_000,
@@ -1420,6 +1430,92 @@ async function main() {
     await cdp.evaluate('document.activeElement?.classList.contains("manage-trigger")'),
     true,
     '关闭后焦点应归还平台管理按钮',
+  );
+
+  // 8.59 定时任务与站内收件箱（D-063）：新建任务、立即运行投递收件箱；顶栏未读数与收件箱标为已读
+  await cdp.click('.manage-trigger');
+  await cdp.waitFor('!!document.querySelector("#manage-drawer")', 10_000, '打开平台管理（定时任务）');
+  await sleep(400);
+  await cdp.click('#manage-tab-tasks');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tasks")?.innerText.includes("还没有定时任务")',
+    10_000,
+    '定时任务空态',
+  );
+  await cdp.click('#manage-panel-tasks .mem-toolbar .btn:not(.btn--ghost)');
+  await cdp.waitFor('!!document.querySelector(\'#manage-panel-tasks input[placeholder="每日简报"]\')', 10_000, '新建任务表单');
+  await cdp.fill('#manage-panel-tasks input[placeholder="每日简报"]', '浏览器测试任务');
+  await cdp.fill('#manage-panel-tasks textarea', '总结昨天的工作，列出今天的三个重点。');
+  await cdp.click('#manage-panel-tasks .mem-form .mem-form-actions .btn:not(.btn--ghost)');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tasks")?.innerText.includes("定时任务已创建")',
+    10_000,
+    '任务创建提示',
+  );
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tasks")?.innerText.includes("浏览器测试任务")',
+    10_000,
+    '新建任务出现在列表',
+  );
+  assert.equal(
+    await cdp.evaluate('document.querySelectorAll("#manage-panel-tasks .mem-item").length'),
+    1,
+    '任务列表应有一条',
+  );
+  await cdp.click('button[aria-label="立即运行任务：浏览器测试任务"]');
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tasks")?.innerText.includes("已运行「浏览器测试任务」")',
+    15_000,
+    '任务手动运行成功提示',
+  );
+  await cdp.waitFor(
+    'document.querySelector("#manage-panel-tasks")?.innerText.includes("已完成")',
+    10_000,
+    '任务最近执行状态',
+  );
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#manage-drawer")', 10_000, '关闭平台管理（定时任务）');
+  await cdp.waitFor(
+    'document.querySelector(".inbox-trigger .inbox-badge")?.textContent.trim() === "1"',
+    10_000,
+    '收件箱未读数徽标',
+  );
+  await cdp.click('.inbox-trigger');
+  await cdp.waitFor('!!document.querySelector("#inbox-drawer")', 10_000, '收件箱抽屉');
+  assert.equal(await cdp.evaluate('document.querySelector("#inbox-drawer").getAttribute("role")'), 'dialog');
+  assert.equal(await cdp.evaluate('document.querySelector("#inbox-drawer").getAttribute("aria-modal")'), 'true');
+  assert.equal(
+    await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'),
+    '关闭收件箱',
+    '收件箱初始焦点应在关闭按钮',
+  );
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-item")?.innerText.includes("定时任务：浏览器测试任务")',
+    10_000,
+    '收件箱条目加载',
+  );
+  assert.equal(await cdp.evaluate('document.querySelectorAll("#inbox-drawer .inbox-item").length'), 1, '收件箱应有一条投递');
+  const inboxText = await cdp.evaluate('document.querySelector("#inbox-drawer").innerText');
+  assert.equal(inboxText.includes('浏览器定时任务回复：今天的简报。'), true, '收件箱应展示任务回复内容');
+  assert.equal(inboxText.includes('1 条未读'), true, '收件箱应展示未读数');
+  await cdp.click('#inbox-drawer button[aria-label="标为已读：定时任务：浏览器测试任务"]');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-item")?.innerText.includes("已读")',
+    10_000,
+    '收件箱条目标为已读',
+  );
+  await cdp.waitFor('document.querySelector("#inbox-drawer")?.innerText.includes("没有未读")', 10_000, '未读数清零');
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#inbox-drawer")', 10_000, '关闭收件箱抽屉');
+  assert.equal(
+    await cdp.evaluate('document.activeElement?.classList.contains("inbox-trigger")'),
+    true,
+    '关闭后焦点应归还收件箱按钮',
+  );
+  assert.equal(
+    await cdp.evaluate('!!document.querySelector(".inbox-trigger .inbox-badge")'),
+    false,
+    '无未读时不显示徽标',
   );
 
   // 重新打开对话抽屉，供后续窄屏用例使用

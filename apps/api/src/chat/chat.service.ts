@@ -226,8 +226,9 @@ export class ChatService {
       if (!valid) throw validationError();
       agentFilter = valid;
     }
+    // 隔离会话（D-063，定时任务执行创建）不进用户会话列表
     const rows = await this.prisma.conversation.findMany({
-      where: { workspaceId, ...(agentFilter ? { agentId: agentFilter } : {}) },
+      where: { workspaceId, isolated: false, ...(agentFilter ? { agentId: agentFilter } : {}) },
       include: { agent: true },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     });
@@ -351,10 +352,10 @@ export class ChatService {
     };
   }
 
-  /** 全部会话导出（D-062）：当前空间全部会话各生成一个 Markdown 文件，不读写磁盘。 */
+  /** 全部会话导出（D-062）：当前空间全部会话各生成一个 Markdown 文件，不读写磁盘；隔离会话（D-063）不导出。 */
   async exportAllConversations(workspaceId: string): Promise<AllConversationsExport> {
     const conversations = await this.prisma.conversation.findMany({
-      where: { workspaceId },
+      where: { workspaceId, isolated: false },
       include: { agent: true },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     });

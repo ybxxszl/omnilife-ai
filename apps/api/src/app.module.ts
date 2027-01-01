@@ -15,9 +15,13 @@ import { ChatController } from './chat/chat.controller';
 import { ChatService } from './chat/chat.service';
 import { AiGateway } from './gateway/ai-gateway';
 import { HealthController } from './health.controller';
+import { InboxController } from './jobs/inbox.controller';
+import { InboxService } from './jobs/inbox.service';
 import { JobsController } from './jobs/jobs.controller';
 import { JobsSchedulerService } from './jobs/jobs-scheduler.service';
 import { JobsService } from './jobs/jobs.service';
+import { ScheduledTasksController } from './jobs/scheduled-tasks.controller';
+import { ScheduledTasksService } from './jobs/scheduled-tasks.service';
 import { MemoryController } from './memory/memory.controller';
 import { MemoryIoController } from './memory/memory-io.controller';
 import { MemoryIoService } from './memory/memory-io.service';
@@ -60,6 +64,8 @@ export class AppModule {
         ToolsController,
         McpController,
         JobsController,
+        ScheduledTasksController,
+        InboxController,
       ],
       providers: [
         { provide: APP_CONFIG, useValue: deps.config },
@@ -88,6 +94,8 @@ export class AppModule {
         ToolConfirmationsService,
         McpService,
         JobsService,
+        ScheduledTasksService,
+        InboxService,
         JobsSchedulerService,
         OriginGuard,
         AuthGuard,

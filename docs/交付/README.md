@@ -43,4 +43,5 @@
 | REQ-20261231-tool-write | P4 第二批：写入工具与用户确认交互（`save_memory`/`append_daily_note`、`ToolConfirmation`、SSE `tool_confirmation` 与确认 API、前端允许/拒绝） | REQ | done | 2026-12-31 | [REQ-20261231-tool-write.md](REQ-20261231-tool-write.md) |
 | REQ-20261231-mcp | P4 第三批：MCP 客户端与外部工具接入（`McpServer` 表与 CRUD/探测 API、远程 Streamable HTTP 客户端、`mcp__<服务器>__<工具>` 外部工具与确认流、前端参数 JSON 摘要预览） | REQ | done | 2026-12-31 | [REQ-20261231-mcp.md](REQ-20261231-mcp.md) |
 | REQ-20261231-manage-console | 管理界面缺口补齐：平台管理抽屉（助手/技能/工具授权/MCP 服务）与助手管理 API、可注册工具清单 | REQ | done | 2026-12-31 | [REQ-20261231-manage-console.md](REQ-20261231-manage-console.md) |
-| REQ-20261231-gap-fill | 剩余小缺口补齐：共享/知识库写入工具、用户画像编辑、导入覆盖更新、会话导出、工具调用历史回放 | REQ | draft | 2026-12-31 | [REQ-20261231-gap-fill.md](REQ-20261231-gap-fill.md) |
+| REQ-20261231-gap-fill | 剩余小缺口补齐：共享/知识库写入工具、用户画像编辑、导入覆盖更新、会话导出、工具调用历史回放 | REQ | done | 2026-12-31 | [REQ-20261231-gap-fill.md](REQ-20261231-gap-fill.md) |
+| REQ-20270101-scheduled-tasks | P5 第一批：定时任务与站内收件箱（用户自定义 cron 任务、隔离会话执行、手动触发、站内收件箱与任务管理界面） | REQ | done | 2027-01-01 | [REQ-20270101-scheduled-tasks.md](REQ-20270101-scheduled-tasks.md) |

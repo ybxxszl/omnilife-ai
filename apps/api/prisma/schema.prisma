@@ -6,6 +6,7 @@
 // 后台任务（D-054）：Job、JobRun（REQ-20261230-memory-autofill）。
 // 技能（D-057）：Skill（REQ-20261231-skills）。
 // 工具调用框架（D-058）：Agent.toolPolicy（REQ-20261231-tools）；写入工具与确认（D-059）：ToolConfirmation、MemoryEntrySource.tool（REQ-20261231-tool-write）；MCP 外部工具（D-060）：McpServer（REQ-20261231-mcp）；工具调用记录（D-062）：ToolCallRecord（REQ-20261231-gap-fill）。
+// 定时任务与站内收件箱（D-063）：ScheduledTask、ScheduledTaskRun、InboxItem、Conversation.isolated（REQ-20270101-scheduled-tasks）。
 
 generator client {
   provider = "prisma-client-js"
@@ -35,6 +36,9 @@ model Workspace {
   toolConfirmations ToolConfirmation[]
   mcpServers        McpServer[]
   toolCallRecords   ToolCallRecord[]
+  scheduledTasks    ScheduledTask[]
+  scheduledTaskRuns ScheduledTaskRun[]
+  inboxItems        InboxItem[]
 }
 
 /// 助手（D-044 / D-046）：空间内数据实体，人格分段存储；会话归属助手且创建后不可变
@@ -62,6 +66,7 @@ model Agent {
   memoryEntries   MemoryEntry[]
   dailyNotes      DailyNote[]
   skills          Skill[]
+  scheduledTasks  ScheduledTask[]
 
   @@unique([workspaceId, slug])
   @@index([workspaceId, sortOrder])
@@ -114,6 +119,8 @@ model Conversation {
   updatedAt    DateTime  @updatedAt
   /// 进行中的生成锁（D-039）：空表示空闲；生成期间心跳续期，超过阈值未续期视为过期可回收
   generatingAt DateTime?
+  /// 隔离会话（D-063）：定时任务执行创建，不进用户会话列表与整包导出
+  isolated     Boolean   @default(false)
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   agent     Agent     @relation(fields: [agentId], references: [id], onDelete: Restrict)
@@ -123,6 +130,7 @@ model Conversation {
 
   @@index([workspaceId, updatedAt])
   @@index([workspaceId, agentId, updatedAt])
+  @@index([workspaceId, isolated, updatedAt])
 }
 
 /// 登录失败节流（D-015 / D-019 / D-039）：按来源 IP 一行，窗口自首次尝试起算，多实例共享数据库时计数互通
@@ -346,6 +354,80 @@ model JobRun {
 
   @@index([jobId, startedAt])
   @@index([workspaceId, startedAt])
+}
+
+/// 定时任务投递方式（D-063）：none 仅记录执行结果；inbox 同时写入站内收件箱
+enum ScheduledTaskDelivery {
+  none
+  inbox
+}
+
+/// 用户自定义定时任务（D-063）：按 5 字段 cron 与指定时区在隔离会话中执行，可投递到站内收件箱
+model ScheduledTask {
+  id          String                @id @default(uuid())
+  workspaceId String
+  name        String
+  prompt      String
+  agentId     String
+  schedule    String
+  timezone    String                @default("Asia/Shanghai")
+  delivery    ScheduledTaskDelivery @default(none)
+  enabled     Boolean               @default(true)
+  nextRunAt   DateTime?
+  /// 执行租约（防并发重跑）：空或已过期才可获取
+  lockedUntil DateTime?
+  lastRunAt   DateTime?
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+
+  workspace  Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  agent      Agent              @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  runs       ScheduledTaskRun[]
+  inboxItems InboxItem[]
+
+  @@index([workspaceId, createdAt])
+  @@index([enabled, nextRunAt])
+}
+
+/// 定时任务执行记录（D-063）：每次执行留痕；error 只存脱敏描述，不含密钥、上游地址与响应体
+model ScheduledTaskRun {
+  id             String        @id @default(uuid())
+  taskId         String
+  workspaceId    String
+  status         JobRunStatus
+  trigger        JobRunTrigger
+  startedAt      DateTime      @default(now())
+  finishedAt     DateTime?
+  summary        String?
+  error          String?
+  conversationId String?
+  inboxItemId    String?
+  details        Json?
+  task           ScheduledTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  workspace      Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  inboxItems     InboxItem[]
+
+  @@index([taskId, startedAt])
+  @@index([workspaceId, startedAt])
+}
+
+/// 站内收件箱条目（D-063）：定时任务投递产物，可标记已读；删除任务后保留内容
+model InboxItem {
+  id          String           @id @default(uuid())
+  workspaceId String
+  taskId      String?
+  runId       String?
+  title       String
+  content     String
+  readAt      DateTime?
+  createdAt   DateTime         @default(now())
+
+  workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  task      ScheduledTask?    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  run       ScheduledTaskRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, readAt])
 }
 
 /// 写入工具确认（D-059）：模型请求写入类工具时先落一条待确认记录，用户经确认 API 允许/拒绝，流式端轮询等待
