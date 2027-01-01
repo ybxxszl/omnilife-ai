@@ -48,3 +48,4 @@
 | REQ-20270101-context-summary | 上下文超限界面提示与自动摘要（较早消息摘要注入、历史预算提示字段与对话抽屉提示） | REQ | done | 2027-01-01 | [REQ-20270101-context-summary.md](REQ-20270101-context-summary.md) |
 | REQ-20270101-inbox-enhance | P5 第二批：站内收件箱增强（关键词搜索、游标分页、删除与 `/inbox` 直达路由） | REQ | done | 2027-01-01 | [REQ-20270101-inbox-enhance.md](REQ-20270101-inbox-enhance.md) |
 | REQ-20270101-inbox-bulk | P5 第三批：站内收件箱批量操作、按任务筛选与导出（批量删除、清空收件箱、`taskId` 筛选与 JSON 导出） | REQ | done | 2027-01-01 | [REQ-20270101-inbox-bulk.md](REQ-20270101-inbox-bulk.md) |
+| REQ-20270101-task-exec-adv | P5 第四批：定时任务执行增强（无人值守只读工具调用、失败自动重试与任务级模型覆盖） | REQ | draft | 2027-01-01 | [REQ-20270101-task-exec-adv.md](REQ-20270101-task-exec-adv.md) |
