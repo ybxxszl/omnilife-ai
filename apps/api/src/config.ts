@@ -12,6 +12,12 @@ export interface AppConfig {
   contextMemoryBudgetChars: number;
   contextHistoryBudgetChars: number;
   contextSkillsBudgetChars: number;
+  /** 自动摘要（D-064）：历史总字符数超过阈值且被预算裁剪时生成较早消息摘要；0 表示关闭（默认）。 */
+  contextSummaryThresholdChars: number;
+  /** 摘要输出最大字符数（D-064）：1–20000，默认 2000。 */
+  contextSummaryMaxChars: number;
+  /** 摘要输入最大字符数（D-064）：1–500000，默认 30000。 */
+  contextSummaryMaxInputChars: number;
   /** 后台任务（D-054）：对话记忆提炼与每日自动填充开关（默认关闭），自动填充小时按 Asia/Shanghai（0–23，默认 1）。 */
   memoryAutoExtractEnabled: boolean;
   memoryAutofillEnabled: boolean;
@@ -41,6 +47,10 @@ const DEFAULT_CONTEXT_MEMORY_BUDGET_CHARS = '4000';
 const DEFAULT_CONTEXT_HISTORY_BUDGET_CHARS = '12000';
 const DEFAULT_CONTEXT_SKILLS_BUDGET_CHARS = '8000';
 const CONTEXT_BUDGET_MAX = 500000;
+const DEFAULT_CONTEXT_SUMMARY_THRESHOLD_CHARS = '0';
+const DEFAULT_CONTEXT_SUMMARY_MAX_CHARS = '2000';
+const CONTEXT_SUMMARY_MAX_CHARS_MAX = 20000;
+const DEFAULT_CONTEXT_SUMMARY_MAX_INPUT_CHARS = '30000';
 const DEFAULT_MEMORY_AUTO_EXTRACT_ENABLED = 'false';
 const DEFAULT_MEMORY_AUTOFILL_ENABLED = 'false';
 const DEFAULT_MEMORY_AUTOFILL_HOUR = '1';
@@ -158,6 +168,23 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
     contextSkillsBudgetChars: parseNonNegativeInt(
       'CONTEXT_SKILLS_BUDGET_CHARS',
       env.CONTEXT_SKILLS_BUDGET_CHARS ?? DEFAULT_CONTEXT_SKILLS_BUDGET_CHARS,
+      CONTEXT_BUDGET_MAX,
+    ),
+    contextSummaryThresholdChars: parseNonNegativeInt(
+      'CONTEXT_SUMMARY_THRESHOLD_CHARS',
+      env.CONTEXT_SUMMARY_THRESHOLD_CHARS ?? DEFAULT_CONTEXT_SUMMARY_THRESHOLD_CHARS,
+      CONTEXT_BUDGET_MAX,
+    ),
+    contextSummaryMaxChars: parseBoundedInt(
+      'CONTEXT_SUMMARY_MAX_CHARS',
+      env.CONTEXT_SUMMARY_MAX_CHARS ?? DEFAULT_CONTEXT_SUMMARY_MAX_CHARS,
+      1,
+      CONTEXT_SUMMARY_MAX_CHARS_MAX,
+    ),
+    contextSummaryMaxInputChars: parseBoundedInt(
+      'CONTEXT_SUMMARY_MAX_INPUT_CHARS',
+      env.CONTEXT_SUMMARY_MAX_INPUT_CHARS ?? DEFAULT_CONTEXT_SUMMARY_MAX_INPUT_CHARS,
+      1,
       CONTEXT_BUDGET_MAX,
     ),
     memoryAutoExtractEnabled: parseBoolean(

@@ -1,3 +1,5 @@
+import type { ContextNotice } from './chat-context';
+
 export const API_INTERNAL_URL = process.env.API_INTERNAL_URL || 'http://127.0.0.1:3001';
 
 export interface CurrentUser {
@@ -64,6 +66,8 @@ export interface ChatMessage {
 export interface ConversationDetail {
   conversation: ConversationSummary;
   messages: ChatMessage[];
+  /** 上下文提示（D-064）：历史被裁剪时附带；未裁剪时不返回。 */
+  context?: ContextNotice;
 }
 
 /** 服务端请求的失败原因：登录失效（401）与后端/网络故障严格区分，避免 API 故障被呈现为登录过期。 */

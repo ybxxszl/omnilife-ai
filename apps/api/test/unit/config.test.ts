@@ -14,7 +14,7 @@ const MODEL_ENV = {
   MODEL_NAME: ' gpt-4o-mini ',
 } as NodeJS.ProcessEnv;
 
-test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 10 次/900 秒、上下文预算 4000/12000/8000', () => {
+test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 10 次/900 秒、上下文预算 4000/12000/8000、摘要默认关闭', () => {
   const config = loadConfig({ ...baseEnv });
   assert.equal(config.apiPort, 3001);
   assert.equal(config.cookieSecure, true);
@@ -24,6 +24,9 @@ test('默认值：端口 3001、Cookie Secure 开启、不信任代理、节流 
   assert.equal(config.contextMemoryBudgetChars, 4000);
   assert.equal(config.contextHistoryBudgetChars, 12000);
   assert.equal(config.contextSkillsBudgetChars, 8000);
+  assert.equal(config.contextSummaryThresholdChars, 0);
+  assert.equal(config.contextSummaryMaxChars, 2000);
+  assert.equal(config.contextSummaryMaxInputChars, 30000);
   assert.equal(config.appOrigin, 'http://localhost:3000');
   assert.equal(config.modelSettings, null);
   assert.equal(config.memoryAutoExtractEnabled, false);
@@ -52,6 +55,33 @@ test('上下文预算变量：接受 0 到 500000 的整数，非法值启动失
     assert.throws(() => loadConfig({ ...baseEnv, CONTEXT_MEMORY_BUDGET_CHARS: raw }), /CONTEXT_MEMORY_BUDGET_CHARS/);
     assert.throws(() => loadConfig({ ...baseEnv, CONTEXT_HISTORY_BUDGET_CHARS: raw }), /CONTEXT_HISTORY_BUDGET_CHARS/);
     assert.throws(() => loadConfig({ ...baseEnv, CONTEXT_SKILLS_BUDGET_CHARS: raw }), /CONTEXT_SKILLS_BUDGET_CHARS/);
+  }
+});
+
+test('上下文摘要变量：阈值 0–500000、输出 1–20000、输入 1–500000，非法值只报变量名', () => {
+  const config = loadConfig({
+    ...baseEnv,
+    CONTEXT_SUMMARY_THRESHOLD_CHARS: '500000',
+    CONTEXT_SUMMARY_MAX_CHARS: '1',
+    CONTEXT_SUMMARY_MAX_INPUT_CHARS: '500000',
+  });
+  assert.equal(config.contextSummaryThresholdChars, 500000);
+  assert.equal(config.contextSummaryMaxChars, 1);
+  assert.equal(config.contextSummaryMaxInputChars, 500000);
+  assert.equal(loadConfig({ ...baseEnv, CONTEXT_SUMMARY_MAX_CHARS: '20000' }).contextSummaryMaxChars, 20000);
+
+  for (const raw of ['-1', '1.5', 'abc', '500001', '']) {
+    assert.throws(
+      () => loadConfig({ ...baseEnv, CONTEXT_SUMMARY_THRESHOLD_CHARS: raw }),
+      /CONTEXT_SUMMARY_THRESHOLD_CHARS/,
+    );
+    assert.throws(
+      () => loadConfig({ ...baseEnv, CONTEXT_SUMMARY_MAX_INPUT_CHARS: raw }),
+      /CONTEXT_SUMMARY_MAX_INPUT_CHARS/,
+    );
+  }
+  for (const raw of ['0', '20001', '-1', '1.5', 'abc', '']) {
+    assert.throws(() => loadConfig({ ...baseEnv, CONTEXT_SUMMARY_MAX_CHARS: raw }), /CONTEXT_SUMMARY_MAX_CHARS/);
   }
 });
 

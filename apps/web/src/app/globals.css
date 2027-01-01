@@ -1276,6 +1276,10 @@ input {
   margin-bottom: 10px;
 }
 
+.chat-context-notice {
+  margin-bottom: 10px;
+}
+
 .agent-bar {
   display: flex;
   align-items: center;

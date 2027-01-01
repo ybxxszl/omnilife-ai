@@ -7,6 +7,7 @@
 // 技能（D-057）：Skill（REQ-20261231-skills）。
 // 工具调用框架（D-058）：Agent.toolPolicy（REQ-20261231-tools）；写入工具与确认（D-059）：ToolConfirmation、MemoryEntrySource.tool（REQ-20261231-tool-write）；MCP 外部工具（D-060）：McpServer（REQ-20261231-mcp）；工具调用记录（D-062）：ToolCallRecord（REQ-20261231-gap-fill）。
 // 定时任务与站内收件箱（D-063）：ScheduledTask、ScheduledTaskRun、InboxItem、Conversation.isolated（REQ-20270101-scheduled-tasks）。
+// 上下文自动摘要（D-064）：Conversation.contextSummary / contextSummaryMessageCount（REQ-20270101-context-summary）。
 
 generator client {
   provider = "prisma-client-js"
@@ -121,6 +122,10 @@ model Conversation {
   generatingAt DateTime?
   /// 隔离会话（D-063）：定时任务执行创建，不进用户会话列表与整包导出
   isolated     Boolean   @default(false)
+  /// 较早消息的自动摘要（D-064）：历史超出预算与阈值时生成，作为参考数据注入系统上下文；空表示无摘要
+  contextSummary String @default("")
+  /// 摘要覆盖的最早消息条数（D-064）：被历史预算裁剪的前 N 条消息
+  contextSummaryMessageCount Int @default(0)
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   agent     Agent     @relation(fields: [agentId], references: [id], onDelete: Restrict)

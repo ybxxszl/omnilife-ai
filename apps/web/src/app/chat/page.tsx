@@ -2,6 +2,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 
 import { HomeView } from '@/app/HomeView';
+import type { ContextNotice } from '@/lib/chat-context';
 import { ServiceUnavailable } from '@/components/ServiceUnavailable';
 import {
   ChatMessage,
@@ -50,6 +51,7 @@ export default async function ChatPage(props: {
     : conversations[0]?.id ?? null;
   let activeId: string | null = null;
   let initialMessages: ChatMessage[] = [];
+  let initialContext: ContextNotice | null = null;
   if (target) {
     activeId = target;
     const detail = await fetchConversationDetail(cookieHeader, target);
@@ -60,6 +62,7 @@ export default async function ChatPage(props: {
     }
     activeId = detail.data.conversation.id;
     initialMessages = detail.data.messages;
+    initialContext = detail.data.context ?? null;
   }
 
   return (
@@ -73,6 +76,7 @@ export default async function ChatPage(props: {
       initialConversations={conversations}
       initialActiveId={activeId}
       initialMessages={initialMessages}
+      initialContext={initialContext}
     />
   );
 }

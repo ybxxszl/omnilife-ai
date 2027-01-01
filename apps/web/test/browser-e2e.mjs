@@ -560,23 +560,24 @@ async function main() {
   fakeUpstream = await startFakeUpstream();
   fakeMcp = await startFakeMcpServer();
 
-  const apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
+  const apiBaseEnv = {
+    ...process.env,
+    API_PORT: String(apiPort),
+    DATABASE_URL: dbUrl,
+    ADMIN_USERNAME,
+    ADMIN_PASSWORD,
+    APP_ORIGIN: webOrigin,
+    COOKIE_SECURE: 'false',
+    TRUST_PROXY: 'false',
+    MODEL_BASE_URL: fakeUpstream.baseUrl,
+    MODEL_API_KEY,
+    MODEL_NAME,
+    TOOLS_ENABLED: 'true',
+    MCP_ENABLED: 'true',
+  };
+  let apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
     cwd: apiDir,
-    env: {
-      ...process.env,
-      API_PORT: String(apiPort),
-      DATABASE_URL: dbUrl,
-      ADMIN_USERNAME,
-      ADMIN_PASSWORD,
-      APP_ORIGIN: webOrigin,
-      COOKIE_SECURE: 'false',
-      TRUST_PROXY: 'false',
-      MODEL_BASE_URL: fakeUpstream.baseUrl,
-      MODEL_API_KEY,
-      MODEL_NAME,
-      TOOLS_ENABLED: 'true',
-      MCP_ENABLED: 'true',
-    },
+    env: apiBaseEnv,
   });
   await waitFor(`${apiOrigin}/api/health`, 20_000, 'API');
   const nextBin = path.join(webDir, 'node_modules', '.bin', 'next');
@@ -1522,6 +1523,53 @@ async function main() {
   await cdp.click('.chat-fab');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '重新打开对话抽屉');
   await cdp.waitFor('!!document.querySelector(".chat-side-head .btn--small")', 10_000, '会话侧栏');
+  await cdp.waitFor('!!document.querySelector(".conv-list")', 10_000, '上下文测试会话列表加载');
+
+  // 8.60 上下文超限提示（D-064）：小预算 API 下新建会话发两轮，第二轮裁剪较早消息后展示提示
+  apiService.kill('SIGTERM');
+  await new Promise((resolve) => apiService.once('exit', () => resolve()));
+  apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
+    cwd: apiDir,
+    env: {
+      ...apiBaseEnv,
+      CONTEXT_HISTORY_BUDGET_CHARS: '20',
+      CONTEXT_SUMMARY_THRESHOLD_CHARS: '0',
+    },
+  });
+  await waitFor(`${apiOrigin}/api/health`, 20_000, '上下文提示 API');
+  await cdp.click('.chat-side-head .btn--small');
+  await cdp.waitFor(
+    'document.querySelector(".conv-select")?.textContent?.includes("新会话") && document.querySelectorAll(".msg").length === 0 && !!document.querySelector(".chat-input")',
+    10_000,
+    '新建上下文测试会话',
+  );
+  const contextLongPrompt = `这是一条很长的开场消息：${'内容'.repeat(20)}`;
+  await cdp.click('.chat-input');
+  await cdp.typeText(contextLongPrompt);
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  await cdp.waitFor(
+    'document.querySelectorAll(".msg--assistant").length === 1 && [...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送"))',
+    20_000,
+    '上下文测试首轮回复',
+  );
+  await cdp.click('.chat-input');
+  await cdp.typeText('第二条');
+  await cdp.evaluate('document.querySelector(".chat-input").focus()');
+  await cdp.pressKey('Enter');
+  await cdp.waitFor(
+    'document.querySelectorAll(".msg--user").length === 2 && [...document.querySelectorAll(".chat-composer-row .btn")].some((b) => b.textContent.includes("发送"))',
+    20_000,
+    '上下文测试第二轮回复',
+  );
+  await cdp.waitFor(
+    'document.querySelector(".chat-context-notice")?.innerText.includes("较早的 1 条消息没有带入上下文。")',
+    10_000,
+    '上下文超限提示',
+  );
+  const contextNoticeText = await cdp.evaluate('document.querySelector(".chat-context-notice")?.innerText ?? ""');
+  assert.equal(contextNoticeText.includes('这段对话有点长了'), true, '上下文提示应说明对话过长');
+  assert.equal(contextNoticeText.includes('CONTEXT_'), false, '提示不得暴露内部配置名');
 
   // 9. 窄屏视口：会话列表按钮不被主区覆盖（真实浏览器命中检查，防止响应式布局回归）
   await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -1562,7 +1610,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、上下文超限提示、后端故障提示');
 }
 
 try {

@@ -45,9 +45,11 @@ async function startFakeUpstream() {
         const messages = Array.isArray(body?.messages) ? body.messages : [];
         const systemContent =
           messages[0]?.role === 'system' && typeof messages[0].content === 'string' ? messages[0].content : '';
-        const content = systemContent.includes('每日记忆整理助手')
-          ? JSON.stringify({ facts: [] })
-          : 'E2E 定时任务回复：早安，今天也要好好吃饭。';
+        const content = systemContent.includes('摘要助手')
+          ? '较早对话摘要：E2E 上下文摘要。'
+          : systemContent.includes('每日记忆整理助手')
+            ? JSON.stringify({ facts: [] })
+            : 'E2E 定时任务回复：早安，今天也要好好吃饭。';
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }));
         return;
@@ -1628,6 +1630,82 @@ async function main() {
   });
   assert.equal(res.status, 200);
   assert.equal((await res.json()).outcome.status, 'skipped');
+
+  // 5.1h 上下文超限提示与自动摘要（D-064）：小预算裁剪触发摘要生成与注入、未到刷新下限复用、详情与 done 提示字段
+  configuredApiOutput += apiService.getOutput();
+  apiService.kill('SIGTERM');
+  await new Promise((resolve) => apiService.once('exit', () => resolve()));
+  apiService = spawnService('api', process.execPath, [path.join(apiDir, 'dist', 'main.js')], {
+    cwd: apiDir,
+    env: {
+      ...apiBaseEnv,
+      MODEL_BASE_URL: `${fakeUpstream.baseUrl}/`,
+      MODEL_API_KEY,
+      MODEL_NAME,
+      CONTEXT_HISTORY_BUDGET_CHARS: '10',
+      CONTEXT_SUMMARY_THRESHOLD_CHARS: '40',
+      CONTEXT_SUMMARY_MAX_CHARS: '100',
+      CONTEXT_SUMMARY_MAX_INPUT_CHARS: '500',
+    },
+  });
+  await waitFor(`${apiOrigin}/api/health`, 20_000, '摘要 API');
+  const summaryRequests = () =>
+    fakeUpstream.requests.filter(
+      (item) =>
+        item.body?.stream === false &&
+        typeof item.body?.messages?.[0]?.content === 'string' &&
+        item.body.messages[0].content.includes('摘要助手'),
+    );
+  res = await fetch(`${webOrigin}/api/conversations`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ agentId: agentsBody.agents[0].id }),
+  });
+  assert.equal(res.status, 201);
+  const summaryConversation = (await res.json()).conversation;
+  const longPrompt = `第一段背景：${'很长'.repeat(20)}`;
+  res = await fetch(`${webOrigin}/api/conversations/${summaryConversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: longPrompt }),
+  });
+  assert.equal(res.status, 200);
+  const firstTurnDone = parseSsePayload(await res.text(), 'done');
+  assert.equal('context' in firstTurnDone, false, '未裁剪时 done 不附带 context');
+  assert.equal(summaryRequests().length, 0);
+
+  // 第二轮：超预算裁剪 1 条且总长超阈值 → 先生成摘要，再注入本轮系统上下文
+  res = await fetch(`${webOrigin}/api/conversations/${summaryConversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '第二条' }),
+  });
+  assert.equal(res.status, 200);
+  const secondTurnDone = parseSsePayload(await res.text(), 'done');
+  assert.deepEqual(secondTurnDone.context, { trimmedMessages: 1, summarized: true });
+  assert.equal(summaryRequests().length, 1);
+  assert.equal(summaryRequests()[0].body.stream, false);
+  assert.ok((summaryRequests()[0].body.messages?.[1]?.content ?? '').includes(longPrompt));
+  const summaryStream = fakeUpstream.requests.at(-1).body;
+  assert.equal(summaryStream.stream, true);
+  assert.ok(summaryStream.messages[0].content.includes('# 对话摘要'));
+  assert.ok(summaryStream.messages[0].content.includes('较早对话摘要：E2E 上下文摘要。'));
+  assert.ok(summaryStream.messages[0].content.includes('# 上下文提示'));
+  assert.equal(summaryStream.messages[0].content.includes(longPrompt), false);
+
+  // 详情附带提示字段（按下一次发送预算计算）；第三轮仍裁剪且未到刷新下限 → 复用已有摘要，不重复调用
+  res = await fetch(`${webOrigin}/api/conversations/${summaryConversation.id}`, { headers: { cookie } });
+  const summaryDetail = await res.json();
+  assert.deepEqual(summaryDetail.context, { trimmedMessages: 2, summarized: true });
+  res = await fetch(`${webOrigin}/api/conversations/${summaryConversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '继续' }),
+  });
+  assert.equal(res.status, 200);
+  const thirdTurnDone = parseSsePayload(await res.text(), 'done');
+  assert.deepEqual(thirdTurnDone.context, { trimmedMessages: 2, summarized: true });
+  assert.equal(summaryRequests().length, 1);
 
   // 5.2 未配置模型（同端口切换为 MODEL_* 空串的 API）：status false、发送 400、/chat 显示提示并禁用输入
   configuredApiOutput += apiService.getOutput();

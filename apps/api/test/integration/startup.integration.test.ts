@@ -221,6 +221,34 @@ test('进程级启动失败：CONTEXT_SKILLS_BUDGET_CHARS 非法时非零退出�
   }
 });
 
+test('进程级启动失败：CONTEXT_SUMMARY_* 非法时非零退出且只报变量名', () => {
+  for (const raw of ['-1', '1.5', 'abc', '500001']) {
+    const bad = runMain({ CONTEXT_SUMMARY_THRESHOLD_CHARS: raw });
+    assert.equal(bad.status, 1, `CONTEXT_SUMMARY_THRESHOLD_CHARS=${raw}`);
+    assert.match(bad.output, /CONTEXT_SUMMARY_THRESHOLD_CHARS/, raw);
+    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
+  for (const raw of ['20001', '-1', '1.5', 'abc']) {
+    const bad = runMain({ CONTEXT_SUMMARY_MAX_CHARS: raw });
+    assert.equal(bad.status, 1, `CONTEXT_SUMMARY_MAX_CHARS=${raw}`);
+    assert.match(bad.output, /CONTEXT_SUMMARY_MAX_CHARS/, raw);
+    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
+  // 取值 0 为单字符，错误文案的取值范围本身含 "0"，只断言失败与变量名
+  const zeroMax = runMain({ CONTEXT_SUMMARY_MAX_CHARS: '0' });
+  assert.equal(zeroMax.status, 1);
+  assert.match(zeroMax.output, /CONTEXT_SUMMARY_MAX_CHARS/);
+  for (const raw of ['500001', '-1', '1.5', 'abc']) {
+    const bad = runMain({ CONTEXT_SUMMARY_MAX_INPUT_CHARS: raw });
+    assert.equal(bad.status, 1, `CONTEXT_SUMMARY_MAX_INPUT_CHARS=${raw}`);
+    assert.match(bad.output, /CONTEXT_SUMMARY_MAX_INPUT_CHARS/, raw);
+    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+  }
+  const zeroInput = runMain({ CONTEXT_SUMMARY_MAX_INPUT_CHARS: '0' });
+  assert.equal(zeroInput.status, 1);
+  assert.match(zeroInput.output, /CONTEXT_SUMMARY_MAX_INPUT_CHARS/);
+});
+
 test('进程级启动失败：TOOLS_ENABLED 非法时非零退出且只报变量名', () => {
   for (const raw of ['1', 'yes', 'TRUE', '']) {
     const bad = runMain({ TOOLS_ENABLED: raw });

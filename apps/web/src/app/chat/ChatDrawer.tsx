@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import {
+  describeContextNotice,
+  parseContextNotice,
+  type ContextNotice,
+} from '@/lib/chat-context';
 import type { AgentSummary, ChatMessage, ConversationSummary, HistoryToolCall } from '@/lib/server-api';
 import { SseParser } from '@omnilife/shared';
 
@@ -153,6 +158,8 @@ export interface ChatDrawerProps {
   initialConversations: ConversationSummary[];
   initialActiveId: string | null;
   initialMessages: ChatMessage[];
+  /** 首条会话详情的上下文提示（D-064）；无裁剪时为 null。 */
+  initialContext?: ContextNotice | null;
   /** 模型服务是否已配置：null 表示未知，按已配置渲染（发送时由后端报 MODEL_NOT_CONFIGURED）。 */
   modelConfigured: boolean | null;
   /** 当前空间的启用助手；空列表时隐藏助手选择器（仍可创建默认助手会话）。 */
@@ -165,6 +172,7 @@ export function ChatDrawer({
   initialConversations,
   initialActiveId,
   initialMessages,
+  initialContext = null,
   modelConfigured,
   agents,
   onClose,
@@ -185,6 +193,7 @@ export function ChatDrawer({
   const [toolCalls, setToolCalls] = useState<ToolCallStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [contextNotice, setContextNotice] = useState<ContextNotice | null>(initialContext);
   const [exporting, setExporting] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
@@ -277,14 +286,20 @@ export function ChatDrawer({
       }
       if (!res.ok) {
         setMessages([]);
+        setContextNotice(null);
         // 详情失败不静默：404 提示会话已删除，其余按服务不可用提示（D-035）
         setError(res.status === 404 ? ERROR_TEXT.NOT_FOUND : '服务暂时不可用，请稍后重试');
         return;
       }
-      const data = (await res.json()) as { conversation: ConversationSummary; messages: ChatMessage[] };
+      const data = (await res.json()) as {
+        conversation: ConversationSummary;
+        messages: ChatMessage[];
+        context?: unknown;
+      };
       // 快速切换会话时丢弃过期响应，避免旧会话详情覆盖当前会话
       if (seq !== detailSeqRef.current) return;
       setMessages(data.messages);
+      setContextNotice(parseContextNotice(data.context));
       setConversations((prev) => {
         const exists = prev.some((item) => item.id === data.conversation.id);
         const next = exists
@@ -387,6 +402,7 @@ export function ChatDrawer({
       setConversations((prev) => [created, ...prev]);
       setActiveId(created.id);
       setMessages([]);
+      setContextNotice(null);
       setRenamingId(null);
       syncUrl(created.id);
       inputRef.current?.focus();
@@ -466,6 +482,7 @@ export function ChatDrawer({
         setActiveId(next?.id ?? null);
         if (next) setSelectedAgentId(next.agentId);
         setMessages([]);
+        setContextNotice(null);
         syncUrl(next?.id ?? null);
         if (next) await loadDetail(next.id);
       }
@@ -561,13 +578,18 @@ export function ChatDrawer({
           return;
         }
         if (!res.ok) continue;
-        const data = (await res.json()) as { conversation: ConversationSummary; messages: ChatMessage[] };
+        const data = (await res.json()) as {
+          conversation: ConversationSummary;
+          messages: ChatMessage[];
+          context?: unknown;
+        };
         const last = data.messages[data.messages.length - 1];
         const synced =
           expectedText.length === 0 ||
           (last?.role === 'assistant' && last.content.startsWith(expectedText));
         if (synced) {
           setMessages(data.messages);
+          setContextNotice(parseContextNotice(data.context));
           setConversations((prev) =>
             sortConversations(prev.map((item) => (item.id === data.conversation.id ? data.conversation : item))),
           );
@@ -721,6 +743,7 @@ export function ChatDrawer({
           gotDone = true;
           const message = data.message as ChatMessage | undefined;
           const conversation = data.conversation as ConversationSummary | undefined;
+          setContextNotice(parseContextNotice(data.context));
           if (message) {
             setMessages((prev) => prev.map((item) => (item.id === localAssistantId ? message : item)));
           }
@@ -945,6 +968,11 @@ export function ChatDrawer({
             {exportNotice ? (
               <div className="notice chat-notice" role="status">
                 {exportNotice}
+              </div>
+            ) : null}
+            {contextNotice ? (
+              <div className="notice chat-context-notice" role="status">
+                {describeContextNotice(contextNotice)}
               </div>
             ) : null}
 

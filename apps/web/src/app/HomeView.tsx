@@ -6,6 +6,7 @@ import type { MouseEvent as ReactMouseEvent } from 'react';
 import { BrandMark } from '@/components/BrandMark';
 import { redirectToLogin } from '@/lib/memory-client';
 import type { AgentSummary, ChatMessage, ConversationSummary } from '@/lib/server-api';
+import type { ContextNotice } from '@/lib/chat-context';
 import { ChatDrawer } from './chat/ChatDrawer';
 import { InboxDrawer } from './inbox/InboxDrawer';
 import { ManageDrawer } from './manage/ManageDrawer';
@@ -30,6 +31,8 @@ export interface HomeViewProps {
   initialConversations: ConversationSummary[];
   initialActiveId: string | null;
   initialMessages: ChatMessage[];
+  /** 首条会话详情的上下文提示（D-064）；无裁剪时为 null。 */
+  initialContext?: ContextNotice | null;
 }
 
 export function HomeView({
@@ -44,6 +47,7 @@ export function HomeView({
   initialConversations,
   initialActiveId,
   initialMessages,
+  initialContext = null,
 }: HomeViewProps) {
   const [chatOpen, setChatOpen] = useState(initialOpen);
   const [memoryOpen, setMemoryOpen] = useState(initialMemoryOpen);
@@ -431,6 +435,7 @@ export function HomeView({
           initialConversations={snapshotUsable ? initialConversations : []}
           initialActiveId={snapshotUsable ? initialActiveId : null}
           initialMessages={snapshotUsable ? initialMessages : []}
+          initialContext={snapshotUsable ? initialContext : null}
           modelConfigured={modelConfigured}
           agents={agentList}
           onClose={closeChat}

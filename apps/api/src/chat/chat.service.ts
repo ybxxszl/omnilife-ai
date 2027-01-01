@@ -16,6 +16,12 @@ import { buildToolsSection } from '../tools/tools-retrieval';
 import { ToolsService } from '../tools/tools.service';
 import { trimHistoryToBudget } from './context-budget';
 import {
+  CONTEXT_SUMMARY_TIMEOUT_MS,
+  buildSummaryMessages,
+  needsContextSummary,
+  truncateSummary,
+} from './context-summary';
+import {
   DEFAULT_CONVERSATION_TITLE,
   deriveConversationTitle,
   validateAgentId,
@@ -74,6 +80,12 @@ export interface MessageView {
   toolCalls?: ToolCallView[];
 }
 
+/** 上下文提示（D-064）：历史被字符预算裁剪时附带，供界面提示较早消息未带入或已压缩为摘要。 */
+export interface ContextNoticeView {
+  trimmedMessages: number;
+  summarized: boolean;
+}
+
 /** 流式过程中收集的工具调用记录（D-062）：按事件更新状态，助手消息保存后统一落库。 */
 interface CollectedToolCall {
   toolCallId: string;
@@ -101,7 +113,7 @@ export interface StreamHandlers {
     summary: string;
     reason?: 'denied' | 'timeout';
   }): void;
-  done(payload: { message: MessageView; conversation: ConversationView }): void;
+  done(payload: { message: MessageView; conversation: ConversationView; context?: ContextNoticeView }): void;
   error(payload: { code: string; message: string }): void;
 }
 
@@ -275,7 +287,7 @@ export class ChatService {
   async getConversation(
     workspaceId: string,
     id: string,
-  ): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
+  ): Promise<{ conversation: ConversationView; messages: MessageView[]; context?: ContextNoticeView }> {
     const conversation = await this.findOwned(workspaceId, id);
     const [messages, records] = await Promise.all([
       this.prisma.message.findMany({
@@ -293,6 +305,19 @@ export class ChatService {
       list.push(toToolCallView(record));
       toolCallsByMessage.set(record.messageId, list);
     }
+    // 上下文提示（D-064）：按当前预算计算下一次发送会裁剪的最早消息条数；未裁剪时不附带字段以保持既有响应兼容
+    const trimmed = trimHistoryToBudget(
+      messages.map((row) => ({ role: row.role, content: row.content })),
+      this.config.contextHistoryBudgetChars,
+    );
+    const summarized =
+      this.config.contextSummaryThresholdChars > 0 &&
+      trimmed.omitted > 0 &&
+      conversation.contextSummaryMessageCount > 0 &&
+      conversation.contextSummaryMessageCount <= trimmed.omitted &&
+      conversation.contextSummary.trim().length > 0;
+    const context: ContextNoticeView | undefined =
+      trimmed.omitted > 0 ? { trimmedMessages: trimmed.omitted, summarized } : undefined;
     return {
       conversation: toConversationView(conversation),
       messages: messages.map((row) => {
@@ -300,6 +325,7 @@ export class ChatService {
         const toolCalls = row.role === 'assistant' ? toolCallsByMessage.get(row.id) : undefined;
         return toolCalls && toolCalls.length > 0 ? { ...view, toolCalls } : view;
       }),
+      ...(context ? { context } : {}),
     };
   }
 
@@ -452,17 +478,36 @@ export class ChatService {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { role: true, content: true },
       });
-      // 上下文由服务端装配（REQ-20261230-agent-persona / REQ-20261230-memory-context / REQ-20261231-skills / REQ-20261231-tools）：
+      // 上下文由服务端装配（REQ-20261230-agent-persona / REQ-20261230-memory-context / REQ-20261231-skills / REQ-20261231-tools / REQ-20270101-context-summary）：
       // 系统消息置于历史消息之前；记忆按「当前助手私有 + 共享」检索并带来源标注注入；
       // 技能按「全局 + 当前助手启用」注入目录并按用户消息关键词加载正文（工具开启且允许 read_skill 时只注入目录与提示，D-058）；
-      // 工具调用开启且当前助手有可用工具时追加 `# 工具` 分区并向上游发送 tools；历史消息按字符预算从旧到新裁剪，当前用户消息始终保留（D-052）
+      // 工具调用开启且当前助手有可用工具时追加 `# 工具` 分区并向上游发送 tools；历史消息按字符预算从旧到新裁剪，当前用户消息始终保留（D-052）；
+      // 自动摘要开启且历史超阈值时把被裁剪的较早消息生成摘要作为 `# 对话摘要` 参考数据注入，失败静默降级（D-064）
       let availableTools: ToolDefinition[] = [];
       if (this.config.toolsEnabled) {
         availableTools = await this.tools.resolveAvailableTools(workspaceId, conversation.agentId);
       }
       const useTools = availableTools.length > 0;
       const skillsDirectoryOnly = useTools && availableTools.some((tool) => tool.name === 'read_skill');
-      const [profile, memorySection, skillsSection] = await Promise.all([
+      const totalChars = history.reduce((sum, message) => sum + message.content.length, 0);
+      const { messages: budgetedHistory, omitted } = trimHistoryToBudget(
+        history,
+        this.config.contextHistoryBudgetChars,
+      );
+      const storedSummary = conversation.contextSummary.trim();
+      const storedCovered = conversation.contextSummaryMessageCount;
+      const canReuseStored = storedSummary.length > 0 && storedCovered > 0 && storedCovered <= omitted;
+      const summaryEnabled = this.config.contextSummaryThresholdChars > 0;
+      const refreshSummary =
+        summaryEnabled &&
+        needsContextSummary({
+          totalChars,
+          omitted,
+          thresholdChars: this.config.contextSummaryThresholdChars,
+          coveredCount: storedCovered,
+          hasSummary: canReuseStored,
+        });
+      const [profile, memorySection, skillsSection, generatedSummary] = await Promise.all([
         this.prisma.userProfile.findUnique({ where: { workspaceId } }),
         this.memory.buildMemoryContext({
           workspaceId,
@@ -477,11 +522,26 @@ export class ChatService {
           budgetChars: this.config.contextSkillsBudgetChars,
           directoryOnly: skillsDirectoryOnly,
         }),
+        refreshSummary ? this.summarizeEarlierMessages(history.slice(0, omitted), signal) : Promise.resolve(''),
       ]);
-      const { messages: budgetedHistory, omitted } = trimHistoryToBudget(
-        history,
-        this.config.contextHistoryBudgetChars,
-      );
+      let summaryText = '';
+      if (summaryEnabled && omitted > 0) {
+        if (refreshSummary && generatedSummary) {
+          summaryText = generatedSummary;
+          try {
+            await this.prisma.conversation.updateMany({
+              where: { id: conversation.id, workspaceId },
+              data: { contextSummary: summaryText, contextSummaryMessageCount: omitted },
+            });
+          } catch (error) {
+            const name = error instanceof Error ? error.name : 'UnknownError';
+            console.error(`[api] 保存对话摘要失败 ${name}`);
+          }
+        } else if (canReuseStored) {
+          // 未到刷新时机或本轮生成失败：沿用已有摘要，避免本轮上下文退化
+          summaryText = storedSummary;
+        }
+      }
       const toolsSection = useTools ? buildToolsSection(availableTools) : '';
       const systemPrompt = buildSystemPrompt({
         agent: conversation.agent,
@@ -489,8 +549,11 @@ export class ChatService {
         memory: memorySection,
         skills: skillsSection,
         tools: toolsSection,
+        summary: summaryText,
         omittedMessages: omitted,
       });
+      const contextNotice: ContextNoticeView | undefined =
+        omitted > 0 ? { trimmedMessages: omitted, summarized: summaryText.length > 0 } : undefined;
 
       handlers.start();
 
@@ -718,7 +781,11 @@ export class ChatService {
         }
         const doneMessage: MessageView =
           toolCallViews.length > 0 ? { ...toMessageView(saved), toolCalls: toolCallViews } : toMessageView(saved);
-        handlers.done({ message: doneMessage, conversation: toConversationView(updated) });
+        handlers.done({
+          message: doneMessage,
+          conversation: toConversationView(updated),
+          ...(contextNotice ? { context: contextNotice } : {}),
+        });
         // 完整回复落库后异步触发记忆提炼（D-054）：不阻塞 SSE、失败不影响本轮回复与落库
         try {
           this.jobs.scheduleExtraction({
@@ -740,6 +807,27 @@ export class ChatService {
       }
     } finally {
       await lock.release();
+    }
+  }
+
+  /** 生成较早消息摘要（D-064）：只记异常名；失败、超时或中止返回空串，由调用方降级为无摘要。 */
+  private async summarizeEarlierMessages(
+    messages: { role: string; content: string }[],
+    signal: AbortSignal,
+  ): Promise<string> {
+    try {
+      const request = buildSummaryMessages(messages, this.config.contextSummaryMaxInputChars);
+      if (request.length === 0) return '';
+      const raw = await this.gateway.complete({
+        messages: request,
+        signal,
+        timeoutMs: CONTEXT_SUMMARY_TIMEOUT_MS,
+      });
+      return truncateSummary(raw, this.config.contextSummaryMaxChars);
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      console.error(`[api] 生成对话摘要失败 ${name}`);
+      return '';
     }
   }
 
