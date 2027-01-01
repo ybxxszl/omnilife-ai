@@ -482,6 +482,49 @@ export class MemoryService {
     return { note: toDailyNoteView(row) };
   }
 
+  /**
+   * 对话内「记住」指令（D-069）：在单个事务内写入当前助手私有记忆条目（kind=fact、source=manual、
+   * sourceRef=会话 id）并追加当日日记（Asia/Shanghai，`### HH:mm` 分块，只追加不覆盖）。
+   */
+  async rememberExplicit(
+    workspaceId: string,
+    agentId: string,
+    content: string,
+    sourceRef: string,
+  ): Promise<{ entryId: string }> {
+    const now = new Date();
+    const date = shanghaiDateString(now);
+    const entry = `### ${shanghaiTimeString(now)}\n记住：${content}`;
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.memoryEntry.create({
+        data: {
+          workspaceId,
+          agentId,
+          kind: 'fact',
+          content,
+          tags: [],
+          privacyTier: 'private',
+          source: 'manual',
+          sourceRef,
+          confidence: 1,
+        },
+      });
+      await tx.$queryRaw`
+        INSERT INTO "DailyNote" ("id", "workspaceId", "agentId", "date", "content", "createdAt", "updatedAt")
+        VALUES (gen_random_uuid()::text, ${workspaceId}, ${agentId}, ${date}, ${entry}, ${now}, ${now})
+        ON CONFLICT ("workspaceId", "agentId", "date")
+        DO UPDATE SET
+          "content" = CASE
+            WHEN "DailyNote"."content" = '' THEN ${entry}
+            ELSE "DailyNote"."content" || E'\n\n' || ${entry}
+          END,
+          "updatedAt" = ${now}
+      `;
+      return row;
+    });
+    return { entryId: created.id };
+  }
+
   // ---------- 知识库页面 ----------
 
   async listKnowledgePages(

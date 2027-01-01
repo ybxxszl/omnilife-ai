@@ -24,6 +24,7 @@ import {
 import {
   DEFAULT_CONVERSATION_TITLE,
   deriveConversationTitle,
+  parseRememberCommand,
   validateAgentId,
   validateConversationTitle,
   validateMessageContent,
@@ -436,8 +437,10 @@ export class ChatService {
     const content = validateMessageContent(payload.content);
     if (!content) throw validationError();
 
+    // 对话内显式「记住」指令（D-069）：确定性保存记忆与日记，不调用模型，未配置模型时也可用
+    const remembered = parseRememberCommand(content);
     const runtime = this.config.modelSettings;
-    if (!runtime) throw modelNotConfigured();
+    if (!runtime && !remembered) throw modelNotConfigured();
     const conversation = await this.findOwned(workspaceId, conversationId);
     // 生成锁为数据库级（D-039）：原子获取 Conversation.generatingAt，多实例共享数据库时同样互斥
     const lock = await acquireGenerationLock(this.prisma, { workspaceId, conversationId: conversation.id });
@@ -471,6 +474,11 @@ export class ChatService {
         // 会话在取得生成锁之后、用户消息落库之前被并发删除：外键冲突按 NOT_FOUND 返回，不误报为内部错误
         if (isForeignKeyError(error)) throw notFound();
         throw error;
+      }
+
+      if (remembered) {
+        await this.completeRememberCommand(workspaceId, conversation, remembered, userCreatedAt, signal, handlers);
+        return;
       }
 
       const history = await this.prisma.message.findMany({
@@ -807,6 +815,71 @@ export class ChatService {
       }
     } finally {
       await lock.release();
+    }
+  }
+
+  /**
+   * 完成对话内「记住」指令（D-069）：写入当前助手私有记忆条目与当日日记，保存固定回复并走既有 SSE 契约；
+   * 不调用上游模型、不创建工具确认、不触发自动提炼。
+   */
+  private async completeRememberCommand(
+    workspaceId: string,
+    conversation: ConversationWithAgent,
+    remembered: string,
+    userCreatedAt: Date,
+    signal: AbortSignal,
+    handlers: StreamHandlers,
+  ): Promise<void> {
+    handlers.start();
+    try {
+      await this.memory.rememberExplicit(workspaceId, conversation.agentId, remembered, conversation.id);
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      console.error(`[api] 保存记住指令失败 ${name}`);
+      if (!signal.aborted) handlers.error({ code: ErrorCodes.INTERNAL_ERROR, message: '保存记忆失败' });
+      return;
+    }
+    const reply = `好的，记住了：${remembered}`;
+    const assistantCreatedAt = new Date(Math.max(Date.now(), userCreatedAt.getTime() + 1));
+    let saved: Message;
+    try {
+      saved = await this.prisma.message.create({
+        data: {
+          conversationId: conversation.id,
+          workspaceId,
+          role: 'assistant',
+          content: reply,
+          createdAt: assistantCreatedAt,
+        },
+      });
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      console.error(`[api] 保存记住回复失败 ${name}`);
+      if (!signal.aborted) {
+        handlers.error(
+          isForeignKeyError(error)
+            ? { code: ErrorCodes.NOT_FOUND, message: '会话不存在或已被删除' }
+            : { code: ErrorCodes.INTERNAL_ERROR, message: '保存回复失败' },
+        );
+      }
+      return;
+    }
+    if (signal.aborted) {
+      await this.touchConversation(conversation.id, assistantCreatedAt).catch(() => null);
+      return;
+    }
+    handlers.delta(reply);
+    try {
+      const updated = await this.touchConversation(conversation.id, assistantCreatedAt);
+      if (!updated) {
+        handlers.error({ code: ErrorCodes.NOT_FOUND, message: '会话不存在或已被删除' });
+        return;
+      }
+      handlers.done({ message: toMessageView(saved), conversation: toConversationView(updated) });
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      console.error(`[api] 更新会话失败 ${name}`);
+      handlers.error({ code: ErrorCodes.INTERNAL_ERROR, message: '保存回复失败' });
     }
   }
 

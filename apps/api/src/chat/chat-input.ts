@@ -43,3 +43,22 @@ export function validateAgentId(value: unknown): string | null {
 export function deriveConversationTitle(content: string): string {
   return Array.from(content.trim()).slice(0, TITLE_AUTO_LENGTH).join('');
 }
+
+/** 对话内「记住」指令（D-069）：内容去首尾空白后 1–500 字符。 */
+export const REMEMBER_COMMAND_MAX = 500;
+// 记住指令内容允许换行、制表与回车，其余控制字符拒绝
+const FORBIDDEN_REMEMBER_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const REMEMBER_COMMAND = /^(?:记住|\/记住)[：:，, \t]+([\s\S]*)$/;
+
+/**
+ * 解析对话内显式「记住」指令（D-069）：`记住` 或 `/记住` 后接 `：`/`:`/`，`/`,`/空白，
+ * 内容去首尾空白后 1–500 字符、允许换行与制表、拒绝其他控制字符；不匹配返回 null（按普通消息处理）。
+ */
+export function parseRememberCommand(content: string): string | null {
+  const match = REMEMBER_COMMAND.exec(content.trim());
+  if (!match) return null;
+  const remembered = match[1].trim();
+  if (remembered.length < 1 || remembered.length > REMEMBER_COMMAND_MAX) return null;
+  if (FORBIDDEN_REMEMBER_CONTROL.test(remembered)) return null;
+  return remembered;
+}

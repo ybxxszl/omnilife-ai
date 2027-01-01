@@ -1879,6 +1879,48 @@ async function main() {
     }
   }
 
+  // 对话内「记住」指令（D-069）：不调用上游、固定回复、写入当前助手私有记忆条目与当日日记
+  const upstreamBeforeRemember = fakeUpstream.requests.length;
+  res = await fetch(`${webOrigin}/api/conversations`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ agentId: agentsBody.agents[0].id }),
+  });
+  assert.equal(res.status, 201);
+  const rememberConversation = (await res.json()).conversation;
+  res = await fetch(`${webOrigin}/api/conversations/${rememberConversation.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ content: '记住：我喜欢喝乌龙茶' }),
+  });
+  assert.equal(res.status, 200);
+  const rememberSse = await res.text();
+  assert.ok(rememberSse.includes('好的，记住了：我喜欢喝乌龙茶'), '记住指令应返回固定回复');
+  assert.ok(rememberSse.includes('event: done'), '记住指令应走既有 SSE done 契约');
+  assert.equal(fakeUpstream.requests.length, upstreamBeforeRemember, '记住指令不应调用上游模型');
+  res = await fetch(`${webOrigin}/api/memory/entries?kind=fact`, { headers: { cookie } });
+  const rememberEntries = (await res.json()).entries;
+  const rememberedEntry = rememberEntries.find((entry) => entry.content === '我喜欢喝乌龙茶');
+  assert.ok(rememberedEntry, '记住指令应写入私有记忆条目');
+  assert.equal(rememberedEntry.privacyTier, 'private');
+  assert.equal(rememberedEntry.source, 'manual');
+  res = await fetch(`${webOrigin}/api/memory/daily-notes`, { headers: { cookie } });
+  const rememberNotes = (await res.json()).notes;
+  assert.ok(
+    rememberNotes.some((note) => note.content.includes('记住：我喜欢喝乌龙茶')),
+    '记住指令应追加当日日记',
+  );
+  res = await fetch(`${webOrigin}/api/conversations/${rememberConversation.id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
+  res = await fetch(`${webOrigin}/api/memory/entries/${rememberedEntry.id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
+
   // 内置任务手动触发：每日自动填充可手动触发，记忆提炼为事件驱动拒绝手动触发
   res = await fetch(`${webOrigin}/api/jobs/memory_extract/run`, {
     method: 'POST',
