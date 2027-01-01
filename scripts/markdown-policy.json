@@ -379,6 +379,11 @@
       "path": "docs/交付/CR-20270101-backup-guide.md",
       "purpose": "备份与恢复指南（HELP.md / HELP.en.md §6.3：数据库逻辑备份与恢复、配置与密钥备份、恢复演练与回滚口径）的变更记录",
       "approval": "APPROVAL-USER-20270101-BACKUP-GUIDE"
+    },
+    {
+      "path": "docs/交付/REQ-20270101-observability.md",
+      "purpose": "可观测性（请求 ID、结构化错误日志与深度健康检查）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270101-OBSERVABILITY"
     }
   ]
 }
