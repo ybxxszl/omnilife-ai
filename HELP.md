@@ -192,6 +192,7 @@ docker compose up -d --build
 - `COOKIE_SECURE` 在 compose 中默认 `false` 以适配本地 http；**生产 HTTPS 必须设为 `true`**，并把 `APP_ORIGIN` 设为公网 https 源（如 `https://life.example.com`）。
 - 数据持久化在命名卷 `omnilife-pgdata`；升级后重跑 `docker compose up -d --build`，API 启动自动应用新迁移。
 - 登录节流需真实客户端 IP 时，在单层可信反代后设 `TRUST_PROXY=true`（取 `X-Forwarded-For` 最右项）；默认 `false` 仅取直连 IP（经 Web rewrite 时来源为 Web 服务地址，节流为全局计数，单用户场景可接受）。
+- 备份与恢复见 §6.3。
 
 ### 6.2 手动部署（不使用容器）
 
@@ -200,6 +201,79 @@ docker compose up -d --build
 - 模型配置写在 `apps/api/.env`（三项同配或全空），改后重启 API；升级或迁移时连同 env 文件妥善保存（Key 不入库）。
 - 从域二旧版本升级（D-031）：旧模型配置页只显示 API Key 掩码、无法回看明文，升级前向模型服务商重新获取（或确认）API Key；把 Base URL、模型名与 Key 写入 `MODEL_BASE_URL` / `MODEL_NAME` / `MODEL_API_KEY` 并确认无误，备份数据库后再 `prisma migrate deploy`；该迁移删除旧 `ModelConfig` 表且**不可回滚**（降级需自行重建旧表并重填配置），历史会话与消息保留。
 - 升级代码后：`pnpm install --frozen-lockfile` → `pnpm --filter @omnilife/api exec prisma migrate deploy` → 重新构建并重启 API 与 Web。
+- 备份与恢复见 §6.3。
+
+### 6.3 备份与恢复
+
+数据在哪里：
+
+- **PostgreSQL 是运行时唯一事实源**：会话与消息、记忆（条目/文档/每日日记/知识库/用户画像）、助手与人格、技能、工具授权、MCP 服务配置、定时任务与执行记录、站内收件箱、任务运行记录、登录节流与账号都在数据库。
+- **配置文件不在数据库内**：手动部署为 `apps/api/.env`（`DATABASE_URL`、`MODEL_*`、`ADMIN_*` 等）与 `apps/web/.env.local`；Docker Compose 部署为根目录 `.env`（`POSTGRES_PASSWORD`、`ADMIN_PASSWORD`、`MODEL_*` 等）。它们含模型 API Key 与数据库密码，需单独保存（权限 600、不进 git）；恢复数据库不会恢复 `.env`，`ADMIN_PASSWORD` 也不会覆盖库中已有账号。
+- **应用内导出是内容级备份，不是整库备份**：记忆管理抽屉「导入导出」/`GET /api/memory/export` 导出记忆文档、每日日记、知识库页面、用户画像（可按[记忆系统设计](docs/设计/记忆系统设计.md)的导入接口恢复）；对话抽屉/`GET /api/conversations/export` 导出会话与消息（只读，无导入接口）。技能、工具授权、MCP 服务、定时任务、站内收件箱、任务运行记录、助手账号等**不在**这两份导出内，完整备份必须做数据库转储。
+- 当前没有独立文件存储（技能附件只存相对路径清单），无需额外备份上传目录。
+
+#### 备份（PostgreSQL 逻辑备份）
+
+`pg_dump` 客户端版本应与服务端相同或更高（本项目服务端为 PostgreSQL 16+）。Docker Compose 部署直接用容器内客户端：
+
+```bash
+# 备份含个人数据与密码哈希，先建受限目录（权限 700）
+mkdir -p backups && chmod 700 backups
+docker compose exec -T db pg_dump -U omnilife -d omnilife -Fc > backups/omnilife-$(date +%F-%H%M).dump
+# 校验归档可读（能列出目录即文件完整）
+docker compose exec -T db pg_restore -l < backups/omnilife-$(date +%F-%H%M).dump | head
+```
+
+手动部署（本机或远程数据库，需本机安装 PostgreSQL 16+ 客户端）：
+
+```bash
+export DATABASE_URL='postgresql://user:password@host:5432/omnilife'   # 若含 Prisma 专用 ?schema=... 参数，先去掉查询串或改用 PG* 环境变量
+mkdir -p backups && chmod 700 backups
+pg_dump "$DATABASE_URL" -Fc -f backups/omnilife-$(date +%F-%H%M).dump
+pg_restore -l backups/omnilife-$(date +%F-%H%M).dump | head
+```
+
+- 转储只含结构与数据，不含数据库角色与密码；恢复到新环境时使用新 `.env` 的 `POSTGRES_PASSWORD` 即可（恢复命令加 `--no-owner --no-privileges`）。
+- 备份文件含全部记忆内容与账号密码哈希（argon2id），按敏感数据保管：加密或限制访问、异地保留至少一份、不提交 git。
+- 建议每次升级/迁移前手动备份一次，并在日常使用中定期自动备份（如 cron / systemd timer 定时执行上面的 `pg_dump`，保留最近 N 份）；项目**没有内置定时备份、WAL 归档或时间点恢复（PITR）**，RPO 等于最近一次备份时间，需要更低 RPO 请自行启用 PostgreSQL 物理备份/WAL 归档。
+
+#### 恢复（覆盖操作，不可撤销）
+
+恢复前先确认备份文件完整并核对目标库；多实例共享同一数据库时先停所有 API 实例，避免写入。Docker Compose 部署：
+
+```bash
+# 1. 停止写入（API 启动时会自动执行迁移，先停掉）
+docker compose stop api web
+# 2. 重建空库并恢复（会清空当前数据；确认备份文件后再执行）
+docker compose exec -T db psql -U omnilife -d postgres -c "DROP DATABASE IF EXISTS omnilife;" -c "CREATE DATABASE omnilife;"
+docker compose exec -T db pg_restore -U omnilife -d omnilife --no-owner --no-privileges < backups/omnilife-YYYY-MM-DD-HHMM.dump
+# 3. 启动（API 启动时自动补齐可能的后续迁移）
+docker compose up -d api web
+```
+
+全新环境（无数据卷或刚建卷）恢复：先 `docker compose up -d db`（首次初始化会按 `POSTGRES_DB` 建库 `omnilife`），再执行第 2、3 步；若已有旧数据卷，按上面先停 API/Web 并重建空库。
+
+手动部署：
+
+```bash
+# 停 API 与 Web；在目标实例新建空库并让 DATABASE_URL 指向它
+pg_restore --no-owner --no-privileges -d "$DATABASE_URL" backups/omnilife-YYYY-MM-DD-HHMM.dump
+pnpm --filter @omnilife/api exec prisma migrate deploy   # 无待应用迁移时输出 No pending migrations
+pnpm --filter @omnilife/api build && pnpm --filter @omnilife/api start
+pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start
+```
+
+恢复后核对：
+
+- `curl http://127.0.0.1:3001/api/health` 返回 `{"status":"ok"}`；用原账号密码登录（账号随库恢复，`ADMIN_PASSWORD` 不重置已有账号）。
+- 抽查会话列表与历史消息、记忆管理抽屉（记忆条目/文档/每日日记/知识库/用户画像）、平台管理（助手/技能/工具授权/MCP 服务/定时任务）与站内收件箱。
+- 可选 SQL 核对：`SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;` 与 `SELECT count(*) FROM information_schema.tables WHERE table_schema='public';`。
+- 定期在临时库或临时容器演练恢复（恢复后登录、读写一条测试会话再删除），确认备份文件真的可用；2027-01-01 已在临时 PostgreSQL 16 容器完成 `pg_dump -Fc` → `pg_restore` 演练（22 张表、15 条迁移、数据行一致）。
+
+回滚与升级：
+
+- 任何 `prisma migrate deploy`（含 `docker compose up -d --build` 触发的 API 启动迁移）前先备份；部分迁移不可回滚（如 D-031 删除旧 `ModelConfig` 表），回滚只能恢复备份。
+- 恢复旧备份后启动新代码会自动应用后续迁移；跨版本降级需同时回退代码并恢复对应备份，不要让旧代码连新 schema 的库。
 
 ## 7. 测试与质量检查
 
@@ -237,6 +311,9 @@ docker compose up -d --build
 | 访问旧模型配置页返回 404 | 模型配置已改为 API 环境变量（D-031），旧页面、接口与数据表已移除；改在 `apps/api/.env` 配置 `MODEL_*` 并重启 |
 | 对话返回「模型服务返回错误（HTTP 401/404）」或「无法连接模型服务」 | 核对 `MODEL_BASE_URL`（通常以 `/v1` 结尾）、`MODEL_API_KEY`、`MODEL_NAME`，改后重启；服务端只报状态或通用原因，不回显 Key 与上游响应体 |
 | 同一会话发消息返回 409 `GENERATION_IN_PROGRESS` | 上一条回复仍在生成；等待或点「停止生成」后再发，或换会话并行 |
+| `pg_dump` / `pg_restore` 报版本不匹配或找不到命令 | 用与服务端同版本或更高的 PostgreSQL 客户端；Docker 部署改用 `docker compose exec -T db pg_dump ...` / `pg_restore ...`（容器内为 PostgreSQL 16） |
+| `pg_dump` 报连接参数非法（如 `schema` 无效） | `DATABASE_URL` 含 Prisma 专用查询参数，先去掉查询串或改用 `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` |
+| 恢复后数据为空或登录 401 | 确认恢复到了 API 实际使用的库（`DATABASE_URL` 指向的库）、恢复命令带 `--no-owner --no-privileges` 且未在恢复中途报错；`ADMIN_PASSWORD` 不会覆盖库中已有账号，需用备份时的账号密码登录 |
 
 ## 9. 目录速览
 

@@ -7,6 +7,7 @@ Your all-in-one personal AI hub for life and work.
 ## 快速开始
 
 - 使用手册：[HELP.md](HELP.md)（环境、配置、启动、测试与排障）；English: [HELP.en.md](HELP.en.md)。
+- 备份与恢复（数据库逻辑备份、配置与密钥备份、恢复与回滚）：见 [HELP.md §6.3](HELP.md)。
 - 依赖与命令：见 `package.json` 与 `ai-eng.config.json`。
 - 校验：`node scripts/gate.mjs --quick`（快速）/ `node scripts/gate.mjs`（全量）；装钩子：`node scripts/install-hooks.mjs`。
 - AI 代理与新成员入口：[AGENTS.md](AGENTS.md)（`CLAUDE.md` 只有 `@AGENTS.md` 一行导入）。

@@ -192,6 +192,7 @@ docker compose up -d --build
 - `COOKIE_SECURE` defaults to `false` in compose for local http; **production HTTPS must set it to `true`** and point `APP_ORIGIN` at the public https origin (e.g. `https://life.example.com`).
 - Data persists in the named volume `omnilife-pgdata`; after upgrading rerun `docker compose up -d --build` — the API applies new migrations on startup.
 - For real client IPs in rate limiting behind a single trusted reverse proxy, set `TRUST_PROXY=true` (rightmost `X-Forwarded-For`); default `false` uses the direct peer IP (through the web rewrite its source is the web server, making the limit global — acceptable for a single-user setup).
+- See §6.3 for backup and restore.
 
 ### 6.2 Manual deployment (without containers)
 
@@ -200,6 +201,79 @@ docker compose up -d --build
 - Model config lives in `apps/api/.env` (all three or all empty); restart the API after changes; keep the env file safe during upgrades or migrations (key never stored in the DB).
 - Upgrading from the earlier domain-2 version (D-031): the old model-config page only shows a masked API key, so obtain (or confirm) the key from your provider first; put base URL, model name and key into `MODEL_BASE_URL` / `MODEL_NAME` / `MODEL_API_KEY`, back up the database, then run `prisma migrate deploy`; the migration drops the old `ModelConfig` table and **cannot be rolled back** (downgrading requires recreating the table and re-entering config), while conversations and messages are kept.
 - To upgrade: `pnpm install --frozen-lockfile` → `pnpm --filter @omnilife/api exec prisma migrate deploy` → rebuild and restart API and web.
+- See §6.3 for backup and restore.
+
+### 6.3 Backup and restore
+
+Where the data lives:
+
+- **PostgreSQL is the single source of truth at runtime**: conversations and messages, memory (entries / documents / daily notes / knowledge pages / user profile), assistants and personas, skills, tool policies, MCP server configs, scheduled tasks and runs, inbox items, job runs, login throttles and accounts all live in the database.
+- **Config files are not in the database**: manual deployment keeps `apps/api/.env` (`DATABASE_URL`, `MODEL_*`, `ADMIN_*`, etc.) and `apps/web/.env.local`; Docker Compose uses the root `.env` (`POSTGRES_PASSWORD`, `ADMIN_PASSWORD`, `MODEL_*`, etc.). They contain the model API key and DB password — store them separately (mode 600, never commit); restoring the DB does not restore `.env`, and `ADMIN_PASSWORD` does not overwrite existing accounts in the DB.
+- **In-app export is content-level, not a full backup**: the memory console's Import/Export tab / `GET /api/memory/export` exports memory documents, daily notes, knowledge pages and the user profile (restorable via the memory import API in [memory system design](docs/设计/记忆系统设计.md)); the chat drawer / `GET /api/conversations/export` exports conversations and messages (read-only, no import endpoint). Skills, tool policies, MCP servers, scheduled tasks, inbox items, job runs and assistant accounts are **not** in these two exports — a full backup requires a database dump.
+- There is no separate file storage (skill attachments only store relative path lists), so no upload directory needs backing up.
+
+#### Backup (PostgreSQL logical dump)
+
+Use a `pg_dump` client matching or newer than the server (PostgreSQL 16+ here). With Docker Compose, use the client inside the container:
+
+```bash
+# Dumps contain personal data and password hashes; create a restricted directory first (mode 700)
+mkdir -p backups && chmod 700 backups
+docker compose exec -T db pg_dump -U omnilife -d omnilife -Fc > backups/omnilife-$(date +%F-%H%M).dump
+# Verify the archive is readable (listing the TOC proves the file is complete)
+docker compose exec -T db pg_restore -l < backups/omnilife-$(date +%F-%H%M).dump | head
+```
+
+Manual deployment (local or remote DB; requires a PostgreSQL 16+ client on the host):
+
+```bash
+export DATABASE_URL='postgresql://user:password@host:5432/omnilife'   # if it contains Prisma-only ?schema=..., drop the query string or use PG* env vars
+mkdir -p backups && chmod 700 backups
+pg_dump "$DATABASE_URL" -Fc -f backups/omnilife-$(date +%F-%H%M).dump
+pg_restore -l backups/omnilife-$(date +%F-%H%M).dump | head
+```
+
+- The dump contains schema and data only, not DB roles or passwords; restoring into a new environment uses the new `.env` `POSTGRES_PASSWORD` (pass `--no-owner --no-privileges` when restoring).
+- Backup files contain all memory content and password hashes (argon2id) — treat them as sensitive: encrypt or restrict access, keep an off-site copy, never commit them to git.
+- Back up manually before every upgrade/migration, and schedule regular backups for daily use (e.g. cron / systemd timer running the `pg_dump` above, keeping the last N copies). The project has **no built-in scheduled backup, WAL archiving or point-in-time recovery (PITR)**; RPO equals the time of the latest backup — enable PostgreSQL physical backup / WAL archiving yourself if you need a lower RPO.
+
+#### Restore (destructive and irreversible)
+
+Confirm the backup file is intact and the target database is correct first; with multiple API instances sharing one database, stop all of them to avoid writes. Docker Compose:
+
+```bash
+# 1. Stop writers (the API runs migrations on startup, so stop it first)
+docker compose stop api web
+# 2. Recreate an empty DB and restore (this wipes current data; double-check the backup file first)
+docker compose exec -T db psql -U omnilife -d postgres -c "DROP DATABASE IF EXISTS omnilife;" -c "CREATE DATABASE omnilife;"
+docker compose exec -T db pg_restore -U omnilife -d omnilife --no-owner --no-privileges < backups/omnilife-YYYY-MM-DD-HHMM.dump
+# 3. Start (the API applies any later migrations on startup)
+docker compose up -d api web
+```
+
+Fresh environment (no data volume yet): run `docker compose up -d db` first (first init creates `omnilife` per `POSTGRES_DB`), then steps 2 and 3; with an existing volume, stop API/web and recreate the empty DB as above.
+
+Manual deployment:
+
+```bash
+# Stop API and web; create an empty DB on the target instance and point DATABASE_URL at it
+pg_restore --no-owner --no-privileges -d "$DATABASE_URL" backups/omnilife-YYYY-MM-DD-HHMM.dump
+pnpm --filter @omnilife/api exec prisma migrate deploy   # prints "No pending migrations" when up to date
+pnpm --filter @omnilife/api build && pnpm --filter @omnilife/api start
+pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start
+```
+
+After restoring:
+
+- `curl http://127.0.0.1:3001/api/health` returns `{"status":"ok"}`; sign in with the original credentials (accounts come back with the DB; `ADMIN_PASSWORD` does not reset them).
+- Spot-check the conversation list and history, the memory console (entries / documents / daily notes / knowledge pages / profile), platform management (assistants / skills / tool policies / MCP servers / scheduled tasks) and the inbox.
+- Optional SQL checks: `SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;` and `SELECT count(*) FROM information_schema.tables WHERE table_schema='public';`.
+- Periodically rehearse a restore on a scratch DB or container (sign in, create and delete a test conversation) to prove the backup works; on 2027-01-01 a `pg_dump -Fc` → `pg_restore` drill was run on a temporary PostgreSQL 16 container (22 tables, 15 migrations, data rows intact).
+
+Rollback and upgrades:
+
+- Back up before any `prisma migrate deploy` (including the API startup migration triggered by `docker compose up -d --build`); some migrations are irreversible (e.g. D-031 drops the old `ModelConfig` table), so rolling back means restoring a backup.
+- Restoring an older backup and starting newer code applies later migrations automatically; downgrading across versions requires rolling back the code and restoring the matching backup together — never point old code at a newer schema.
 
 ## 7. Testing and quality gates
 
@@ -237,6 +311,9 @@ docker compose up -d --build
 | Old model-config page returns 404 | Model config now lives in API env vars (D-031); old page, endpoints and table removed — set `MODEL_*` in `apps/api/.env` and restart |
 | Chat returns "模型服务返回错误（HTTP 401/404）" or "无法连接模型服务" | Check `MODEL_BASE_URL` (usually ends with `/v1`), `MODEL_API_KEY`, `MODEL_NAME`, then restart; the server reports only status or generic reason, never key or raw upstream body |
 | Same conversation returns 409 `GENERATION_IN_PROGRESS` | A reply is still streaming; wait or click "停止生成" before sending again, or use another conversation |
+| `pg_dump` / `pg_restore` reports a version mismatch or command not found | Use a PostgreSQL client matching or newer than the server; with Docker use `docker compose exec -T db pg_dump ...` / `pg_restore ...` (PostgreSQL 16 inside the container) |
+| `pg_dump` rejects a connection parameter (e.g. invalid `schema`) | `DATABASE_URL` contains Prisma-only query params; drop the query string or use `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` |
+| Data is empty or login returns 401 after restore | Confirm you restored into the DB the API actually uses (`DATABASE_URL`), passed `--no-owner --no-privileges`, and saw no errors mid-restore; `ADMIN_PASSWORD` does not overwrite existing accounts — sign in with the credentials from the backup |
 
 ## 9. Repository layout
 

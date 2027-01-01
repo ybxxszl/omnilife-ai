@@ -7,6 +7,7 @@ Your all-in-one personal AI hub for life and work.
 ## Getting started
 
 - User guide: [HELP.en.md](HELP.en.md) (Chinese: [HELP.md](HELP.md)) — environment, configuration, startup, testing, troubleshooting.
+- Backup and restore (PostgreSQL logical dump, config and key backup, restore and rollback): see [HELP.en.md §6.3](HELP.en.md).
 - Dependencies and commands: see `package.json` and `ai-eng.config.json`.
 - Verification: `node scripts/gate.mjs --quick` (quick) / `node scripts/gate.mjs` (full); git hooks: `node scripts/install-hooks.mjs`.
 - Entry point for AI agents and newcomers: [AGENTS.md](AGENTS.md) (Claude Code reads `CLAUDE.md`, which only contains the `@AGENTS.md` import).
