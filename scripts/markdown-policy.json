@@ -374,6 +374,11 @@
       "path": "docs/交付/REQ-20270101-knowledge-autofill.md",
       "purpose": "知识库自动写入（每日自动填充提炼并写入知识库页面、按标题与来源键去重且不覆盖人工页面）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20270101-KNOWLEDGE-AUTOFILL"
+    },
+    {
+      "path": "docs/交付/CR-20270101-backup-guide.md",
+      "purpose": "备份与恢复指南（HELP.md / HELP.en.md §6.3：数据库逻辑备份与恢复、配置与密钥备份、恢复演练与回滚口径）的变更记录",
+      "approval": "APPROVAL-USER-20270101-BACKUP-GUIDE"
     }
   ]
 }
