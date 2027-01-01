@@ -34,6 +34,10 @@ export interface ScheduledTaskSummary {
   timezone: string;
   delivery: TaskDelivery;
   enabled: boolean;
+  model: string | null;
+  maxRetries: number;
+  retryCount: number;
+  retryAt: string | null;
   agentId: string;
   agent: TaskAgentRef;
   nextRunAt: string | null;
@@ -147,12 +151,39 @@ export function describeInboxEmpty(hasQuery: boolean): { title: string; hint: st
       };
 }
 
-/** 前端表单基础校验（与后端规则一致：名称 1–50、指令 1–2000、cron 5 字段）；合法返回 null。 */
+/** 失败自动重试上限（D-067）：与后端 `TASK_MAX_RETRIES` 一致。 */
+export const TASK_MAX_RETRIES = 3;
+
+/** 失败自动重试次数选项（D-067）：0–3 次。 */
+export const TASK_RETRY_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: '不重试' },
+  { value: 1, label: '重试 1 次' },
+  { value: 2, label: '重试 2 次' },
+  { value: 3, label: '重试 3 次' },
+];
+
+/**
+ * 重试状态文案（D-067）：有待执行的重试时展示时间与次数，
+ * 否则仅在开启自动重试时展示次数上限，未开启返回 null。
+ */
+export function describeTaskRetry(task: {
+  maxRetries: number;
+  retryCount: number;
+  retryAt: string | null;
+}): string | null {
+  if (task.retryAt) return `待自动重试：${formatTaskTime(task.retryAt)}（第 ${task.retryCount} 次）`;
+  if (task.maxRetries > 0) return `失败自动重试 ${task.maxRetries} 次`;
+  return null;
+}
+
+/** 前端表单基础校验（与后端规则一致：名称 1–50、指令 1–2000、cron 5 字段、模型覆盖 ≤ 128、重试 0–3 次）；合法返回 null。 */
 export function validateTaskForm(input: {
   name: string;
   prompt: string;
   schedule: string;
   agentId: string;
+  model?: string;
+  maxRetries?: number;
 }): string | null {
   const name = input.name.trim();
   if (!name) return '先给任务起个名字，写 1–50 个字。';
@@ -164,5 +195,13 @@ export function validateTaskForm(input: {
   if (!schedule) return '执行时间不能为空，例如 0 8 * * *（每天 8:00）。';
   if (schedule.split(/\s+/).length !== 5) return '执行时间要写 5 段 cron：分 时 日 月 周，例如 0 8 * * *。';
   if (!input.agentId) return '请选择一个助手来执行这个任务。';
+  const model = (input.model ?? '').trim();
+  if (model.length > 128) return '模型覆盖最多 128 个字。';
+  if (/[\u0000-\u001f\u007f]/.test(model)) return '模型覆盖不能包含控制字符。';
+  if (input.maxRetries !== undefined) {
+    if (!Number.isInteger(input.maxRetries) || input.maxRetries < 0 || input.maxRetries > TASK_MAX_RETRIES) {
+      return '失败自动重试要选 0–3 次。';
+    }
+  }
   return null;
 }

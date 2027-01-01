@@ -7,8 +7,10 @@ import { errorMessage, memoryRequest } from '@/lib/memory-client';
 import type { AgentSummary } from '@/lib/server-api';
 import {
   TASK_DELIVERY_LABELS,
+  TASK_RETRY_OPTIONS,
   TASK_TIMEZONE_OPTIONS,
   TASK_TRIGGER_LABELS,
+  describeTaskRetry,
   describeTaskRun,
   formatTaskSchedule,
   formatTaskTime,
@@ -26,6 +28,8 @@ interface TaskFormState {
   delivery: TaskDelivery;
   agentId: string;
   enabled: boolean;
+  model: string;
+  maxRetries: number;
 }
 
 function emptyForm(agentId: string): TaskFormState {
@@ -37,6 +41,8 @@ function emptyForm(agentId: string): TaskFormState {
     delivery: 'inbox',
     agentId,
     enabled: true,
+    model: '',
+    maxRetries: 0,
   };
 }
 
@@ -116,6 +122,8 @@ export function ScheduledTasksPanel() {
       delivery: task.delivery,
       agentId: task.agentId,
       enabled: task.enabled,
+      model: task.model ?? '',
+      maxRetries: task.maxRetries,
     });
     setFormError(null);
     setNotice(null);
@@ -138,6 +146,8 @@ export function ScheduledTasksPanel() {
       delivery: form.delivery,
       agentId: form.agentId,
       enabled: form.enabled,
+      model: form.model.trim() || null,
+      maxRetries: form.maxRetries,
     };
     setSaving(true);
     setFormError(null);
@@ -315,6 +325,32 @@ export function ScheduledTasksPanel() {
               </select>
             </label>
           </div>
+          <div className="mem-form-row">
+            <label className="mem-field">
+              <span>模型覆盖（可选，留空用默认模型，最多 128 字）</span>
+              <input
+                className="mem-input"
+                value={form.model}
+                maxLength={128}
+                placeholder="留空使用默认模型"
+                onChange={(event) => setForm((prev) => ({ ...prev, model: event.target.value }))}
+              />
+            </label>
+            <label className="mem-field">
+              <span>失败自动重试（定时触发失败后按 5/10/15 分钟重试）</span>
+              <select
+                className="mem-select"
+                value={String(form.maxRetries)}
+                onChange={(event) => setForm((prev) => ({ ...prev, maxRetries: Number(event.target.value) }))}
+              >
+                {TASK_RETRY_OPTIONS.map((option) => (
+                  <option key={option.value} value={String(option.value)}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <label className="mem-field">
             <span>任务指令（1–2000 字，每次执行都会发给助手）</span>
             <textarea
@@ -376,6 +412,7 @@ export function ScheduledTasksPanel() {
                     </span>
                     <span className="mem-chip">{task.enabled ? '启用' : '已停用'}</span>
                     <span className="mem-chip">{TASK_DELIVERY_LABELS[task.delivery]}</span>
+                    {task.model ? <span className="mem-chip">模型：{task.model}</span> : null}
                     <span>cron · {formatTaskSchedule(task.schedule, task.timezone)}</span>
                     <span>下次执行 {task.enabled ? formatTaskTime(task.nextRunAt) : '—'}</span>
                     <span>最近执行 {formatTaskTime(task.lastRunAt)}</span>
@@ -387,6 +424,7 @@ export function ScheduledTasksPanel() {
                     {task.lastRun ? (
                       <span>{TASK_TRIGGER_LABELS[task.lastRun.trigger] ?? task.lastRun.trigger}</span>
                     ) : null}
+                    {describeTaskRetry(task) ? <span>{describeTaskRetry(task)}</span> : null}
                   </div>
                 </div>
                 <span className="mem-actions">

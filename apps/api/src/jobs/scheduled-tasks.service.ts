@@ -9,10 +9,15 @@ import { MemoryService } from '../memory/memory.service';
 import { PrismaService } from '../prisma.service';
 import { SkillsService } from '../skills/skills.service';
 import { APP_CONFIG } from '../tokens';
+import type { ToolDefinition } from '../tools/tool-registry';
+import { buildToolsSection } from '../tools/tools-retrieval';
+import { ToolsService } from '../tools/tools.service';
 import { computeNextRunAt, SupportedTimezone, validateCronSchedule, validateTimezone } from './cron';
 import { describeJobError } from './memory-autofill';
 import {
   parseLimitParam,
+  parseTaskMaxRetries,
+  parseTaskModel,
   TASK_RUNS_DEFAULT_LIMIT,
   TASK_RUNS_MAX_LIMIT,
   validateTaskDelivery,
@@ -47,6 +52,10 @@ export interface TaskView {
   timezone: string;
   delivery: TaskDeliveryValue;
   enabled: boolean;
+  model: string | null;
+  maxRetries: number;
+  retryCount: number;
+  retryAt: string | null;
   agentId: string;
   agent: { id: string; slug: string; name: string; emoji: string };
   nextRunAt: string | null;
@@ -59,6 +68,8 @@ export interface TaskView {
 const LEASE_MS = 5 * 60 * 1000;
 const TASK_REPLY_MAX_TOKENS = 1000;
 const TASK_TEMPERATURE = 0.3;
+/** 失败自动重试延迟（分钟）：按已重试次数取 5 / 10 / 15 分钟（D-067）。 */
+const RETRY_DELAY_MINUTES = [5, 10, 15];
 
 function toRunView(run: ScheduledTaskRun): TaskRunView {
   return {
@@ -87,6 +98,10 @@ function toTaskView(task: TaskWithAgent, lastRun: ScheduledTaskRun | null): Task
     timezone: task.timezone,
     delivery: task.delivery,
     enabled: task.enabled,
+    model: task.model,
+    maxRetries: task.maxRetries,
+    retryCount: task.retryCount,
+    retryAt: task.retryAt ? task.retryAt.toISOString() : null,
     agentId: task.agentId,
     agent: {
       id: task.agent.id,
@@ -115,7 +130,9 @@ function asPayload(body: unknown): Record<string, unknown> {
  * 用户自定义定时任务（D-063，REQ-20270101-scheduled-tasks）：
  * - CRUD 与手动触发；定时执行由 JobsSchedulerService.tick 调用 runDueTasks；
  * - 执行在隔离会话（Conversation.isolated=true）内完成，不污染用户会话列表与整包导出；
- * - 非流式生成，系统上下文复用助手人格 + 用户画像 + 记忆检索 + 技能注入，不启用工具调用；
+ * - 非流式生成，系统上下文复用助手人格 + 用户画像 + 记忆检索 + 技能注入；
+ * - 工具调用（D-067）：TOOLS_ENABLED=true 时仅提供助手策略允许的内置只读工具（写入与 MCP 外部工具不提供、不确认）；
+ * - 任务级模型覆盖（D-067）：model 仅覆盖主模型名；失败自动重试（D-067）：定时触发失败按 5/10/15 分钟重试；
  * - 投递方式 none 仅记录结果，inbox 同时写入站内收件箱；失败记脱敏错误且不投递。
  */
 @Injectable()
@@ -126,6 +143,7 @@ export class ScheduledTasksService {
     private readonly gateway: AiGateway,
     private readonly memory: MemoryService,
     private readonly skills: SkillsService,
+    private readonly tools: ToolsService,
   ) {}
 
   async listTasks(workspaceId: string): Promise<{ tasks: TaskView[] }> {
@@ -170,6 +188,18 @@ export class ScheduledTasksService {
       if (valid === null) throw validationError();
       enabled = valid;
     }
+    let model: string | null = null;
+    if (payload.model !== undefined) {
+      const parsed = parseTaskModel(payload.model);
+      if (!parsed.ok) throw validationError();
+      model = parsed.value;
+    }
+    let maxRetries = 0;
+    if (payload.maxRetries !== undefined) {
+      const parsed = parseTaskMaxRetries(payload.maxRetries);
+      if (parsed === null || parsed === undefined) throw validationError();
+      maxRetries = parsed;
+    }
     const agentId = await this.resolveAgentId(workspaceId, payload.agentId);
     let nextRunAt: Date | null = null;
     if (enabled) {
@@ -179,7 +209,7 @@ export class ScheduledTasksService {
     }
 
     const created = await this.prisma.scheduledTask.create({
-      data: { workspaceId, name, prompt, agentId, schedule, timezone, delivery, enabled, nextRunAt },
+      data: { workspaceId, name, prompt, agentId, schedule, timezone, delivery, enabled, model, maxRetries, nextRunAt },
       include: { agent: { select: { id: true, slug: true, name: true, emoji: true } } },
     });
     return { task: toTaskView(created, null) };
@@ -232,10 +262,25 @@ export class ScheduledTasksService {
       if (valid !== enabled) scheduleChanged = true;
       enabled = valid;
     }
+    if ('model' in payload) {
+      const parsed = parseTaskModel(payload.model);
+      if (!parsed.ok) throw validationError();
+      data.model = parsed.value;
+    }
+    if ('maxRetries' in payload) {
+      const parsed = parseTaskMaxRetries(payload.maxRetries);
+      if (parsed === null || parsed === undefined) throw validationError();
+      data.maxRetries = parsed;
+    }
     if ('agentId' in payload) {
       data.agentId = await this.resolveAgentId(workspaceId, payload.agentId);
     }
 
+    // 调度/时区/启用状态变化时重置重试状态（D-067）
+    if (scheduleChanged) {
+      data.retryAt = null;
+      data.retryCount = 0;
+    }
     if (!enabled) {
       data.nextRunAt = null;
     } else if (scheduleChanged || existing.nextRunAt === null) {
@@ -309,7 +354,10 @@ export class ScheduledTasksService {
     }
 
     const due = await this.prisma.scheduledTask.findMany({
-      where: { enabled: true, nextRunAt: { lte: now } },
+      where: {
+        enabled: true,
+        OR: [{ nextRunAt: { lte: now } }, { retryAt: { lte: now } }],
+      },
       orderBy: [{ nextRunAt: 'asc' }, { id: 'asc' }],
     });
     for (const task of due) {
@@ -385,13 +433,16 @@ export class ScheduledTasksService {
   private async executeTask(task: ScheduledTask, trigger: 'schedule' | 'manual'): Promise<ScheduledTaskRun> {
     const now = new Date();
     if (!this.gateway.isConfigured()) {
+      await this.prisma.scheduledTask
+        .updateMany({ where: { id: task.id }, data: { retryAt: null, retryCount: 0 } })
+        .catch(() => undefined);
       return this.recordSkippedRun(task, trigger, '未配置模型，已跳过');
     }
 
     const leaseUntil = new Date(now.getTime() + LEASE_MS);
     const acquired = await this.prisma.scheduledTask.updateMany({
       where: { id: task.id, OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
-      data: { lockedUntil: leaseUntil },
+      data: { lockedUntil: leaseUntil, retryAt: null },
     });
     if (acquired.count === 0) {
       return this.recordSkippedRun(task, trigger, '任务正在执行，跳过');
@@ -428,6 +479,14 @@ export class ScheduledTasksService {
         },
       });
 
+      // 无人值守工具边界（D-067）：只提供助手策略允许的内置只读工具；写入与 MCP 外部工具不提供、不创建确认
+      let availableTools: ToolDefinition[] = [];
+      if (this.config.toolsEnabled) {
+        const resolved = await this.tools.resolveAvailableTools(task.workspaceId, agent.id);
+        availableTools = resolved.filter((tool) => tool.kind === 'read');
+      }
+      const useTools = availableTools.length > 0;
+      const skillsDirectoryOnly = useTools && availableTools.some((tool) => tool.name === 'read_skill');
       const [profile, memorySection, skillsSection] = await Promise.all([
         this.prisma.userProfile.findUnique({ where: { workspaceId: task.workspaceId } }),
         this.memory.buildMemoryContext({
@@ -441,6 +500,7 @@ export class ScheduledTasksService {
           agentId: agent.id,
           query: task.prompt,
           budgetChars: this.config.contextSkillsBudgetChars,
+          directoryOnly: skillsDirectoryOnly,
         }),
       ]);
       const systemPrompt = buildSystemPrompt({
@@ -448,17 +508,41 @@ export class ScheduledTasksService {
         profile: profile?.content ?? '',
         memory: memorySection,
         skills: skillsSection,
+        tools: useTools ? buildToolsSection(availableTools) : '',
       });
 
-      const raw = await this.gateway.complete({
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: task.prompt },
-        ],
-        maxTokens: TASK_REPLY_MAX_TOKENS,
-        temperature: TASK_TEMPERATURE,
-      });
-      const reply = raw.trim();
+      const messages = [
+        { role: 'system' as const, content: systemPrompt },
+        { role: 'user' as const, content: task.prompt },
+      ];
+      let reply = '';
+      let toolCalls: Array<{ id: string; name: string; ok: boolean; summary: string }> = [];
+      if (useTools) {
+        const executeTool = this.tools.createExecutor({
+          workspaceId: task.workspaceId,
+          agentId: agent.id,
+          allowedTools: availableTools.map((tool) => tool.name),
+        });
+        const result = await this.gateway.completeWithTools({
+          messages,
+          tools: availableTools.map((tool) => ({
+            type: 'function' as const,
+            function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+          })),
+          executeTool,
+          model: task.model ?? undefined,
+        });
+        reply = result.text.trim();
+        toolCalls = result.toolCalls;
+      } else {
+        const raw = await this.gateway.complete({
+          messages,
+          maxTokens: TASK_REPLY_MAX_TOKENS,
+          temperature: TASK_TEMPERATURE,
+          model: task.model ?? undefined,
+        });
+        reply = raw.trim();
+      }
       if (!reply) throw new Error('empty reply');
 
       const assistantAt = new Date();
@@ -510,12 +594,18 @@ export class ScheduledTasksService {
             inboxItemId: inboxItem ? inboxItem.id : null,
             delivery: task.delivery,
             replyChars: reply.length,
+            model: task.model ?? null,
+            toolCalls: toolCalls.map((call) => ({
+              name: call.name,
+              ok: call.ok,
+              summary: call.summary,
+            })),
           } as Prisma.InputJsonValue,
         },
       });
       await this.prisma.scheduledTask.update({
         where: { id: task.id },
-        data: { lastRunAt: finishedAt, ...(nextRunAt !== undefined ? { nextRunAt } : {}) },
+        data: { lastRunAt: finishedAt, retryCount: 0, retryAt: null, ...(nextRunAt !== undefined ? { nextRunAt } : {}) },
       });
       return updatedRun;
     } catch (error) {
@@ -528,13 +618,34 @@ export class ScheduledTasksService {
           trigger === 'schedule'
             ? computeNextRunAt(task.schedule, task.timezone as SupportedTimezone, finishedAt)
             : undefined;
+        // 定时触发失败自动重试（D-067）：剩余次数 > 0 时按 5/10/15 分钟延迟重试；用尽或手动触发不安排重试
+        const canRetry = trigger === 'schedule' && task.retryCount < task.maxRetries;
+        const retryDelayMinutes = RETRY_DELAY_MINUTES[Math.min(task.retryCount, RETRY_DELAY_MINUTES.length - 1)];
+        const retryAt = canRetry ? new Date(finishedAt.getTime() + retryDelayMinutes * 60 * 1000) : null;
         const failedRun = await this.prisma.scheduledTaskRun
-          .update({ where: { id: runId }, data: { status: JobRunStatus.failed, finishedAt, error: message } })
+          .update({
+            where: { id: runId },
+            data: {
+              status: JobRunStatus.failed,
+              finishedAt,
+              error: message,
+              details: {
+                attempt: task.retryCount + 1,
+                retryAt: retryAt ? retryAt.toISOString() : null,
+              } as Prisma.InputJsonValue,
+            },
+          })
           .catch(() => null);
+        const retryData =
+          trigger === 'schedule'
+            ? canRetry
+              ? { retryAt, retryCount: task.retryCount + 1 }
+              : { retryAt: null, retryCount: 0 }
+            : {};
         await this.prisma.scheduledTask
           .update({
             where: { id: task.id },
-            data: { lastRunAt: finishedAt, ...(nextRunAt !== undefined ? { nextRunAt } : {}) },
+            data: { lastRunAt: finishedAt, ...(nextRunAt !== undefined ? { nextRunAt } : {}), ...retryData },
           })
           .catch(() => undefined);
         if (failedRun) return failedRun;

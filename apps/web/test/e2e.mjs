@@ -153,6 +153,20 @@ async function startFakeUpstream() {
         res.end('data: [DONE]\n\n');
         return;
       }
+      // 定时任务执行增强（D-067）：TOOLS_ENABLED=true 时定时任务走流式工具循环，按任务指令返回固定回复
+      const scheduledPrompt =
+        Array.isArray(body?.tools) &&
+        body.tools.length > 0 &&
+        lastMessage?.role === 'user' &&
+        typeof lastMessage.content === 'string' &&
+        (lastMessage.content.includes('总结昨天的工作') || lastMessage.content.includes('整理今日待办'));
+      if (scheduledPrompt) {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: 'E2E 定时任务回复：早安，今天也要好好吃饭。' } }] })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       for (const text of STREAM_DELTAS) {
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
       }
@@ -1744,6 +1758,86 @@ async function main() {
   assert.equal(bulkAfterDelete.items.length, 1);
   assert.equal(bulkAfterDelete.items[0].id, bulkRun2.run.inboxItemId);
   assert.equal(bulkAfterDelete.unreadCount, 1);
+
+  // 定时任务执行增强（D-067）：模型覆盖、失败自动重试校验与执行记录字段
+  res = await fetch(`${webOrigin}/api/scheduled-tasks`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({
+      name: 'E2E 增强任务',
+      prompt: '总结昨天的工作',
+      schedule: '0 10 * * *',
+      delivery: 'none',
+      model: '  e2e-custom-model  ',
+      maxRetries: 2,
+    }),
+  });
+  assert.equal(res.status, 201);
+  const advTask = (await res.json()).task;
+  assert.equal(advTask.model, 'e2e-custom-model');
+  assert.equal(advTask.maxRetries, 2);
+  assert.equal(advTask.retryCount, 0);
+  assert.equal(advTask.retryAt, null);
+  for (const badBody of [
+    { name: 'E2E 坏模型', prompt: 'x', schedule: '0 8 * * *', model: 123 },
+    { name: 'E2E 坏模型', prompt: 'x', schedule: '0 8 * * *', model: 'a'.repeat(129) },
+    { name: 'E2E 坏模型', prompt: 'x', schedule: '0 8 * * *', model: 'bad\nmodel' },
+    { name: 'E2E 坏重试', prompt: 'x', schedule: '0 8 * * *', maxRetries: 4 },
+    { name: 'E2E 坏重试', prompt: 'x', schedule: '0 8 * * *', maxRetries: -1 },
+    { name: 'E2E 坏重试', prompt: 'x', schedule: '0 8 * * *', maxRetries: '2' },
+  ]) {
+    res = await fetch(`${webOrigin}/api/scheduled-tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+      body: JSON.stringify(badBody),
+    });
+    assert.equal(res.status, 400, `应 400：${JSON.stringify(badBody).slice(0, 80)}`);
+    assert.equal((await res.json()).code, 'VALIDATION_ERROR');
+  }
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${advTask.id}/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  const advRun = await res.json();
+  assert.equal(advRun.run.status, 'success');
+  assert.equal(advRun.run.inboxItemId, null);
+  assert.equal(advRun.run.details.model, 'e2e-custom-model');
+  assert.deepEqual(advRun.run.details.toolCalls, []);
+  assert.equal(advRun.task.model, 'e2e-custom-model');
+  assert.equal(advRun.task.retryCount, 0);
+  assert.equal(advRun.task.retryAt, null);
+  const advUpstream = fakeUpstream.requests.at(-1);
+  assert.equal(advUpstream.body.model, 'e2e-custom-model');
+  assert.equal(advUpstream.body.stream, true);
+  const advToolNames = (advUpstream.body.tools ?? []).map((tool) => tool.function?.name);
+  assert.ok(advToolNames.length > 0, '开启工具时应向定时任务提供只读工具');
+  assert.equal(advToolNames.includes('save_memory'), false, '定时任务不应提供写入工具');
+  assert.equal(
+    advToolNames.some((name) => typeof name === 'string' && name.startsWith('mcp__')),
+    false,
+    '定时任务不应提供 MCP 外部工具',
+  );
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${advTask.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ model: null, maxRetries: 1 }),
+  });
+  assert.equal(res.status, 200);
+  const advPatched = (await res.json()).task;
+  assert.equal(advPatched.model, null);
+  assert.equal(advPatched.maxRetries, 1);
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${advTask.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ maxRetries: 5 }),
+  });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${advTask.id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
 
   // 内置任务手动触发：每日自动填充可手动触发，记忆提炼为事件驱动拒绝手动触发
   res = await fetch(`${webOrigin}/api/jobs/memory_extract/run`, {

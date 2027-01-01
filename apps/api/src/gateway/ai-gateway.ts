@@ -21,6 +21,9 @@ import {
  * - streamChatWithTools：带工具调用循环的流式对话（最多 5 轮）；模型返回 tool_calls 时经 executeTool 执行
  *   并以 role=tool 回传后继续生成；主备回退仅在首轮尚无任何输出与工具执行前生效。
  * - complete：非流式补全（记忆提炼、摘要等内部任务）；主模型失败且配置了备用模型时回退一次。
+ * - completeWithTools：非流式工具调用（定时任务等无人值守场景，D-067）；复用 streamChatWithTools 的
+ *   工具循环并聚合文本，不提供确认能力（只提供只读工具，写入/外部工具不进入工具清单）。
+ * - `model` 可选覆盖（D-067）：仅覆盖主端点的模型名，Base URL/Key 与备用模型仍取环境变量配置。
  * 未配置模型抛 MODEL_NOT_CONFIGURED；两套模型都失败抛最后的 UpstreamError（信息已脱敏）。
  */
 
@@ -37,6 +40,8 @@ export interface GatewayCompleteOptions {
   timeoutMs?: number;
   maxTokens?: number;
   temperature?: number;
+  /** 任务级模型覆盖（D-067）：仅覆盖主端点模型名，不改变 Base URL/Key 与备用模型。 */
+  model?: string;
 }
 
 export interface GatewayToolCall {
@@ -75,6 +80,22 @@ export interface GatewayToolChatOptions {
   maxRounds?: number;
   firstByteTimeoutMs?: number;
   idleTimeoutMs?: number;
+  /** 任务级模型覆盖（D-067）：仅覆盖主端点模型名。 */
+  model?: string;
+}
+
+export interface GatewayToolCompleteOptions {
+  messages: UpstreamMessage[];
+  tools: UpstreamToolSpec[];
+  executeTool: (call: GatewayToolCall) => Promise<GatewayToolExecutionOutcome>;
+  signal?: AbortSignal;
+  maxRounds?: number;
+  model?: string;
+}
+
+export interface GatewayToolCompleteResult {
+  text: string;
+  toolCalls: Array<{ id: string; name: string; ok: boolean; summary: string }>;
 }
 
 export const DEFAULT_MAX_TOOL_ROUNDS = 5;
@@ -137,7 +158,9 @@ export class AiGateway {
     const maxRounds = options.maxRounds ?? DEFAULT_MAX_TOOL_ROUNDS;
 
     let lastError: UpstreamError | null = null;
-    for (const endpoint of endpoints) {
+    for (let index = 0; index < endpoints.length; index += 1) {
+      const endpoint = endpoints[index];
+      const modelName = index === 0 && options.model ? options.model : endpoint.model;
       // 已产出任何文本或已执行工具后不回退，避免重复输出或重复执行工具
       let produced = false;
       try {
@@ -148,7 +171,7 @@ export class AiGateway {
           for await (const event of streamChatCompletionWithTools({
             baseUrl: endpoint.baseUrl,
             apiKey: endpoint.apiKey,
-            model: endpoint.model,
+            model: modelName,
             messages,
             tools: options.tools,
             signal: options.signal,
@@ -224,12 +247,13 @@ export class AiGateway {
     const endpoints = settings.fallback ? [settings, settings.fallback] : [settings];
 
     let lastError: UpstreamError | null = null;
-    for (const endpoint of endpoints) {
+    for (let index = 0; index < endpoints.length; index += 1) {
+      const endpoint = endpoints[index];
       try {
         return await completeChatCompletion({
           baseUrl: endpoint.baseUrl,
           apiKey: endpoint.apiKey,
-          model: endpoint.model,
+          model: index === 0 && options.model ? options.model : endpoint.model,
           messages: options.messages,
           signal: options.signal,
           timeoutMs: options.timeoutMs,
@@ -243,5 +267,38 @@ export class AiGateway {
       }
     }
     throw lastError ?? new UpstreamError('模型服务调用失败');
+  }
+
+  /**
+   * 非流式工具调用（D-067）：复用 streamChatWithTools 的工具循环并聚合文本；
+   * 不提供确认能力（调用方只应传入只读工具，写入/外部工具不进入工具清单）。
+   */
+  async completeWithTools(options: GatewayToolCompleteOptions): Promise<GatewayToolCompleteResult> {
+    let text = '';
+    const toolCalls: GatewayToolCompleteResult['toolCalls'] = [];
+    for await (const event of this.streamChatWithTools({
+      messages: options.messages,
+      tools: options.tools,
+      executeTool: options.executeTool,
+      shouldConfirm: () => false,
+      maxRounds: options.maxRounds,
+      signal: options.signal,
+      model: options.model,
+    })) {
+      if (event.type === 'text') {
+        text += event.text;
+      } else if (event.type === 'tool_call') {
+        toolCalls.push({ id: event.id, name: event.name, ok: true, summary: '已执行' });
+      } else if (event.type === 'tool_result') {
+        const existing = toolCalls.find((item) => item.id === event.id);
+        if (existing) {
+          existing.ok = event.ok;
+          existing.summary = event.summary;
+        } else {
+          toolCalls.push({ id: event.id, name: event.name, ok: event.ok, summary: event.summary });
+        }
+      }
+    }
+    return { text, toolCalls };
   }
 }

@@ -1,7 +1,9 @@
 /**
- * 定时任务与站内收件箱输入校验（D-063，REQ-20270101-scheduled-tasks）：
+ * 定时任务与站内收件箱输入校验（D-063，REQ-20270101-scheduled-tasks；D-067，REQ-20270101-task-exec-adv）：
  * 合法返回规范化后的值，非法返回 null，由调用方统一映射为 400 VALIDATION_ERROR。
  */
+
+import { validateModelName } from '../chat/model-settings';
 
 export const TASK_NAME_MAX = 50;
 export const TASK_PROMPT_MAX = 2000;
@@ -14,6 +16,7 @@ export const INBOX_CURSOR_MAX = 100;
 export const INBOX_TASK_FILTER_MAX = 100;
 export const INBOX_BULK_MAX = 100;
 export const INBOX_EXPORT_MAX = 2000;
+export const TASK_MAX_RETRIES = 3;
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 // 任务指令允许换行、制表与回车，其余控制字符拒绝
@@ -120,4 +123,26 @@ export function parseInboxBulkIds(value: unknown): string[] | null {
     seen.add(trimmed);
   }
   return Array.from(seen);
+}
+
+export type TaskModelParse = { ok: true; value: string | null } | { ok: false };
+
+/**
+ * 任务级模型覆盖（D-067）：`null` 或仅空白表示清除覆盖；字符串须为合法模型名（去空白 1–128 字符、无控制字符）；
+ * 其他类型或非法模型名返回 `{ ok: false }`，由调用方映射为 400 VALIDATION_ERROR。
+ */
+export function parseTaskModel(value: unknown): TaskModelParse {
+  if (value === null) return { ok: true, value: null };
+  if (typeof value !== 'string') return { ok: false };
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return { ok: true, value: null };
+  const valid = validateModelName(trimmed);
+  return valid === null ? { ok: false } : { ok: true, value: valid };
+}
+
+/** 失败自动重试次数上限（D-067）：未提供返回 undefined；整数 0–3 合法；其余返回 null。 */
+export function parseTaskMaxRetries(value: unknown): number | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > TASK_MAX_RETRIES) return null;
+  return value;
 }

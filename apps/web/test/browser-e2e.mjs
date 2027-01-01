@@ -235,6 +235,21 @@ async function startFakeUpstream() {
         res.end('data: [DONE]\n\n');
         return;
       }
+      // 定时任务执行增强（D-067）：TOOLS_ENABLED=true 时定时任务走流式工具循环，按任务指令返回固定回复
+      const scheduledPrompt =
+        Array.isArray(body?.tools) &&
+        body.tools.length > 0 &&
+        lastMessage?.role === 'user' &&
+        typeof lastMessage.content === 'string' &&
+        (lastMessage.content.includes('总结昨天的工作，列出今天的三个重点。') || lastMessage.content.includes('整理今天的待办'));
+      if (scheduledPrompt) {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: '浏览器定时任务回复：今天的简报。' } }] })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       const lastUser = [...(body?.messages ?? [])].reverse().find((item) => item.role === 'user');
       const slow = typeof lastUser?.content === 'string' && lastUser.content.includes(STOP_MARKER);
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
@@ -1447,6 +1462,17 @@ async function main() {
   await cdp.waitFor('!!document.querySelector(\'#manage-panel-tasks input[placeholder="每日简报"]\')', 10_000, '新建任务表单');
   await cdp.fill('#manage-panel-tasks input[placeholder="每日简报"]', '浏览器测试任务');
   await cdp.fill('#manage-panel-tasks textarea', '总结昨天的工作，列出今天的三个重点。');
+  // 定时任务执行增强（D-067）：表单填写模型覆盖与失败自动重试次数
+  await cdp.fill('#manage-panel-tasks input[placeholder="留空使用默认模型"]', 'browser-custom-model');
+  const retrySelected = await cdp.evaluate(`(() => {
+    const select = Array.from(document.querySelectorAll('#manage-panel-tasks .mem-form select')).find((item) => item.closest('label')?.textContent?.includes('失败自动重试'));
+    if (!select) return null;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    setter.call(select, '2');
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return select.value;
+  })()`);
+  assert.equal(retrySelected, '2', '应选择失败自动重试 2 次');
   await cdp.click('#manage-panel-tasks .mem-form .mem-form-actions .btn:not(.btn--ghost)');
   await cdp.waitFor(
     'document.querySelector("#manage-panel-tasks")?.innerText.includes("定时任务已创建")',
@@ -1458,6 +1484,9 @@ async function main() {
     10_000,
     '新建任务出现在列表',
   );
+  const taskListText = await cdp.evaluate('document.querySelector("#manage-panel-tasks")?.innerText ?? ""');
+  assert.equal(taskListText.includes('模型：browser-custom-model'), true, '任务列表应展示模型覆盖');
+  assert.equal(taskListText.includes('失败自动重试 2 次'), true, '任务列表应展示失败自动重试次数');
   assert.equal(
     await cdp.evaluate('document.querySelectorAll("#manage-panel-tasks .mem-item").length'),
     1,
@@ -1474,6 +1503,14 @@ async function main() {
     10_000,
     '任务最近执行状态',
   );
+  await cdp.click('button[aria-label="编辑任务：浏览器测试任务"]');
+  await cdp.waitFor('!!document.querySelector(\'#manage-panel-tasks input[placeholder="留空使用默认模型"]\')', 10_000, '编辑任务表单');
+  const editFormValues = await cdp.evaluate(`(() => {
+    const modelInput = document.querySelector('#manage-panel-tasks input[placeholder="留空使用默认模型"]');
+    const retrySelect = Array.from(document.querySelectorAll('#manage-panel-tasks .mem-form select')).find((item) => item.closest('label')?.textContent?.includes('失败自动重试'));
+    return { model: modelInput?.value ?? null, retry: retrySelect?.value ?? null };
+  })()`);
+  assert.deepEqual(editFormValues, { model: 'browser-custom-model', retry: '2' }, '编辑表单应回填模型覆盖与重试次数');
   await cdp.pressKey('Escape');
   await cdp.waitFor('!document.querySelector("#manage-drawer")', 10_000, '关闭平台管理（定时任务）');
   await cdp.waitFor(
@@ -1781,7 +1818,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、收件箱直达与搜索、收件箱批量操作与筛选、上下文超限提示、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、收件箱直达与搜索、定时任务执行增强与收件箱批量操作、上下文超限提示、后端故障提示');
 }
 
 try {

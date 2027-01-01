@@ -9,6 +9,7 @@ import {
   INBOX_MAX_LIMIT,
   INBOX_QUERY_MAX,
   INBOX_TASK_FILTER_MAX,
+  TASK_MAX_RETRIES,
   TASK_NAME_MAX,
   TASK_PROMPT_MAX,
   TASK_RUNS_DEFAULT_LIMIT,
@@ -19,6 +20,8 @@ import {
   parseInboxQueryParam,
   parseInboxTaskFilterParam,
   parseLimitParam,
+  parseTaskMaxRetries,
+  parseTaskModel,
   validateTaskDelivery,
   validateTaskEnabled,
   validateTaskName,
@@ -145,4 +148,32 @@ test('收件箱批量删除 id 列表（D-066）：1–100 个非空去重 id，
     parseInboxBulkIds(Array.from({ length: INBOX_BULK_MAX + 1 }, (_, index) => `id-${index}`)),
     null,
   );
+});
+
+test('任务级模型覆盖（D-067）：null/空白清除，合法模型名去空白，其余非法', () => {
+  assert.deepEqual(parseTaskModel(null), { ok: true, value: null });
+  assert.deepEqual(parseTaskModel(''), { ok: true, value: null });
+  assert.deepEqual(parseTaskModel('   '), { ok: true, value: null });
+  assert.deepEqual(parseTaskModel('  gpt-4o-mini  '), { ok: true, value: 'gpt-4o-mini' });
+  assert.deepEqual(parseTaskModel('a'.repeat(128)), { ok: true, value: 'a'.repeat(128) });
+  assert.deepEqual(parseTaskModel('a'.repeat(129)), { ok: false });
+  assert.deepEqual(parseTaskModel('bad\nmodel'), { ok: false });
+  assert.deepEqual(parseTaskModel('bad\u0000model'), { ok: false });
+  assert.deepEqual(parseTaskModel(123), { ok: false });
+  assert.deepEqual(parseTaskModel(['gpt-4o']), { ok: false });
+  assert.deepEqual(parseTaskModel(undefined), { ok: false });
+});
+
+test('失败自动重试次数（D-067）：未提供返回 undefined，整数 0–3 合法，其余非法', () => {
+  assert.equal(TASK_MAX_RETRIES, 3);
+  assert.equal(parseTaskMaxRetries(undefined), undefined);
+  assert.equal(parseTaskMaxRetries(0), 0);
+  assert.equal(parseTaskMaxRetries(1), 1);
+  assert.equal(parseTaskMaxRetries(TASK_MAX_RETRIES), TASK_MAX_RETRIES);
+  assert.equal(parseTaskMaxRetries(-1), null);
+  assert.equal(parseTaskMaxRetries(TASK_MAX_RETRIES + 1), null);
+  assert.equal(parseTaskMaxRetries(1.5), null);
+  assert.equal(parseTaskMaxRetries('1'), null);
+  assert.equal(parseTaskMaxRetries(null), null);
+  assert.equal(parseTaskMaxRetries(true), null);
 });

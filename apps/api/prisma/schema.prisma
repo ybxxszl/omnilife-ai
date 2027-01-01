@@ -378,6 +378,14 @@ model ScheduledTask {
   timezone    String                @default("Asia/Shanghai")
   delivery    ScheduledTaskDelivery @default(none)
   enabled     Boolean               @default(true)
+  /// 任务级模型覆盖（D-067）：仅覆盖主模型名，空表示使用环境变量默认模型
+  model       String?
+  /// 定时触发失败后的自动重试次数上限（D-067，0–3）
+  maxRetries  Int                   @default(0)
+  /// 当前连续失败已重试次数（D-067）
+  retryCount  Int                   @default(0)
+  /// 下次自动重试时间（D-067）
+  retryAt     DateTime?
   nextRunAt   DateTime?
   /// 执行租约（防并发重跑）：空或已过期才可获取
   lockedUntil DateTime?

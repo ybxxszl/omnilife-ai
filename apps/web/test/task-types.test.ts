@@ -6,11 +6,14 @@ import {
   INBOX_TASK_FILTER_ALL,
   INBOX_TASK_FILTER_NONE,
   TASK_DELIVERY_LABELS,
+  TASK_MAX_RETRIES,
+  TASK_RETRY_OPTIONS,
   TASK_RUN_STATUS_LABELS,
   TASK_TIMEZONE_OPTIONS,
   TASK_TRIGGER_LABELS,
   buildInboxQuery,
   describeInboxEmpty,
+  describeTaskRetry,
   describeTaskRun,
   describeUnread,
   formatInboxExportName,
@@ -110,4 +113,29 @@ test('任务表单基础校验：名称、指令、cron 5 段与助手', () => {
   assert.match(validateTaskForm({ ...valid, schedule: '' }) ?? '', /不能为空/);
   assert.match(validateTaskForm({ ...valid, schedule: '0 8 * *' }) ?? '', /5 段/);
   assert.match(validateTaskForm({ ...valid, agentId: '' }) ?? '', /助手/);
+});
+
+test('任务表单增强校验（D-067）：模型覆盖长度与控制字符、失败自动重试 0–3 次', () => {
+  const valid = { name: '每日简报', prompt: '总结昨天的工作', schedule: '0 8 * * *', agentId: 'agent-1' };
+  assert.equal(validateTaskForm({ ...valid, model: '  gpt-4o-mini  ', maxRetries: 0 }), null);
+  assert.equal(validateTaskForm({ ...valid, model: 'a'.repeat(128), maxRetries: TASK_MAX_RETRIES }), null);
+  assert.match(validateTaskForm({ ...valid, model: 'a'.repeat(129) }) ?? '', /最多 128/);
+  assert.match(validateTaskForm({ ...valid, model: 'bad\nmodel' }) ?? '', /控制字符/);
+  assert.match(validateTaskForm({ ...valid, maxRetries: 4 }) ?? '', /0–3 次/);
+  assert.match(validateTaskForm({ ...valid, maxRetries: -1 }) ?? '', /0–3 次/);
+  assert.match(validateTaskForm({ ...valid, maxRetries: 1.5 }) ?? '', /0–3 次/);
+  assert.deepEqual(
+    TASK_RETRY_OPTIONS.map((item) => item.value),
+    [0, 1, 2, 3],
+  );
+  assert.equal(TASK_MAX_RETRIES, 3);
+});
+
+test('重试状态文案（D-067）：待重试显示时间与次数，开启未触发显示次数，未开启不显示', () => {
+  assert.equal(
+    describeTaskRetry({ maxRetries: 2, retryCount: 1, retryAt: '2027-01-01T00:30:00.000Z' }),
+    '待自动重试：2027-01-01 08:30（第 1 次）',
+  );
+  assert.equal(describeTaskRetry({ maxRetries: 2, retryCount: 0, retryAt: null }), '失败自动重试 2 次');
+  assert.equal(describeTaskRetry({ maxRetries: 0, retryCount: 0, retryAt: null }), null);
 });
