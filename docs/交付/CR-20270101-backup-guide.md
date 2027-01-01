@@ -30,7 +30,7 @@
 - [x] 场景 1（指南齐全）：`HELP.md` 与 `HELP.en.md` 的 §6.3 均含「数据在哪里 / 备份 / 恢复 / 恢复后核对 / 回滚与升级」五部分；§6.1 与 §6.2 末尾有交叉引用；§8 排障表各补 3 行；中英文内容一一对应（`文档核对`：`HELP.md` §6.3、`HELP.en.md` §6.3 与 §8）。
 - [x] 场景 2（命令实测）：备份与恢复命令在临时 PostgreSQL 16 容器实际跑通——`pg_dump -Fc` 归档可被 `pg_restore -l` 读取，恢复到新库后 22 张表、15 条已完成迁移、`Workspace` 行与源库一致，恢复后 `prisma migrate deploy` 无待应用迁移（`实测`：2027-01-01 临时容器演练，见「口径与依据」）。
 - [x] 场景 3（口径一致）：指南明确 PostgreSQL 为运行时唯一事实源、配置文件与模型 Key 单独保存不入库、应用内导出是内容级备份（技能/工具授权/MCP/定时任务/收件箱/任务运行/账号不在导出内）、备份含 argon2id 密码哈希需 600/700 权限与加密异地、项目无内置定时备份/WAL/PITR、恢复为覆盖操作须先停 API/Web 且 `ADMIN_PASSWORD` 不重置已有账号、迁移前先备份且不可回滚迁移只能恢复备份；与总体设计、隐私与信任设计、技术现状、术语表、D-071 一致（`文档核对`）。
-- [x] 场景 4（文档检查与门禁）：`check-doc-policy`、`check-doc-links`、`check-pitfalls`、`check-req-trace`、`check-md-approval --base origin/main` 与快速门禁 8 阶段通过（`实测`：__QUICK_GATE__）；全量门禁未运行——本批仅文档与台账变更，程序行为与测试代码未变，推送后由 CI 执行。
+- [x] 场景 4（文档检查与门禁）：`check-doc-policy`、`check-doc-links`、`check-pitfalls`、`check-req-trace`、`check-md-approval --base origin/main` 与快速门禁 8 阶段通过（`实测`：`gate-20270101T142928403Z.json`）；全量门禁未运行——本批仅文档与台账变更，程序行为与测试代码未变，推送后由 CI 执行。
 
 ## 待确认问题（一次确认）
 
@@ -57,5 +57,5 @@
 ## 验证结果
 
 - 证据等级：`实测`（2027-01-01 本机临时 PostgreSQL 16 容器完成备份恢复演练，并逐项运行文档检查与快速门禁）；`文档核对`（指南与设计文档、技术现状、决策台账、术语表一致性）。
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：五项文档检查通过；快速门禁 8 阶段 PASS（__QUICK_GATE__）。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `cee3d09`（`scripts/markdown-policy.json`，已推 origin/main）、实现与文档（本批，提交信息 `docs(CR-20270101-backup-guide): …`）。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：五项文档检查通过；快速门禁 8 阶段 PASS（`gate-20270101T142928403Z.json`）。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `cee3d09`（`scripts/markdown-policy.json`，已推 origin/main）、实现与文档 `ba491ac`、回填（本批）。
