@@ -329,6 +329,16 @@
       "path": "docs/交付/REQ-20261231-gap-fill.md",
       "purpose": "剩余小缺口补齐：共享记忆/知识库写入工具、用户画像编辑界面与 API、记忆与技能导入覆盖更新、会话导出与工具调用历史回放的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20261231-GAP-FILL"
+    },
+    {
+      "path": "docs/交付/REQ-20270101-scheduled-tasks.md",
+      "purpose": "P5 第一批：定时任务与站内收件箱（用户自定义 cron 任务、隔离会话执行、手动触发与执行记录、站内收件箱投递与任务管理界面）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270101-P5-SCHEDULED-TASKS"
+    },
+    {
+      "path": ".workbuddy/memory/2027-01-01.md",
+      "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
+      "approval": "APPROVAL-USER-20270101-P5-SCHEDULED-TASKS"
     }
   ]
 }
