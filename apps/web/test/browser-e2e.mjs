@@ -1727,6 +1727,82 @@ async function main() {
   await cdp.waitFor('!document.querySelector("#inbox-drawer")', 10_000, '关闭批量操作后的收件箱抽屉');
   assert.equal(await cdp.evaluate('window.location.pathname'), '/', '批量操作后关闭 /inbox 回到首页');
 
+  // 8.59d 收件箱时间范围筛选与关键词高亮（D-068）：datetime-local 输入、顺序校验、空态、清空条件与 <mark> 高亮
+  const filterSeed = await cdp.evaluate(`(async () => {
+    const created = await fetch('/api/scheduled-tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ name: '浏览器简报任务', prompt: '整理今天的待办', schedule: '0 9 * * *', delivery: 'inbox' }),
+    });
+    const task = (await created.json()).task;
+    const run = await (await fetch('/api/scheduled-tasks/' + encodeURIComponent(task.id) + '/run', {
+      method: 'POST',
+      credentials: 'same-origin',
+    })).json();
+    return { taskId: task.id, inboxItemId: run.run.inboxItemId };
+  })()`);
+  assert.ok(filterSeed.taskId && filterSeed.inboxItemId, '筛选测试应生成一条收件箱投递');
+  await cdp.navigate(`${webOrigin}/inbox`);
+  await cdp.waitFor('document.querySelectorAll("#inbox-drawer .inbox-item").length === 1', 10_000, '筛选测试条目加载');
+  const setInboxInput = async (ariaLabel, value) => {
+    await cdp.evaluate(`(() => {
+      const input = document.querySelector('#inbox-drawer input[aria-label=${JSON.stringify(ariaLabel)}]');
+      if (!input) throw new Error('找不到输入框 ' + ${JSON.stringify(ariaLabel)});
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+  };
+  // 关键词高亮：标题与正文中的「简报」都被包进 <mark class="inbox-highlight">
+  await setInboxInput('搜索收件箱', '简报');
+  await cdp.click('#inbox-drawer .inbox-search-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-item-title mark.inbox-highlight")?.textContent === "简报" && document.querySelector("#inbox-drawer .inbox-content mark.inbox-highlight")?.textContent === "简报"',
+    10_000,
+    '标题与正文关键词高亮',
+  );
+  // 开始时间设为未来：无匹配空态
+  await setInboxInput('开始时间', '2030-01-01T00:00');
+  await cdp.click('#inbox-drawer .inbox-search-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("没有找到匹配的收件箱内容。")',
+    10_000,
+    '时间范围无匹配空态',
+  );
+  // 开始时间晚于结束时间：前端校验提示且不请求
+  await setInboxInput('开始时间', '2030-01-02T00:00');
+  await setInboxInput('结束时间', '2030-01-01T00:00');
+  await cdp.click('#inbox-drawer .inbox-search-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-form-error")?.textContent.includes("开始时间不能晚于结束时间。")',
+    10_000,
+    '时间范围顺序校验提示',
+  );
+  // 清空条件：时间输入清空、恢复全部条目且高亮消失
+  await cdp.click('#inbox-drawer .inbox-clear-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-item-title mark.inbox-highlight") === null && document.querySelectorAll("#inbox-drawer .inbox-item").length === 1',
+    10_000,
+    '清空条件后恢复全部且取消高亮',
+  );
+  const clearedRange = await cdp.evaluate(`(() => {
+    const from = document.querySelector('#inbox-drawer input[aria-label="开始时间"]');
+    const to = document.querySelector('#inbox-drawer input[aria-label="结束时间"]');
+    const query = document.querySelector('#inbox-drawer input[aria-label="搜索收件箱"]');
+    return { from: from?.value ?? null, to: to?.value ?? null, query: query?.value ?? null };
+  })()`);
+  assert.deepEqual(clearedRange, { from: '', to: '', query: '' }, '清空条件应重置时间与关键词输入');
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#inbox-drawer")', 10_000, '关闭筛选测试收件箱抽屉');
+  await cdp.evaluate(`(async () => {
+    await fetch('/api/inbox/clear', { method: 'POST', credentials: 'same-origin' });
+    await fetch('/api/scheduled-tasks/' + encodeURIComponent(${JSON.stringify(filterSeed.taskId)}), {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    });
+  })()`);
+
   // 重新打开对话抽屉，供后续窄屏用例使用
   await cdp.click('.chat-fab');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '重新打开对话抽屉');
@@ -1818,7 +1894,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、收件箱直达与搜索、定时任务执行增强与收件箱批量操作、上下文超限提示、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、收件箱直达与搜索、定时任务执行增强、收件箱批量操作与时间范围筛选高亮、上下文超限提示、后端故障提示');
 }
 
 try {

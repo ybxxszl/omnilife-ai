@@ -114,13 +114,15 @@ export const INBOX_TASK_FILTER_NONE = 'none';
 export interface InboxQueryOptions {
   q?: string;
   taskId?: string | null;
+  from?: string | null;
+  to?: string | null;
   cursor?: string | null;
   limit?: number;
 }
 
 /**
  * 构造收件箱列表查询串（不含前导 `?`）：关键词去首尾空白后省略空值，
- * 任务筛选、游标与条数按需附带（D-065、D-066）。
+ * 任务筛选、时间范围（ISO 8601）、游标与条数按需附带（D-065、D-066、D-068）。
  */
 export function buildInboxQuery(options: InboxQueryOptions = {}): string {
   const params = new URLSearchParams();
@@ -129,8 +131,78 @@ export function buildInboxQuery(options: InboxQueryOptions = {}): string {
   if (q) params.set('q', q);
   const taskId = (options.taskId ?? '').trim();
   if (taskId) params.set('taskId', taskId);
+  const from = (options.from ?? '').trim();
+  if (from) params.set('from', from);
+  const to = (options.to ?? '').trim();
+  if (to) params.set('to', to);
   if (options.cursor) params.set('cursor', options.cursor);
   return params.toString();
+}
+
+const LOCAL_DATETIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+/**
+ * `datetime-local` 输入值（本地时间）转 ISO 8601 UTC 字符串（D-068）：
+ * 空值或非法日期时间返回 null；用于收件箱 `from`/`to` 参数。
+ */
+export function localTimeToIso(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const match = LOCAL_DATETIME.exec(trimmed);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  if (month < 1 || month > 12) return null;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > daysInMonth) return null;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const date = new Date(year, month - 1, day, hour, minute, second, 0);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toISOString();
+}
+
+/** 收件箱时间范围校验（D-068）：格式非法或开始晚于结束返回提示文案，合法返回 null。 */
+export function validateInboxTimeRange(fromLocal: string, toLocal: string): string | null {
+  const fromIso = localTimeToIso(fromLocal);
+  const toIso = localTimeToIso(toLocal);
+  if ((fromLocal.trim() && !fromIso) || (toLocal.trim() && !toIso)) return '时间格式不对，请重新选择。';
+  if (fromIso && toIso && Date.parse(fromIso) > Date.parse(toIso)) return '开始时间不能晚于结束时间。';
+  return null;
+}
+
+export interface HighlightPart {
+  text: string;
+  match: boolean;
+}
+
+/**
+ * 关键词高亮分段（D-068）：按已应用关键词做大小写不敏感、按字面匹配（不解释正则），
+ * 返回按顺序排列的 `{ text, match }` 片段；无关键词返回整段非匹配片段。
+ */
+export function highlightKeyword(text: string, keyword: string): HighlightPart[] {
+  if (!text) return [];
+  const needle = keyword.trim();
+  if (!needle) return [{ text, match: false }];
+  const lowerText = text.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  const parts: HighlightPart[] = [];
+  let index = 0;
+  while (index < text.length) {
+    const found = lowerText.indexOf(lowerNeedle, index);
+    if (found === -1) {
+      parts.push({ text: text.slice(index), match: false });
+      break;
+    }
+    if (found > index) parts.push({ text: text.slice(index, found), match: false });
+    parts.push({ text: text.slice(found, found + needle.length), match: true });
+    index = found + needle.length;
+  }
+  return parts;
 }
 
 /** 收件箱导出文件名（D-066）：`inbox-export-<时间戳>.json`，时间戳中的 `:` 与 `.` 替换为 `-`。 */

@@ -19,6 +19,9 @@ import {
   formatInboxExportName,
   formatTaskSchedule,
   formatTaskTime,
+  highlightKeyword,
+  localTimeToIso,
+  validateInboxTimeRange,
   validateTaskForm,
   type TaskRunSummary,
 } from '../src/lib/task-types';
@@ -138,4 +141,59 @@ test('重试状态文案（D-067）：待重试显示时间与次数，开启未
   );
   assert.equal(describeTaskRetry({ maxRetries: 2, retryCount: 0, retryAt: null }), '失败自动重试 2 次');
   assert.equal(describeTaskRetry({ maxRetries: 0, retryCount: 0, retryAt: null }), null);
+});
+
+test('收件箱查询串（D-068）：时间范围按需附带且与关键词、任务筛选、游标并存', () => {
+  const from = '2027-01-01T00:00:00.000Z';
+  const to = '2027-01-02T00:00:00.000Z';
+  assert.equal(buildInboxQuery({ from }), `limit=20&from=${encodeURIComponent(from)}`);
+  assert.equal(buildInboxQuery({ from, to }), `limit=20&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+  assert.equal(buildInboxQuery({ from: '  ', to: null }), 'limit=20');
+  assert.equal(
+    buildInboxQuery({ q: 'daily', taskId: 'task-1', from, to, cursor: 'item-1', limit: 5 }),
+    `limit=5&q=daily&taskId=task-1&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&cursor=item-1`,
+  );
+});
+
+test('收件箱时间范围（D-068）：本地时间转 ISO、非法格式与顺序校验', () => {
+  assert.equal(localTimeToIso(''), null);
+  assert.equal(localTimeToIso('   '), null);
+  assert.equal(localTimeToIso('2027-01-01'), null);
+  assert.equal(localTimeToIso('2027-02-30T08:00'), null);
+  assert.equal(localTimeToIso('2027-01-01T24:00'), null);
+  assert.equal(localTimeToIso('2027-01-01T08:30'), new Date(2027, 0, 1, 8, 30, 0, 0).toISOString());
+  assert.equal(localTimeToIso('2027-01-01T08:30:15'), new Date(2027, 0, 1, 8, 30, 15, 0).toISOString());
+  assert.equal(validateInboxTimeRange('', ''), null);
+  assert.equal(validateInboxTimeRange('2027-01-01T08:00', '2027-01-01T09:00'), null);
+  assert.equal(validateInboxTimeRange('2027-01-01T09:00', '2027-01-01T09:00'), null);
+  assert.match(validateInboxTimeRange('2027-01-01T10:00', '2027-01-01T09:00') ?? '', /不能晚于/);
+  assert.match(validateInboxTimeRange('bad', '') ?? '', /格式不对/);
+  assert.match(validateInboxTimeRange('', '2027-02-30T08:00') ?? '', /格式不对/);
+});
+
+test('关键词高亮分段（D-068）：大小写不敏感、按字面匹配、特殊字符不解释为正则', () => {
+  assert.deepEqual(highlightKeyword('', '简报'), []);
+  assert.deepEqual(highlightKeyword('每日简报', ''), [{ text: '每日简报', match: false }]);
+  assert.deepEqual(highlightKeyword('每日简报', '   '), [{ text: '每日简报', match: false }]);
+  assert.deepEqual(highlightKeyword('每日简报', '简报'), [
+    { text: '每日', match: false },
+    { text: '简报', match: true },
+  ]);
+  assert.deepEqual(highlightKeyword('Weekly REPORT weekly', 'weekly'), [
+    { text: 'Weekly', match: true },
+    { text: ' REPORT ', match: false },
+    { text: 'weekly', match: true },
+  ]);
+  assert.deepEqual(highlightKeyword('a.b*c', '.'), [
+    { text: 'a', match: false },
+    { text: '.', match: true },
+    { text: 'b*c', match: false },
+  ]);
+  assert.deepEqual(highlightKeyword('a.b*c', '.*'), [{ text: 'a.b*c', match: false }]);
+  assert.deepEqual(highlightKeyword('a*b', '*'), [
+    { text: 'a', match: false },
+    { text: '*', match: true },
+    { text: 'b', match: false },
+  ]);
+  assert.deepEqual(highlightKeyword('没有命中', '简报'), [{ text: '没有命中', match: false }]);
 });

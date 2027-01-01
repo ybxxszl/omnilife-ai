@@ -2471,6 +2471,13 @@ input {
   color: var(--ink-2);
 }
 
+.inbox-highlight {
+  background: rgba(124, 92, 255, 0.28);
+  color: var(--ink);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
 .inbox-toolbar-actions {
   display: flex;
   align-items: center;

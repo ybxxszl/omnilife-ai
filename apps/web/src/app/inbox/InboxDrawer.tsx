@@ -13,6 +13,9 @@ import {
   describeInboxEmpty,
   describeUnread,
   formatInboxExportName,
+  highlightKeyword,
+  localTimeToIso,
+  validateInboxTimeRange,
   type InboxItemSummary,
   type ScheduledTaskSummary,
 } from '@/lib/task-types';
@@ -38,6 +41,21 @@ export interface InboxDrawerProps {
   onUnreadChange?(count: number): void;
 }
 
+/** 关键词高亮渲染（D-068）：仅把匹配片段包进 `<mark>`，其余按纯文本输出，不注入 HTML。 */
+function renderHighlighted(text: string, keyword: string) {
+  const parts = highlightKeyword(text, keyword);
+  if (parts.length === 1 && !parts[0].match) return text;
+  return parts.map((part, index) =>
+    part.match ? (
+      <mark key={index} className="inbox-highlight">
+        {part.text}
+      </mark>
+    ) : (
+      <span key={index}>{part.text}</span>
+    ),
+  );
+}
+
 /** 本地 Blob 下载（D-066）：导出内容只保存在当前设备。 */
 function downloadBlob(filename: string, content: string, type: string): void {
   const blob = new Blob([content], { type });
@@ -53,8 +71,9 @@ function downloadBlob(filename: string, content: string, type: string): void {
 
 /**
  * 站内收件箱抽屉（D-063，REQ-20270101-scheduled-tasks；D-065，REQ-20270101-inbox-enhance；
- * D-066，REQ-20270101-inbox-bulk）：定时任务投递结果的列表、关键词搜索、按任务筛选、
- * 游标分页加载、标为已读、单条/批量删除、清空收件箱与导出。
+ * D-066，REQ-20270101-inbox-bulk；D-068，REQ-20270101-inbox-filter）：定时任务投递结果的
+ * 列表、关键词搜索与高亮、按任务与时间范围筛选、游标分页加载、标为已读、单条/批量删除、
+ * 清空收件箱与导出。
  */
 export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
   const [items, setItems] = useState<InboxItemSummary[]>([]);
@@ -68,6 +87,11 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
   const [exporting, setExporting] = useState(false);
   const [queryInput, setQueryInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
+  const [fromInput, setFromInput] = useState('');
+  const [toInput, setToInput] = useState('');
+  const [appliedFrom, setAppliedFrom] = useState('');
+  const [appliedTo, setAppliedTo] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
   const [taskFilter, setTaskFilter] = useState(INBOX_TASK_FILTER_ALL);
   const [tasks, setTasks] = useState<ScheduledTaskSummary[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -108,6 +132,8 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
           `/api/inbox?${buildInboxQuery({
             q: appliedQuery,
             taskId: taskFilter === INBOX_TASK_FILTER_ALL ? undefined : taskFilter,
+            from: appliedFrom,
+            to: appliedTo,
             limit: INBOX_PAGE_SIZE,
           })}`,
         );
@@ -126,7 +152,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     return () => {
       cancelled = true;
     };
-  }, [appliedQuery, taskFilter, reloadKey]);
+  }, [appliedQuery, appliedFrom, appliedTo, taskFilter, reloadKey]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -181,21 +207,35 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
 
   function submitSearch(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    const next = queryInput.trim();
+    const rangeError = validateInboxTimeRange(fromInput, toInput);
+    if (rangeError) {
+      setFormError(rangeError);
+      setNotice(null);
+      return;
+    }
+    setFormError(null);
     setNotice(null);
-    if (next === appliedQuery) {
+    const next = queryInput.trim();
+    const nextFrom = localTimeToIso(fromInput) ?? '';
+    const nextTo = localTimeToIso(toInput) ?? '';
+    if (next === appliedQuery && nextFrom === appliedFrom && nextTo === appliedTo) {
       setReloadKey((value) => value + 1);
     } else {
       setAppliedQuery(next);
+      setAppliedFrom(nextFrom);
+      setAppliedTo(nextTo);
     }
   }
 
   function clearSearch(): void {
     setNotice(null);
+    setFormError(null);
     setQueryInput('');
-    if (appliedQuery.length > 0) {
-      setAppliedQuery('');
-    }
+    setFromInput('');
+    setToInput('');
+    if (appliedQuery.length > 0) setAppliedQuery('');
+    if (appliedFrom.length > 0) setAppliedFrom('');
+    if (appliedTo.length > 0) setAppliedTo('');
     if (taskFilter !== INBOX_TASK_FILTER_ALL) {
       setTaskFilter(INBOX_TASK_FILTER_ALL);
     }
@@ -210,6 +250,8 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
         `/api/inbox?${buildInboxQuery({
           q: appliedQuery,
           taskId: taskFilter === INBOX_TASK_FILTER_ALL ? undefined : taskFilter,
+          from: appliedFrom,
+          to: appliedTo,
           cursor: nextCursor,
           limit: INBOX_PAGE_SIZE,
         })}`,
@@ -376,6 +418,8 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
       const params = new URLSearchParams();
       if (appliedQuery) params.set('q', appliedQuery);
       if (taskFilter !== INBOX_TASK_FILTER_ALL) params.set('taskId', taskFilter);
+      if (appliedFrom) params.set('from', appliedFrom);
+      if (appliedTo) params.set('to', appliedTo);
       const query = params.toString();
       const data = await memoryRequest<InboxExportResponse>(`/api/inbox/export${query ? `?${query}` : ''}`);
       downloadBlob(
@@ -393,7 +437,11 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     }
   }
 
-  const hasFilter = appliedQuery.length > 0 || taskFilter !== INBOX_TASK_FILTER_ALL;
+  const hasFilter =
+    appliedQuery.length > 0 ||
+    taskFilter !== INBOX_TASK_FILTER_ALL ||
+    appliedFrom.length > 0 ||
+    appliedTo.length > 0;
   const emptyText = describeInboxEmpty(hasFilter);
   const inboxEmpty = items.length === 0 && nextCursor === null && !hasFilter;
 
@@ -459,6 +507,26 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                     ))}
                   </select>
                 </label>
+                <label className="mem-field">
+                  <span>开始时间</span>
+                  <input
+                    type="datetime-local"
+                    className="mem-input"
+                    value={fromInput}
+                    aria-label="开始时间"
+                    onChange={(event) => setFromInput(event.target.value)}
+                  />
+                </label>
+                <label className="mem-field">
+                  <span>结束时间</span>
+                  <input
+                    type="datetime-local"
+                    className="mem-input"
+                    value={toInput}
+                    aria-label="结束时间"
+                    onChange={(event) => setToInput(event.target.value)}
+                  />
+                </label>
                 <button type="submit" className="btn btn--ghost btn--small inbox-search-btn" disabled={loading}>
                   搜索
                 </button>
@@ -466,7 +534,16 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                   type="button"
                   className="btn btn--ghost btn--small inbox-clear-btn"
                   onClick={clearSearch}
-                  disabled={loading || (queryInput.length === 0 && appliedQuery.length === 0 && taskFilter === INBOX_TASK_FILTER_ALL)}
+                  disabled={
+                    loading ||
+                    (queryInput.length === 0 &&
+                      appliedQuery.length === 0 &&
+                      fromInput.length === 0 &&
+                      toInput.length === 0 &&
+                      appliedFrom.length === 0 &&
+                      appliedTo.length === 0 &&
+                      taskFilter === INBOX_TASK_FILTER_ALL)
+                  }
                 >
                   清空条件
                 </button>
@@ -499,6 +576,12 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                 </button>
               </div>
             </div>
+
+            {formError ? (
+              <div className="notice notice--error inbox-form-error" role="alert">
+                {formError}
+              </div>
+            ) : null}
 
             {notice ? (
               <div className="notice notice--ok" role="status">
@@ -562,7 +645,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                               aria-label={`选择：${item.title}`}
                             />
                             <div>
-                              <p className="inbox-item-title">{item.title}</p>
+                              <p className="inbox-item-title">{renderHighlighted(item.title, appliedQuery)}</p>
                               <div className="mem-meta">
                                 <span className={`mem-chip${unread ? ' mem-chip--accent' : ''}`}>{unread ? '未读' : '已读'}</span>
                                 {item.taskName ? <span>来自任务 · {item.taskName}</span> : <span>来自已删除的任务</span>}
@@ -593,7 +676,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                             </button>
                           </div>
                         </div>
-                        <p className="inbox-content">{item.content}</p>
+                        <p className="inbox-content">{renderHighlighted(item.content, appliedQuery)}</p>
                       </li>
                     );
                   })}

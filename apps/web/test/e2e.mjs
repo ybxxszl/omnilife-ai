@@ -1839,6 +1839,46 @@ async function main() {
   });
   assert.equal(res.status, 204);
 
+  // 收件箱时间范围筛选与导出（D-068）：from/to 含边界、与关键词组合、时区偏移、非法 400
+  const inboxOnly = await (await fetch(`${webOrigin}/api/inbox`, { headers: { cookie } })).json();
+  assert.equal(inboxOnly.items.length, 1);
+  const inboxItemCreatedAt = Date.parse(inboxOnly.items[0].createdAt);
+  const rangeIso = (deltaMs) => new Date(Date.now() + deltaMs).toISOString();
+  const rangeFuture = encodeURIComponent(rangeIso(60 * 60 * 1000));
+  const rangePast = encodeURIComponent(rangeIso(-60 * 60 * 1000));
+  res = await fetch(`${webOrigin}/api/inbox?from=${rangePast}`, { headers: { cookie } });
+  assert.equal((await res.json()).items.length, 1);
+  res = await fetch(`${webOrigin}/api/inbox?to=${rangeFuture}`, { headers: { cookie } });
+  assert.equal((await res.json()).items.length, 1);
+  res = await fetch(`${webOrigin}/api/inbox?from=${rangeFuture}`, { headers: { cookie } });
+  assert.equal((await res.json()).items.length, 0);
+  res = await fetch(`${webOrigin}/api/inbox?to=${rangePast}`, { headers: { cookie } });
+  assert.equal((await res.json()).items.length, 0);
+  res = await fetch(`${webOrigin}/api/inbox?from=${rangePast}&to=${rangeFuture}&q=${encodeURIComponent('早安')}`, {
+    headers: { cookie },
+  });
+  assert.equal((await res.json()).items.length, 1);
+  // 带时区偏移的 ISO 时间与 UTC 等价
+  const offsetFrom = new Date(Date.now() - 60 * 60 * 1000 + 8 * 60 * 60 * 1000).toISOString().slice(0, 19) + '+08:00';
+  res = await fetch(`${webOrigin}/api/inbox?from=${encodeURIComponent(offsetFrom)}`, { headers: { cookie } });
+  assert.equal((await res.json()).items.length, 1);
+  assert.ok(inboxItemCreatedAt > Date.parse(offsetFrom));
+  res = await fetch(`${webOrigin}/api/inbox/export?from=${rangePast}&to=${rangeFuture}`, { headers: { cookie } });
+  assert.equal((await res.json()).total, 1);
+  res = await fetch(`${webOrigin}/api/inbox/export?from=${rangeFuture}`, { headers: { cookie } });
+  assert.equal((await res.json()).total, 0);
+  for (const query of [
+    'from=2027-01-01',
+    'from=2027-02-30T00%3A00%3A00Z',
+    `from=${rangeFuture}&to=${rangePast}`,
+  ]) {
+    for (const endpoint of ['/inbox', '/inbox/export']) {
+      res = await fetch(`${webOrigin}/api/${endpoint.slice(1)}?${query}`, { headers: { cookie } });
+      assert.equal(res.status, 400, `${endpoint}?${query} 应 400`);
+      assert.equal((await res.json()).code, 'VALIDATION_ERROR');
+    }
+  }
+
   // 内置任务手动触发：每日自动填充可手动触发，记忆提炼为事件驱动拒绝手动触发
   res = await fetch(`${webOrigin}/api/jobs/memory_extract/run`, {
     method: 'POST',

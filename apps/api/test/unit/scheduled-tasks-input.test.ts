@@ -9,6 +9,7 @@ import {
   INBOX_MAX_LIMIT,
   INBOX_QUERY_MAX,
   INBOX_TASK_FILTER_MAX,
+  INBOX_TIME_PARAM_MAX,
   TASK_MAX_RETRIES,
   TASK_NAME_MAX,
   TASK_PROMPT_MAX,
@@ -19,6 +20,7 @@ import {
   parseInboxCursorParam,
   parseInboxQueryParam,
   parseInboxTaskFilterParam,
+  parseInboxTimeParam,
   parseLimitParam,
   parseTaskMaxRetries,
   parseTaskModel,
@@ -176,4 +178,28 @@ test('失败自动重试次数（D-067）：未提供返回 undefined，整数 0
   assert.equal(parseTaskMaxRetries('1'), null);
   assert.equal(parseTaskMaxRetries(null), null);
   assert.equal(parseTaskMaxRetries(true), null);
+});
+
+test('收件箱时间范围参数（D-068）：空白视为未提供，带时区 ISO 8601 合法，其余非法', () => {
+  assert.equal(INBOX_TIME_PARAM_MAX, 40);
+  assert.equal(parseInboxTimeParam(undefined), undefined);
+  assert.equal(parseInboxTimeParam(''), undefined);
+  assert.equal(parseInboxTimeParam('   '), undefined);
+  assert.equal(parseInboxTimeParam('2027-01-01T00:00:00.000Z'), '2027-01-01T00:00:00.000Z');
+  assert.equal(parseInboxTimeParam('  2027-01-01T08:00:00+08:00  '), '2027-01-01T08:00:00+08:00');
+  assert.equal(parseInboxTimeParam('2027-01-01T00:00Z'), '2027-01-01T00:00Z');
+  assert.equal(parseInboxTimeParam('2024-02-29T23:59:59.999Z'), '2024-02-29T23:59:59.999Z');
+  assert.equal(parseInboxTimeParam('2027-02-29T00:00:00Z'), null);
+  assert.equal(parseInboxTimeParam('2027-02-30T00:00:00Z'), null);
+  assert.equal(parseInboxTimeParam('2027-13-01T00:00:00Z'), null);
+  assert.equal(parseInboxTimeParam('2027-01-01T24:00:00Z'), null);
+  assert.equal(parseInboxTimeParam('2027-01-01T00:00:00'), null);
+  assert.equal(parseInboxTimeParam('2027-01-01'), null);
+  assert.equal(parseInboxTimeParam('2027-01-01 00:00:00Z'), null);
+  assert.equal(parseInboxTimeParam('2027-01-01T00:00:00+99:00'), null);
+  assert.equal(parseInboxTimeParam('2027-01-01T00:00:00+14:30'), null);
+  assert.equal(parseInboxTimeParam('2027-01-01T00:00:00Z\u0000'), null);
+  assert.equal(parseInboxTimeParam('2'.repeat(INBOX_TIME_PARAM_MAX + 1)), null);
+  assert.equal(parseInboxTimeParam(1700000000000), null);
+  assert.equal(parseInboxTimeParam(['2027-01-01T00:00:00Z']), null);
 });

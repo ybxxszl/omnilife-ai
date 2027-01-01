@@ -511,3 +511,157 @@ test('场景 2/3/9（收件箱批量删除与清空）：命中数、未读数�
     await ctx.close();
   }
 });
+
+test('场景 1/4/9（收件箱时间范围筛选与导出）：from/to 含边界、组合筛选、非法参数 400 与空间隔离', async () => {
+  await resetDatabase();
+  const ctx = await startTestApp();
+  try {
+    const hour = 60 * 60 * 1000;
+    const iso = (offset: number): string => new Date(BASE_TIME + offset).toISOString();
+    for (const [method, endpoint] of [
+      ['GET', `/inbox?from=${encodeURIComponent(iso(hour))}`],
+      ['GET', `/inbox/export?to=${encodeURIComponent(iso(hour))}`],
+    ] as const) {
+      const res = await request(ctx, method, endpoint);
+      assert.equal(res.status, 401, `${method} ${endpoint} 应 401`);
+    }
+
+    const login = await loginAsAdmin(ctx);
+    const cookie = cookiePair(login.setCookie);
+    const main = await ctx.prisma.agent.findFirstOrThrow({ where: { workspaceId: 'personal', slug: 'main' } });
+    const task = await ctx.prisma.scheduledTask.create({
+      data: {
+        workspaceId: 'personal',
+        name: '时间任务',
+        prompt: '时间指令',
+        agentId: main.id,
+        schedule: '0 8 * * *',
+        delivery: 'inbox',
+      },
+    });
+
+    const i0 = await ctx.prisma.inboxItem.create({
+      data: { workspaceId: 'personal', title: '零点', content: '最早的内容', createdAt: new Date(BASE_TIME) },
+    });
+    const i1 = await ctx.prisma.inboxItem.create({
+      data: {
+        workspaceId: 'personal',
+        taskId: task.id,
+        title: '一点简报',
+        content: '一点的内容',
+        createdAt: new Date(BASE_TIME + hour),
+      },
+    });
+    const i2 = await ctx.prisma.inboxItem.create({
+      data: {
+        workspaceId: 'personal',
+        taskId: task.id,
+        title: '两点简报',
+        content: '两点的内容',
+        readAt: new Date(BASE_TIME + 2 * hour + 1000),
+        createdAt: new Date(BASE_TIME + 2 * hour),
+      },
+    });
+    const i3 = await ctx.prisma.inboxItem.create({
+      data: { workspaceId: 'personal', title: '三点', content: '最晚的简报', createdAt: new Date(BASE_TIME + 3 * hour) },
+    });
+    await ctx.prisma.workspace.create({ data: { id: 'other', name: '另一个空间' } });
+    const otherItem = await ctx.prisma.inboxItem.create({
+      data: { workspaceId: 'other', title: '别人的简报', content: '别人的内容', createdAt: new Date(BASE_TIME + hour) },
+    });
+
+    const ids = async (query: string): Promise<string[]> => {
+      const body = (await (await request(ctx, 'GET', `/inbox?${query}`, { cookie })).json()) as InboxListBody;
+      return body.items.map((item) => item.id);
+    };
+
+    // 只传 from / 只传 to：含边界
+    assert.deepEqual(await ids(`from=${encodeURIComponent(iso(hour))}`), [i3.id, i2.id, i1.id]);
+    assert.deepEqual(await ids(`to=${encodeURIComponent(iso(hour))}`), [i1.id, i0.id]);
+    // from 与 to 同时传：含两端边界；from = to 只命中该时刻
+    assert.deepEqual(await ids(`from=${encodeURIComponent(iso(hour))}&to=${encodeURIComponent(iso(2 * hour))}`), [i2.id, i1.id]);
+    assert.deepEqual(await ids(`from=${encodeURIComponent(iso(hour))}&to=${encodeURIComponent(iso(hour))}`), [i1.id]);
+    // 时区偏移与 UTC 等价：09:00+08:00 = 01:00Z
+    assert.deepEqual(await ids('from=2027-01-01T09%3A00%3A00%2B08%3A00'), [i3.id, i2.id, i1.id]);
+    // 空白 from/to 视为未提供
+    assert.deepEqual(await ids('from=%20%20&to='), [i3.id, i2.id, i1.id, i0.id]);
+    // 与 q / unread / taskId / 游标分页组合
+    const combo = (await (
+      await request(
+        ctx,
+        'GET',
+        `/inbox?q=${encodeURIComponent('简报')}&from=${encodeURIComponent(iso(hour))}&to=${encodeURIComponent(iso(3 * hour))}&limit=2`,
+        { cookie },
+      )
+    ).json()) as InboxListBody;
+    assert.deepEqual(
+      combo.items.map((item) => item.id),
+      [i3.id, i2.id],
+    );
+    assert.equal(combo.nextCursor, i2.id);
+    assert.equal(combo.unreadCount, 3);
+    const comboNext = (await (
+      await request(
+        ctx,
+        'GET',
+        `/inbox?q=${encodeURIComponent('简报')}&from=${encodeURIComponent(iso(hour))}&to=${encodeURIComponent(iso(3 * hour))}&limit=2&cursor=${i2.id}`,
+        { cookie },
+      )
+    ).json()) as InboxListBody;
+    assert.deepEqual(
+      comboNext.items.map((item) => item.id),
+      [i1.id],
+    );
+    assert.equal(comboNext.nextCursor, null);
+    assert.deepEqual(
+      await ids(`taskId=${task.id}&unread=true&from=${encodeURIComponent(iso(hour))}`),
+      [i1.id],
+    );
+    // 空间隔离：他空间条目即使落在时间范围内也不出现
+    assert.equal((await ids(`from=${encodeURIComponent(iso(hour))}`)).includes(otherItem.id), false);
+
+    // 导出沿用相同时间范围与组合筛选
+    const exported = (await (
+      await request(ctx, 'GET', `/inbox/export?from=${encodeURIComponent(iso(hour))}&to=${encodeURIComponent(iso(2 * hour))}`, { cookie })
+    ).json()) as InboxExportBody;
+    assert.equal(exported.total, 2);
+    assert.deepEqual(
+      exported.items.map((item) => item.id),
+      [i2.id, i1.id],
+    );
+    const exportedCombo = (await (
+      await request(
+        ctx,
+        'GET',
+        `/inbox/export?q=${encodeURIComponent('简报')}&taskId=${task.id}&from=${encodeURIComponent(iso(2 * hour))}`,
+        { cookie },
+      )
+    ).json()) as InboxExportBody;
+    assert.deepEqual(
+      exportedCombo.items.map((item) => item.id),
+      [i2.id],
+    );
+
+    // 非法 from/to 400（列表与导出一致）
+    for (const query of [
+      'from=2027-01-01',
+      'from=2027-01-01T00%3A00%3A00',
+      'from=2027-02-30T00%3A00%3A00Z',
+      'to=not-a-date',
+      'from=2027-01-01T00%3A00%3A00Z&to=2026-12-31T23%3A59%3A59Z',
+      `from=${'2'.repeat(41)}`,
+      'from=a%00b',
+      'from=2027-01-01T00%3A00%3A00Z&from=2027-01-02T00%3A00%3A00Z',
+    ]) {
+      for (const endpoint of ['/inbox', '/inbox/export']) {
+        const res = await request(ctx, 'GET', `${endpoint}?${query}`, { cookie });
+        assert.equal(res.status, 400, `${endpoint}?${query} 应 400`);
+        assert.equal(((await res.json()) as { code: string }).code, 'VALIDATION_ERROR');
+      }
+    }
+    // 非法时间范围不影响既有数据
+    assert.equal(await ctx.prisma.inboxItem.count({ where: { workspaceId: 'personal' } }), 4);
+  } finally {
+    await ctx.close();
+  }
+});

@@ -12,6 +12,7 @@ import {
   parseInboxCursorParam,
   parseInboxQueryParam,
   parseInboxTaskFilterParam,
+  parseInboxTimeParam,
   parseLimitParam,
 } from './scheduled-tasks-input';
 
@@ -43,6 +44,8 @@ interface InboxFilters {
   unread?: boolean;
   keyword?: string;
   taskFilter?: string;
+  from?: string;
+  to?: string;
 }
 
 type InboxItemWithTask = InboxItem & { task: { name: string } | null };
@@ -62,14 +65,14 @@ function toInboxView(item: InboxItemWithTask): InboxItemView {
 
 /**
  * 站内收件箱（D-063，REQ-20270101-scheduled-tasks；D-065，REQ-20270101-inbox-enhance；
- * D-066，REQ-20270101-inbox-bulk）：列表（关键词搜索、按任务筛选与游标分页）、未读数、
- * 标为已读、全部已读、单条/批量删除、清空与导出；按空间隔离。
+ * D-066，REQ-20270101-inbox-bulk；D-068，REQ-20270101-inbox-filter）：列表（关键词搜索、
+ * 按任务与时间范围筛选、游标分页）、未读数、标为已读、全部已读、单条/批量删除、清空与导出；按空间隔离。
  */
 @Injectable()
 export class InboxService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** 解析列表与导出共用的筛选条件（q / unread / taskId），非法统一 400。 */
+  /** 解析列表与导出共用的筛选条件（q / unread / taskId / from / to），非法统一 400。 */
   private parseFilters(query: Record<string, unknown>): InboxFilters {
     const unread = parseBooleanParam(query.unread);
     if (unread === null) throw validationError();
@@ -77,15 +80,30 @@ export class InboxService {
     if (keyword === null) throw validationError();
     const taskFilter = parseInboxTaskFilterParam(query.taskId);
     if (taskFilter === null) throw validationError();
-    return { unread, keyword, taskFilter };
+    const from = parseInboxTimeParam(query.from);
+    if (from === null) throw validationError();
+    const to = parseInboxTimeParam(query.to);
+    if (to === null) throw validationError();
+    if (from !== undefined && to !== undefined && Date.parse(from) > Date.parse(to)) {
+      throw validationError();
+    }
+    return { unread, keyword, taskFilter, from, to };
   }
 
   private buildWhere(workspaceId: string, filters: InboxFilters): Prisma.InboxItemWhereInput {
-    const { unread, keyword, taskFilter } = filters;
+    const { unread, keyword, taskFilter, from, to } = filters;
     return {
       workspaceId,
       ...(unread ? { readAt: null } : {}),
       ...(taskFilter !== undefined ? { taskId: taskFilter === 'none' ? null : taskFilter } : {}),
+      ...(from !== undefined || to !== undefined
+        ? {
+            createdAt: {
+              ...(from !== undefined ? { gte: new Date(from) } : {}),
+              ...(to !== undefined ? { lte: new Date(to) } : {}),
+            },
+          }
+        : {}),
       ...(keyword
         ? {
             OR: [
@@ -178,7 +196,7 @@ export class InboxService {
     return { deleted: result.count, unreadCount: 0 };
   }
 
-  /** 导出收件箱（D-066）：按 q / unread / taskId 筛选，排序与列表一致，最多 2000 条并标记是否截断。 */
+  /** 导出收件箱（D-066、D-068）：按 q / unread / taskId / from / to 筛选，排序与列表一致，最多 2000 条并标记是否截断。 */
   async exportItems(workspaceId: string, query: Record<string, unknown>): Promise<InboxExportResult> {
     const filters = this.parseFilters(query);
     const rows = await this.prisma.inboxItem.findMany({
