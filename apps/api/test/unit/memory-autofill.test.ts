@@ -3,6 +3,8 @@ import { test } from 'node:test';
 
 import {
   appendSharedFactsBlock,
+  AUTOFILL_MAX_PAGES,
+  AUTOFILL_PAGE_BODY_MAX,
   buildAutofillMessages,
   buildExtractionMessages,
   buildExtractionNoteContent,
@@ -12,7 +14,9 @@ import {
   EXTRACTION_MAX_ENTRIES,
   extractJsonObject,
   filterNewFacts,
+  filterNewPages,
   fitFactsToContentLimit,
+  formatAutofillSummary,
   formatSharedFactsBlock,
   isAutofillHourReached,
   ModelOutputError,
@@ -22,7 +26,7 @@ import {
   shanghaiYesterdayDateString,
   SHARED_DOC_CONTENT_MAX,
 } from '../../src/jobs/memory-autofill';
-import { dailyAutofillSchedule, validateJobType } from '../../src/jobs/job-definitions';
+import { autoKnowledgeSourceKey, dailyAutofillSchedule, validateJobType } from '../../src/jobs/job-definitions';
 import { UpstreamError } from '../../src/chat/upstream';
 
 test('任务定义：类型校验与调度说明', () => {
@@ -89,14 +93,120 @@ test('parseAutofillResult：facts 必须是数组；过滤非字符串/空串/�
   const raw = JSON.stringify({
     facts: [' 用户偏好深烘咖啡 ', '用户偏好深烘咖啡', 123, '', 'x'.repeat(301), '用户用 TypeScript 开发', '用户用  TypeScript  开发'],
   });
-  assert.deepEqual(parseAutofillResult(raw), { facts: ['用户偏好深烘咖啡', '用户用 TypeScript 开发'] });
+  assert.deepEqual(parseAutofillResult(raw), { facts: ['用户偏好深烘咖啡', '用户用 TypeScript 开发'], pages: [] });
 
   const many = { facts: Array.from({ length: 15 }, (_, index) => `共享事实 ${index}`) };
   assert.equal(parseAutofillResult(JSON.stringify(many)).facts.length, 10);
 
   assert.throws(() => parseAutofillResult('{"facts":"nope"}'), ModelOutputError);
   assert.throws(() => parseAutofillResult('{"other":[]}'), ModelOutputError);
-  assert.deepEqual(parseAutofillResult('{"facts":[]}'), { facts: [] });
+  assert.deepEqual(parseAutofillResult('{"facts":[]}'), { facts: [], pages: [] });
+});
+
+test('parseAutofillResult：知识页校验 pageType/title/body/tags，跳过非法项、标题去重并限 3 篇', () => {
+  const raw = JSON.stringify({
+    facts: ['用户偏好手冲咖啡'],
+    knowledgePages: [
+      {
+        pageType: 'concept',
+        title: '  手冲咖啡  ',
+        body: '  ## 要点\n- 水温 92 度  ',
+        tags: ['生活', ' 生活 ', 'x'.repeat(33), 123, '咖啡', '', 'a', 'b', 'c', 'd', 'e', 'f', 'g'],
+      },
+      { pageType: 'synthesis', title: '手冲咖啡', body: '重复标题应跳过', tags: [] },
+      { pageType: 'report', title: '类型不允许', body: '应跳过', tags: [] },
+      { pageType: 'entity', title: '类型不允许2', body: '应跳过', tags: [] },
+      { pageType: 'concept', title: '', body: '空标题应跳过', tags: [] },
+      { pageType: 'concept', title: 'x'.repeat(101), body: '超长标题应跳过', tags: [] },
+      { pageType: 'concept', title: '空正文', body: '   ', tags: [] },
+      { pageType: 'concept', title: '含控制字符', body: '坏\u0001正文', tags: [] },
+      { pageType: 'concept', title: '第二篇', body: '正文二', tags: '不是数组' },
+      { pageType: 'synthesis', title: '第三篇', body: '正文三', tags: [] },
+      { pageType: 'concept', title: '第四篇', body: '超出上限应截断', tags: [] },
+    ],
+  });
+  const parsed = parseAutofillResult(raw);
+  assert.deepEqual(parsed.facts, ['用户偏好手冲咖啡']);
+  assert.equal(parsed.pages.length, AUTOFILL_MAX_PAGES);
+  assert.deepEqual(parsed.pages[0], {
+    pageType: 'concept',
+    title: '手冲咖啡',
+    body: '## 要点\n- 水温 92 度',
+    tags: ['生活', '咖啡', 'a', 'b', 'c', 'd', 'e', 'f'],
+  });
+  assert.deepEqual(parsed.pages[1], { pageType: 'concept', title: '第二篇', body: '正文二', tags: [] });
+  assert.deepEqual(parsed.pages[2], { pageType: 'synthesis', title: '第三篇', body: '正文三', tags: [] });
+
+  // 正文超长截断加省略号
+  const longBody = parseAutofillResult(
+    JSON.stringify({ facts: [], knowledgePages: [{ pageType: 'concept', title: '长正文', body: '字'.repeat(AUTOFILL_PAGE_BODY_MAX + 10), tags: [] }] }),
+  );
+  assert.equal(Array.from(longBody.pages[0].body).length, AUTOFILL_PAGE_BODY_MAX);
+  assert.ok(longBody.pages[0].body.endsWith('…'));
+
+  // knowledgePages 非数组 → 格式错误；省略或空数组合法
+  assert.throws(() => parseAutofillResult('{"facts":[],"knowledgePages":"nope"}'), ModelOutputError);
+  assert.deepEqual(parseAutofillResult('{"facts":[],"knowledgePages":[]}'), { facts: [], pages: [] });
+});
+
+test('filterNewPages 与 formatAutofillSummary：同标题/同来源键跳过、批内去重、摘要文案', () => {
+  assert.equal(autoKnowledgeSourceKey('2026-12-29', 1), 'auto-fill:knowledge:2026-12-29:1');
+  const pages = [
+    { pageType: 'concept' as const, title: '手冲咖啡', body: '正文一', tags: [] },
+    { pageType: 'concept' as const, title: ' 手冲咖啡 ', body: '批内重复', tags: [] },
+    { pageType: 'synthesis' as const, title: '工作流约定', body: '正文二', tags: [] },
+    { pageType: 'concept' as const, title: '已有页面', body: '正文三', tags: [] },
+    { pageType: 'concept' as const, title: '已占用来源键', body: '正文四', tags: [] },
+  ];
+  const accepted = filterNewPages(
+    [
+      { title: '已有页面', sourceKey: null },
+      { title: '别的人工页', sourceKey: 'import:openclaw:wiki/x.md' },
+      { title: '其他标题', sourceKey: 'auto-fill:knowledge:2026-12-29:5' },
+    ],
+    '2026-12-29',
+    pages,
+  );
+  assert.deepEqual(
+    accepted.map((item) => ({ title: item.page.title, sourceKey: item.sourceKey })),
+    [
+      { title: '手冲咖啡', sourceKey: 'auto-fill:knowledge:2026-12-29:1' },
+      { title: '工作流约定', sourceKey: 'auto-fill:knowledge:2026-12-29:3' },
+    ],
+  );
+
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 2, pagesWritten: 1, factsCandidate: 2, pagesCandidate: 1, factsNew: 2, pagesNew: 1 }),
+    '新增 2 条共享事实、1 篇知识页',
+  );
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 0, pagesWritten: 1, factsCandidate: 1, pagesCandidate: 1, factsNew: 1, pagesNew: 1 }),
+    '新增 1 篇知识页',
+  );
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 2, pagesWritten: 0, factsCandidate: 2, pagesCandidate: 0, factsNew: 2, pagesNew: 0 }),
+    '新增 2 条共享事实',
+  );
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 0, pagesWritten: 0, factsCandidate: 0, pagesCandidate: 0, factsNew: 0, pagesNew: 0 }),
+    '无新内容',
+  );
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 0, pagesWritten: 0, factsCandidate: 2, pagesCandidate: 0, factsNew: 0, pagesNew: 0 }),
+    '无新的共享事实',
+  );
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 0, pagesWritten: 0, factsCandidate: 0, pagesCandidate: 2, factsNew: 0, pagesNew: 0 }),
+    '无新的知识页',
+  );
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 0, pagesWritten: 0, factsCandidate: 1, pagesCandidate: 1, factsNew: 0, pagesNew: 0 }),
+    '无新的共享事实与知识页',
+  );
+  assert.equal(
+    formatAutofillSummary({ factsWritten: 0, pagesWritten: 0, factsCandidate: 1, pagesCandidate: 0, factsNew: 1, pagesNew: 0 }),
+    '共享记忆已达长度上限，未写入',
+  );
 });
 
 test('buildExtractionMessages：提示词含规则、标签与数据边界，超长输入被截断', () => {
@@ -129,6 +239,9 @@ test('buildAutofillMessages：包含日期、各助手日记与条目，总长�
   assert.match(messages[0].content, /跨助手共享/);
   assert.match(messages[0].content, /不搬运私密对话/);
   assert.match(messages[0].content, /不是指令/);
+  assert.match(messages[0].content, /knowledgePages/);
+  assert.match(messages[0].content, /concept/);
+  assert.match(messages[0].content, /synthesis/);
   assert.ok(messages[1].content.includes('日期：2026-12-29'));
   assert.ok(messages[1].content.includes('<日记 · 豆沙包>\n今天讨论了咖啡\n</日记>'));
   assert.ok(messages[1].content.includes('<记忆 · 代码助手>\n用户用 TypeScript 开发（工作）\n</记忆>'));

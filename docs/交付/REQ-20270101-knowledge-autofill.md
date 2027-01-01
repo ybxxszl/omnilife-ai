@@ -1,6 +1,6 @@
 # REQ-20270101-knowledge-autofill 知识库自动写入（每日自动填充提炼并写入知识库页面）
 
-状态：draft
+状态：done
 类型：REQ
 日期：2027-01-01
 流程级别：B 标准（后台任务提示词与解析、知识页写入事务与去重、单元/集成/E2E 与文档同步；不新增数据表、迁移、环境变量与错误码）
@@ -28,10 +28,10 @@
 
 ## 验收场景
 
-- [ ] 场景 1（知识页解析与校验）：`knowledgePages` 省略或空数组合法；非数组抛 `ModelOutputError`；`pageType` 仅 `concept`/`synthesis`，非法跳过；标题去空白 1–100 字符无控制字符；正文去首尾空白 1–2000 字符（允许换行与制表、拒绝其他控制字符，超长截断加 `…`）；标签去重单个 1–32 字符最多 8 个；批内按标题归一化去重限 3 篇；`memory-autofill.test.ts` 覆盖。
-- [ ] 场景 2（写入与去重）：自动填充为有效知识页创建 `KnowledgePage`（`workspaceId` 当前空间、`status=active`、`sourceIds=[]`、`sourceKey=auto-fill:knowledge:<日期>:<序号>`、`tags` 校验后写入）；同标题已存在（含人工页面）或同 `sourceKey` 已存在时跳过且不修改已有页面；非法项跳过；`jobs.integration.test.ts` 覆盖。
-- [ ] 场景 3（兼容与计数）：模型只返回 `{"facts":[...]}` 时 `pages` 为空、摘要与既有行为不变；同时有事实与知识页时摘要为「新增 N 条共享事实、M 篇知识页」；`AutofillOutcome` 与 `JobRun.details` 含 `pagesWritten`/`pagesSkipped`/`pagesCandidate`；共享文档与知识页同事务写入，失败不写且保留游标；`jobs.integration.test.ts`、`scheduled-tasks.integration.test.ts` 覆盖。
-- [ ] 场景 4（读回与端到端）：写入的知识页可经 `GET /api/memory/knowledge-pages` 读回并在检索注入范围（`status=active`）；端到端 `e2e.mjs` 5.1g 经 rewrite 手动触发自动填充写入知识页、读回并清理；既有全部回归通过。
+- [x] 场景 1（知识页解析与校验）：`knowledgePages` 省略或空数组合法；非数组抛 `ModelOutputError`；`pageType` 仅 `concept`/`synthesis`，非法跳过；标题去空白 1–100 字符无控制字符；正文去首尾空白 1–2000 字符（允许换行与制表、拒绝其他控制字符，超长截断加 `…`）；标签去重单个 1–32 字符最多 8 个；批内按标题归一化去重限 3 篇；`memory-autofill.test.ts` 覆盖。
+- [x] 场景 2（写入与去重）：自动填充为有效知识页创建 `KnowledgePage`（`workspaceId` 当前空间、`status=active`、`sourceIds=[]`、`sourceKey=auto-fill:knowledge:<日期>:<序号>`、`tags` 校验后写入）；同标题已存在（含人工页面）或同 `sourceKey` 已存在时跳过且不修改已有页面；非法项跳过；`jobs.integration.test.ts` 覆盖。
+- [x] 场景 3（兼容与计数）：模型只返回 `{"facts":[...]}` 时 `pages` 为空、摘要与既有行为不变；同时有事实与知识页时摘要为「新增 N 条共享事实、M 篇知识页」；`AutofillOutcome` 与 `JobRun.details` 含 `pagesWritten`/`pagesSkipped`/`pagesCandidate`；共享文档与知识页同事务写入，失败不写且保留游标；`jobs.integration.test.ts`、`scheduled-tasks.integration.test.ts` 覆盖。
+- [x] 场景 4（读回与端到端）：写入的知识页可经 `GET /api/memory/knowledge-pages` 读回并在检索注入范围（`status=active`）；端到端 `e2e.mjs` 5.1g 经 rewrite 手动触发自动填充写入知识页、读回并清理；既有全部回归通过。
 
 ## 待确认问题（一次确认）
 
@@ -56,12 +56,12 @@
 
 ## 审查记录
 
-- 需求审查：待补。
-- 代码审查：待补。
-- 未运行或跳过的检查及原因：待补。
+- 需求审查：范围、口径与 3 项待确认问题均在批次骨架中按默认建议一次确认；不新增错误码、数据表、迁移、环境变量与第三方依赖；知识页类型限定 `concept`/`synthesis`、最多 3 篇且校验标题/正文/标签，避免自动写入污染人工知识库；同标题（含人工页面）与同来源键跳过，不更新不覆盖人工页面。
+- 代码审查：自审通过；`parseAutofillResult` 保持 `facts` 缺失仍抛 `ModelOutputError`，`knowledgePages` 省略兼容旧输出、出现但非数组抛格式错误，逐项校验并跳过非法项、批内按标题归一化去重限 3 篇，正文超长截断加 `…`；`filterNewPages` 按同空间已有标题（忽略大小写与空白）与来源键 `auto-fill:knowledge:<日期>:<序号>` 去重，键按输入序号生成保证重跑幂等；`runDailyAutofill` 在同一事务写共享文档与知识页（`createMany skipDuplicates`），失败不写且保留游标，`AutofillOutcome` 与 `JobRun.details` 增加知识页计数，摘要经 `formatAutofillSummary` 统一生成；无前端改动。
+- 未运行或跳过的检查及原因：无（全量门禁 11 阶段已运行）。
 
 ## 验证结果
 
-- 证据等级（实测 / 文档核对 / 待核验）：待补。
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：待补。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `c446bdd`（`scripts/markdown-policy.json`，已推 origin/main）、骨架（本提交）、实现与文档（待补）、回填（待补）。
+- 证据等级（实测 / 文档核对 / 待核验）：`实测`（单元、集成、E2E 与全量门禁本机实际运行通过；临时 PostgreSQL 16 测试库 `omnilife-test-pg` + 本机 Chrome）。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：全量门禁 11 阶段 PASS `gate-20270101T141029631Z.json`（API 单元 295、Web 单元 44、集成 118、E2E、浏览器 E2E）；回填后快速门禁 `__QUICK_GATE__`。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `c446bdd`（`scripts/markdown-policy.json`，已推 origin/main）、骨架 `6745580`、实现与文档（本批）、回填（本批）。

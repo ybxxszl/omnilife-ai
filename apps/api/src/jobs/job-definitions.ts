@@ -31,3 +31,10 @@ export function dailyAutofillSchedule(hour: number): string {
 /** 自动填充写入的共享记忆文档固定标识（每空间唯一，追加不覆盖人工内容）。 */
 export const AUTO_SHARED_DOC_SOURCE_KEY = 'auto-fill:shared';
 export const AUTO_SHARED_DOC_TITLE = '共享记忆（自动填充）';
+
+/** 自动填充写入的知识库页面来源键前缀（按目标日期与序号幂等，D-070）。 */
+export const AUTO_KNOWLEDGE_SOURCE_KEY_PREFIX = 'auto-fill:knowledge:';
+
+export function autoKnowledgeSourceKey(date: string, index: number): string {
+  return `${AUTO_KNOWLEDGE_SOURCE_KEY_PREFIX}${date}:${index}`;
+}

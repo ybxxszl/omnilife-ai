@@ -49,7 +49,15 @@ function makeScheduler(options: {
     ) => {
       calls.push({ workspaceId, targetDate: opts.targetDate, trigger: opts.trigger, now: opts.now });
       if ((options.failWorkspaces ?? []).includes(workspaceId)) throw new Error('boom');
-      return { status: 'success', date: opts.targetDate ?? null, factsWritten: 0, factsSkipped: 0, summary: 'ok' };
+      return {
+        status: 'success',
+        date: opts.targetDate ?? null,
+        factsWritten: 0,
+        factsSkipped: 0,
+        pagesWritten: 0,
+        pagesSkipped: 0,
+        summary: 'ok',
+      };
     },
   } as unknown as JobsService;
   const taskTicks: Date[] = [];

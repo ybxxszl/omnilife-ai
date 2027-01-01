@@ -41,14 +41,28 @@ async function startFakeUpstream() {
       }
       requests.push({ url: req.url, method: req.method, headers: req.headers, body });
       if (body?.stream !== true) {
-        // 非流式补全（D-063）：定时任务执行走非流式 /chat/completions；每日自动填充返回 JSON 共享事实
+        // 非流式补全（D-063）：定时任务执行走非流式 /chat/completions；每日自动填充返回 JSON 共享事实与知识页
         const messages = Array.isArray(body?.messages) ? body.messages : [];
         const systemContent =
           messages[0]?.role === 'system' && typeof messages[0].content === 'string' ? messages[0].content : '';
+        const userContent =
+          messages[1]?.role === 'user' && typeof messages[1].content === 'string' ? messages[1].content : '';
         const content = systemContent.includes('摘要助手')
           ? '较早对话摘要：E2E 上下文摘要。'
           : systemContent.includes('每日记忆整理助手')
-            ? JSON.stringify({ facts: [] })
+            ? userContent.includes('E2E 自动知识页')
+              ? JSON.stringify({
+                  facts: [],
+                  knowledgePages: [
+                    {
+                      pageType: 'concept',
+                      title: 'E2E 咖啡冲泡笔记',
+                      body: '## 冲泡要点\n- 水温 92 度',
+                      tags: ['生活'],
+                    },
+                  ],
+                })
+              : JSON.stringify({ facts: [] })
             : 'E2E 定时任务回复：早安，今天也要好好吃饭。';
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }));
@@ -1922,6 +1936,18 @@ async function main() {
   assert.equal(res.status, 204);
 
   // 内置任务手动触发：每日自动填充可手动触发，记忆提炼为事件驱动拒绝手动触发
+  // 知识库自动写入（D-070）：为昨天追加日记，自动填充同时写入知识页
+  const shanghaiYesterday = new Date(Date.now() + 8 * 3600 * 1000 - 24 * 3600 * 1000).toISOString().slice(0, 10);
+  res = await fetch(`${webOrigin}/api/memory/daily-notes/append`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({
+      agentId: agentsBody.agents[0].id,
+      date: shanghaiYesterday,
+      content: 'E2E 自动知识页：昨天整理了咖啡冲泡笔记',
+    }),
+  });
+  assert.equal(res.status, 201);
   res = await fetch(`${webOrigin}/api/jobs/memory_extract/run`, {
     method: 'POST',
     headers: { cookie, origin: webOrigin },
@@ -1934,7 +1960,26 @@ async function main() {
   assert.equal(res.status, 200);
   const autofillRun = await res.json();
   assert.equal(autofillRun.outcome.status, 'success');
-  assert.equal(autofillRun.outcome.summary, '无新内容');
+  assert.equal(autofillRun.outcome.summary, '新增 1 篇知识页');
+  assert.equal(autofillRun.outcome.pagesWritten, 1);
+  assert.equal(autofillRun.outcome.pagesSkipped, 0);
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages?q=${encodeURIComponent('E2E 咖啡冲泡笔记')}`, {
+    headers: { cookie },
+  });
+  assert.equal(res.status, 200);
+  const autoPages = (await res.json()).pages;
+  assert.equal(autoPages.length, 1);
+  assert.equal(autoPages[0].pageType, 'concept');
+  assert.equal(autoPages[0].status, 'active');
+  assert.equal(autoPages[0].body, '## 冲泡要点\n- 水温 92 度');
+  assert.deepEqual(autoPages[0].tags, ['生活']);
+  assert.deepEqual(autoPages[0].sourceIds, []);
+  assert.equal(autoPages[0].sourceKey, `auto-fill:knowledge:${shanghaiYesterday}:1`);
+  res = await fetch(`${webOrigin}/api/memory/knowledge-pages/${autoPages[0].id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
   res = await fetch(`${webOrigin}/api/jobs/daily_autofill/run`, {
     method: 'POST',
     headers: { cookie, origin: webOrigin },

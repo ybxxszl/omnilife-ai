@@ -24,7 +24,9 @@ import {
   buildExtractionNoteContent,
   describeJobError,
   filterNewFacts,
+  filterNewPages,
   fitFactsToContentLimit,
+  formatAutofillSummary,
   parseAutofillResult,
   parseExtractionResult,
   shanghaiDayRangeUtc,
@@ -56,6 +58,8 @@ export interface AutofillOutcome {
   date: string | null;
   factsWritten: number;
   factsSkipped: number;
+  pagesWritten: number;
+  pagesSkipped: number;
   summary: string;
   error?: string;
 }
@@ -268,8 +272,9 @@ export class JobsService {
   }
 
   /**
-   * 执行一次每日自动填充（D-054）：扫描目标日期（默认昨天）各启用助手的日记与当日变化条目，
-   * 经网关提炼跨助手共享事实并追加到共享记忆文档；成功推进游标，失败保留游标。
+   * 执行一次每日自动填充（D-054、D-070）：扫描目标日期（默认昨天）各启用助手的日记与当日变化条目，
+   * 经网关提炼跨助手共享事实与知识库页面，追加到共享记忆文档并写入知识库（不覆盖人工页面）；
+   * 成功推进游标，失败保留游标。
    */
   async runDailyAutofill(
     workspaceId: string,
@@ -285,12 +290,28 @@ export class JobsService {
 
     if (!this.gateway.isConfigured()) {
       await this.recordSkippedRun(job, trigger, '未配置模型，已跳过');
-      return { status: 'skipped', date: targetDate, factsWritten: 0, factsSkipped: 0, summary: '未配置模型，已跳过' };
+      return {
+        status: 'skipped',
+        date: targetDate,
+        factsWritten: 0,
+        factsSkipped: 0,
+        pagesWritten: 0,
+        pagesSkipped: 0,
+        summary: '未配置模型，已跳过',
+      };
     }
     if (job.cursor && job.cursor >= targetDate) {
       const summary = `已处理 ${targetDate}，跳过`;
       await this.recordSkippedRun(job, trigger, summary);
-      return { status: 'skipped', date: targetDate, factsWritten: 0, factsSkipped: 0, summary };
+      return {
+        status: 'skipped',
+        date: targetDate,
+        factsWritten: 0,
+        factsSkipped: 0,
+        pagesWritten: 0,
+        pagesSkipped: 0,
+        summary,
+      };
     }
 
     const leaseUntil = new Date(now.getTime() + LEASE_MS);
@@ -300,7 +321,15 @@ export class JobsService {
     });
     if (acquired.count === 0) {
       const summary = '任务正在执行，跳过';
-      return { status: 'skipped', date: targetDate, factsWritten: 0, factsSkipped: 0, summary };
+      return {
+        status: 'skipped',
+        date: targetDate,
+        factsWritten: 0,
+        factsSkipped: 0,
+        pagesWritten: 0,
+        pagesSkipped: 0,
+        summary,
+      };
     }
 
     let runId: string | null = null;
@@ -358,49 +387,92 @@ export class JobsService {
           date: targetDate,
           factsWritten: 0,
           factsSkipped: 0,
+          factsCandidate: 0,
+          pagesWritten: 0,
+          pagesSkipped: 0,
+          pagesCandidate: 0,
         });
         await this.advanceCursor(job.id, targetDate, finishedAt);
-        return { status: 'success', date: targetDate, factsWritten: 0, factsSkipped: 0, summary: '无新内容' };
+        return {
+          status: 'success',
+          date: targetDate,
+          factsWritten: 0,
+          factsSkipped: 0,
+          pagesWritten: 0,
+          pagesSkipped: 0,
+          summary: '无新内容',
+        };
       }
 
       const raw = await this.gateway.complete({
         messages: buildAutofillMessages({ date: targetDate, notes, entries }),
-        maxTokens: 800,
+        maxTokens: 1600,
         temperature: 0.2,
       });
       const parsed = parseAutofillResult(raw);
 
-      const existingDoc = await this.prisma.memoryDocument.findUnique({
-        where: { workspaceId_sourceKey: { workspaceId, sourceKey: AUTO_SHARED_DOC_SOURCE_KEY } },
-      });
+      const [existingDoc, existingPages] = await Promise.all([
+        this.prisma.memoryDocument.findUnique({
+          where: { workspaceId_sourceKey: { workspaceId, sourceKey: AUTO_SHARED_DOC_SOURCE_KEY } },
+        }),
+        this.prisma.knowledgePage.findMany({
+          where: { workspaceId },
+          select: { title: true, sourceKey: true },
+        }),
+      ]);
       const existingContent = existingDoc?.content ?? '';
       const newFacts = filterNewFacts(existingContent, parsed.facts);
       const fitting = fitFactsToContentLimit(existingContent, targetDate, newFacts);
       const factsSkipped = parsed.facts.length - newFacts.length + (newFacts.length - fitting.length);
+      const acceptedPages = filterNewPages(existingPages, targetDate, parsed.pages);
+      let pagesWritten = 0;
 
-      if (fitting.length > 0) {
+      if (fitting.length > 0 || acceptedPages.length > 0) {
         const content = appendSharedFactsBlock(existingContent, targetDate, fitting);
-        if (existingDoc) {
-          await this.prisma.memoryDocument.update({ where: { id: existingDoc.id }, data: { content } });
-        } else {
-          await this.prisma.memoryDocument.create({
-            data: {
-              workspaceId,
-              agentId: null,
-              kind: 'shared',
-              title: AUTO_SHARED_DOC_TITLE,
-              content,
-              sourceKey: AUTO_SHARED_DOC_SOURCE_KEY,
-            },
-          });
-        }
+        await this.prisma.$transaction(async (tx) => {
+          if (fitting.length > 0) {
+            if (existingDoc) {
+              await tx.memoryDocument.update({ where: { id: existingDoc.id }, data: { content } });
+            } else {
+              await tx.memoryDocument.create({
+                data: {
+                  workspaceId,
+                  agentId: null,
+                  kind: 'shared',
+                  title: AUTO_SHARED_DOC_TITLE,
+                  content,
+                  sourceKey: AUTO_SHARED_DOC_SOURCE_KEY,
+                },
+              });
+            }
+          }
+          if (acceptedPages.length > 0) {
+            const created = await tx.knowledgePage.createMany({
+              data: acceptedPages.map(({ page, sourceKey }) => ({
+                workspaceId,
+                pageType: page.pageType,
+                title: page.title,
+                tags: page.tags,
+                status: 'active',
+                body: page.body,
+                sourceIds: [],
+                sourceKey,
+              })),
+              skipDuplicates: true,
+            });
+            pagesWritten = created.count;
+          }
+        });
       }
-
-      let summary: string;
-      if (fitting.length > 0) summary = `新增 ${fitting.length} 条共享事实`;
-      else if (parsed.facts.length === 0) summary = '无新内容';
-      else if (newFacts.length === 0) summary = '无新的共享事实';
-      else summary = '共享记忆已达长度上限，未写入';
+      const pagesSkipped = parsed.pages.length - pagesWritten;
+      const summary = formatAutofillSummary({
+        factsWritten: fitting.length,
+        pagesWritten,
+        factsCandidate: parsed.facts.length,
+        pagesCandidate: parsed.pages.length,
+        factsNew: newFacts.length,
+        pagesNew: acceptedPages.length,
+      });
 
       const finishedAt = new Date();
       await this.finishRun(runId, 'success', finishedAt, summary, {
@@ -408,9 +480,20 @@ export class JobsService {
         factsWritten: fitting.length,
         factsSkipped,
         factsCandidate: parsed.facts.length,
+        pagesWritten,
+        pagesSkipped,
+        pagesCandidate: parsed.pages.length,
       });
       await this.advanceCursor(job.id, targetDate, finishedAt);
-      return { status: 'success', date: targetDate, factsWritten: fitting.length, factsSkipped, summary };
+      return {
+        status: 'success',
+        date: targetDate,
+        factsWritten: fitting.length,
+        factsSkipped,
+        pagesWritten,
+        pagesSkipped,
+        summary,
+      };
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
       console.error(`[api] 每日自动填充任务失败 ${name}`);
@@ -422,7 +505,16 @@ export class JobsService {
           .catch(() => undefined);
       }
       await this.prisma.job.update({ where: { id: job.id }, data: { lastRunAt: finishedAt } }).catch(() => undefined);
-      return { status: 'failed', date: targetDate, factsWritten: 0, factsSkipped: 0, summary: '任务失败', error: message };
+      return {
+        status: 'failed',
+        date: targetDate,
+        factsWritten: 0,
+        factsSkipped: 0,
+        pagesWritten: 0,
+        pagesSkipped: 0,
+        summary: '任务失败',
+        error: message,
+      };
     } finally {
       await this.prisma.job
         .updateMany({ where: { id: job.id, lockedUntil: leaseUntil }, data: { lockedUntil: null } })
