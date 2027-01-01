@@ -601,7 +601,11 @@ test('场景 5（站内收件箱：列表、未读数、标为已读、全部已
 
     const login = await loginAsAdmin(ctx);
     const cookie = cookiePair(login.setCookie);
-    assert.deepEqual(await (await request(ctx, 'GET', '/inbox', { cookie })).json(), { items: [], unreadCount: 0 });
+    assert.deepEqual(await (await request(ctx, 'GET', '/inbox', { cookie })).json(), {
+      items: [],
+      unreadCount: 0,
+      nextCursor: null,
+    });
     assert.deepEqual(await (await request(ctx, 'GET', '/inbox/unread-count', { cookie })).json(), { unreadCount: 0 });
 
     const task = await createTask(ctx, cookie, {

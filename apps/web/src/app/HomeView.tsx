@@ -26,6 +26,8 @@ export interface HomeViewProps {
   initialMemoryOpen?: boolean;
   /** 初始是否展开平台管理抽屉（/manage 直达为 true）。 */
   initialManageOpen?: boolean;
+  /** 初始是否展开收件箱抽屉（/inbox 直达为 true，D-065）。 */
+  initialInboxOpen?: boolean;
   /** 会话列表与首条会话详情是否已由服务端预取。 */
   initialLoaded: boolean;
   initialConversations: ConversationSummary[];
@@ -43,6 +45,7 @@ export function HomeView({
   initialOpen,
   initialMemoryOpen = false,
   initialManageOpen = false,
+  initialInboxOpen = false,
   initialLoaded,
   initialConversations,
   initialActiveId,
@@ -52,7 +55,7 @@ export function HomeView({
   const [chatOpen, setChatOpen] = useState(initialOpen);
   const [memoryOpen, setMemoryOpen] = useState(initialMemoryOpen);
   const [manageOpen, setManageOpen] = useState(initialManageOpen);
-  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(initialInboxOpen);
   const [unreadCount, setUnreadCount] = useState(0);
   // 助手列表在平台管理里增删改/启停后由客户端刷新，对话与记忆抽屉共用同一份
   const [agentList, setAgentList] = useState<AgentSummary[]>(agents);
@@ -69,13 +72,16 @@ export function HomeView({
   const wasManageOpenRef = useRef(initialManageOpen);
   const lastInboxTriggerRef = useRef<HTMLElement | null>(null);
   const inboxNavTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const wasInboxOpenRef = useRef(false);
+  const wasInboxOpenRef = useRef(initialInboxOpen);
 
   const initial = username.trim().charAt(0) || '?';
 
   const openChat = (event: ReactMouseEvent<HTMLElement>): void => {
     lastTriggerRef.current = event.currentTarget;
-    if (typeof window !== 'undefined' && (window.location.pathname === '/memory' || window.location.pathname === '/manage')) {
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/memory' || window.location.pathname === '/manage' || window.location.pathname === '/inbox')
+    ) {
       window.history.replaceState(null, '', '/');
     }
     setMemoryOpen(false);
@@ -106,7 +112,10 @@ export function HomeView({
 
   const openMemory = (event: ReactMouseEvent<HTMLElement>): void => {
     lastMemoryTriggerRef.current = event.currentTarget;
-    if (typeof window !== 'undefined' && (window.location.pathname === '/chat' || window.location.pathname === '/manage')) {
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/chat' || window.location.pathname === '/manage' || window.location.pathname === '/inbox')
+    ) {
       window.history.replaceState(null, '', '/');
     }
     setSnapshotUsable(false);
@@ -126,7 +135,10 @@ export function HomeView({
 
   const openManage = (event: ReactMouseEvent<HTMLElement>): void => {
     lastManageTriggerRef.current = event.currentTarget;
-    if (typeof window !== 'undefined' && (window.location.pathname === '/chat' || window.location.pathname === '/memory')) {
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/chat' || window.location.pathname === '/memory' || window.location.pathname === '/inbox')
+    ) {
       window.history.replaceState(null, '', '/');
     }
     setSnapshotUsable(false);
@@ -157,6 +169,9 @@ export function HomeView({
   };
 
   const closeInbox = useCallback((): void => {
+    if (typeof window !== 'undefined' && window.location.pathname === '/inbox') {
+      window.history.replaceState(null, '', '/');
+    }
     setInboxOpen(false);
   }, []);
 

@@ -1,10 +1,10 @@
-import { Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
+import { Controller, Delete, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
 
 import { requireWorkspace } from '../auth/require-workspace';
 import { AppRequest } from '../types';
 import { InboxService } from './inbox.service';
 
-/** 站内收件箱 API（D-063）：需登录、按当前空间隔离；静态路由声明在 `:id` 之前。 */
+/** 站内收件箱 API（D-063、D-065）：需登录、按当前空间隔离；静态路由声明在 `:id` 之前。 */
 @Controller('inbox')
 export class InboxController {
   constructor(private readonly inbox: InboxService) {}
@@ -29,5 +29,11 @@ export class InboxController {
   @HttpCode(200)
   read(@Req() req: AppRequest, @Param('id') id: string): Promise<unknown> {
     return this.inbox.markRead(requireWorkspace(req).id, id);
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  async remove(@Req() req: AppRequest, @Param('id') id: string): Promise<void> {
+    await this.inbox.remove(requireWorkspace(req).id, id);
   }
 }

@@ -1,27 +1,47 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 
 import { errorMessage, memoryRequest } from '@/lib/memory-client';
 import { formatDateTime } from '@/lib/memory-format';
-import { describeUnread, type InboxItemSummary } from '@/lib/task-types';
+import {
+  INBOX_PAGE_SIZE,
+  buildInboxQuery,
+  describeInboxEmpty,
+  describeUnread,
+  type InboxItemSummary,
+} from '@/lib/task-types';
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+interface InboxListResponse {
+  items: InboxItemSummary[];
+  unreadCount: number;
+  nextCursor: string | null;
+}
 
 export interface InboxDrawerProps {
   onClose(): void;
   onUnreadChange?(count: number): void;
 }
 
-/** 站内收件箱抽屉（D-063，REQ-20270101-scheduled-tasks）：定时任务投递结果的只读列表与已读标记。 */
+/**
+ * 站内收件箱抽屉（D-063，REQ-20270101-scheduled-tasks；D-065，REQ-20270101-inbox-enhance）：
+ * 定时任务投递结果的列表、关键词搜索、游标分页加载、标为已读与删除。
+ */
 export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
   const [items, setItems] = useState<InboxItemSummary[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [queryInput, setQueryInput] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const dialogRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -38,9 +58,12 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     setError(null);
     (async () => {
       try {
-        const data = await memoryRequest<{ items: InboxItemSummary[]; unreadCount: number }>('/api/inbox?limit=50');
+        const data = await memoryRequest<InboxListResponse>(
+          `/api/inbox?${buildInboxQuery({ q: appliedQuery, limit: INBOX_PAGE_SIZE })}`,
+        );
         if (cancelled) return;
         setItems(data.items);
+        setNextCursor(data.nextCursor);
         setUnreadCount(data.unreadCount);
         onUnreadChangeRef.current?.(data.unreadCount);
         setLoading(false);
@@ -53,7 +76,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+  }, [appliedQuery, reloadKey]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -106,6 +129,47 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     };
   }, [requestClose]);
 
+  function submitSearch(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const next = queryInput.trim();
+    setNotice(null);
+    if (next === appliedQuery) {
+      setReloadKey((value) => value + 1);
+    } else {
+      setAppliedQuery(next);
+    }
+  }
+
+  function clearSearch(): void {
+    setNotice(null);
+    setQueryInput('');
+    if (appliedQuery.length > 0) {
+      setAppliedQuery('');
+    }
+  }
+
+  async function loadMore(): Promise<void> {
+    if (!nextCursor || loadingMore) return;
+    setError(null);
+    setLoadingMore(true);
+    try {
+      const data = await memoryRequest<InboxListResponse>(
+        `/api/inbox?${buildInboxQuery({ q: appliedQuery, cursor: nextCursor, limit: INBOX_PAGE_SIZE })}`,
+      );
+      setItems((prev) => {
+        const seen = new Set(prev.map((row) => row.id));
+        return [...prev, ...data.items.filter((row) => !seen.has(row.id))];
+      });
+      setNextCursor(data.nextCursor);
+      setUnreadCount(data.unreadCount);
+      onUnreadChangeRef.current?.(data.unreadCount);
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   async function markRead(item: InboxItemSummary): Promise<void> {
     if (item.readAt) return;
     setError(null);
@@ -148,6 +212,35 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     }
   }
 
+  async function deleteItem(item: InboxItemSummary): Promise<void> {
+    if (!window.confirm('删除这条收件箱内容？删了就找不回来了。')) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await memoryRequest(`/api/inbox/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      setItems((prev) => prev.filter((row) => row.id !== item.id));
+      if (!item.readAt) {
+        setUnreadCount((prev) => {
+          const next = Math.max(0, prev - 1);
+          onUnreadChangeRef.current?.(next);
+          return next;
+        });
+      }
+      setNotice('已删除。');
+      // 被删除的正是游标条目时，下一页游标已失效，回到第一页重新加载
+      if (nextCursor === item.id) {
+        setReloadKey((value) => value + 1);
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const emptyText = describeInboxEmpty(appliedQuery.length > 0);
+
   return (
     <div className="drawer-root">
       <div className="drawer-backdrop" aria-hidden="true" onClick={requestClose} />
@@ -180,15 +273,41 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
         <div className="memory-body">
           <div className="memory-panel">
             <div className="mem-toolbar">
-              <p className="mem-hint">{describeUnread(unreadCount)}</p>
-              <button
-                type="button"
-                className="btn btn--ghost btn--small"
-                onClick={() => void markAllRead()}
-                disabled={busy || unreadCount === 0}
-              >
-                全部标为已读
-              </button>
+              <form className="mem-filters" onSubmit={submitSearch}>
+                <label className="mem-field mem-field--grow">
+                  <span>关键词</span>
+                  <input
+                    className="mem-input"
+                    value={queryInput}
+                    maxLength={100}
+                    placeholder="搜标题或内容"
+                    aria-label="搜索收件箱"
+                    onChange={(event) => setQueryInput(event.target.value)}
+                  />
+                </label>
+                <button type="submit" className="btn btn--ghost btn--small inbox-search-btn" disabled={loading}>
+                  搜索
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small inbox-clear-btn"
+                  onClick={clearSearch}
+                  disabled={loading || (queryInput.length === 0 && appliedQuery.length === 0)}
+                >
+                  清空条件
+                </button>
+              </form>
+              <div className="inbox-toolbar-actions">
+                <p className="mem-hint">{describeUnread(unreadCount)}</p>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  onClick={() => void markAllRead()}
+                  disabled={busy || unreadCount === 0}
+                >
+                  全部标为已读
+                </button>
+              </div>
             </div>
 
             {notice ? (
@@ -210,41 +329,66 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
               <p className="mem-empty">正在加载收件箱…</p>
             ) : items.length === 0 ? (
               <div className="mem-empty">
-                <p>收件箱是空的。</p>
-                <p className="mem-hint">在平台管理的「定时任务」里把投递方式选成「投递到收件箱」，执行结果就会出现在这里。</p>
+                <p>{emptyText.title}</p>
+                <p className="mem-hint">{emptyText.hint}</p>
               </div>
             ) : (
-              <ul className="inbox-list">
-                {items.map((item) => {
-                  const unread = !item.readAt;
-                  return (
-                    <li key={item.id} className={`inbox-item${unread ? ' is-unread' : ''}`} data-inbox-id={item.id}>
-                      <div className="inbox-item-head">
-                        <div>
-                          <p className="inbox-item-title">{item.title}</p>
-                          <div className="mem-meta">
-                            <span className={`mem-chip${unread ? ' mem-chip--accent' : ''}`}>{unread ? '未读' : '已读'}</span>
-                            {item.taskName ? <span>来自任务 · {item.taskName}</span> : <span>来自已删除的任务</span>}
-                            <span>{formatDateTime(item.createdAt)}</span>
+              <>
+                <ul className="inbox-list">
+                  {items.map((item) => {
+                    const unread = !item.readAt;
+                    return (
+                      <li key={item.id} className={`inbox-item${unread ? ' is-unread' : ''}`} data-inbox-id={item.id}>
+                        <div className="inbox-item-head">
+                          <div>
+                            <p className="inbox-item-title">{item.title}</p>
+                            <div className="mem-meta">
+                              <span className={`mem-chip${unread ? ' mem-chip--accent' : ''}`}>{unread ? '未读' : '已读'}</span>
+                              {item.taskName ? <span>来自任务 · {item.taskName}</span> : <span>来自已删除的任务</span>}
+                              <span>{formatDateTime(item.createdAt)}</span>
+                            </div>
+                          </div>
+                          <div className="inbox-item-actions">
+                            {unread ? (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() => void markRead(item)}
+                                disabled={busy}
+                                aria-label={`标为已读：${item.title}`}
+                              >
+                                标为已读
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => void deleteItem(item)}
+                              disabled={busy}
+                              aria-label={`删除：${item.title}`}
+                            >
+                              删除
+                            </button>
                           </div>
                         </div>
-                        {unread ? (
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            onClick={() => void markRead(item)}
-                            disabled={busy}
-                            aria-label={`标为已读：${item.title}`}
-                          >
-                            标为已读
-                          </button>
-                        ) : null}
-                      </div>
-                      <p className="inbox-content">{item.content}</p>
-                    </li>
-                  );
-                })}
-              </ul>
+                        <p className="inbox-content">{item.content}</p>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {nextCursor ? (
+                  <div className="inbox-more">
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small"
+                      onClick={() => void loadMore()}
+                      disabled={loadingMore}
+                    >
+                      {loadingMore ? '加载中…' : '加载更多'}
+                    </button>
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
         </div>

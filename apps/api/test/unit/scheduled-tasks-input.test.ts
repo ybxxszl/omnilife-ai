@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  INBOX_CURSOR_MAX,
   INBOX_DEFAULT_LIMIT,
   INBOX_MAX_LIMIT,
+  INBOX_QUERY_MAX,
   TASK_NAME_MAX,
   TASK_PROMPT_MAX,
   TASK_RUNS_DEFAULT_LIMIT,
   TASK_RUNS_MAX_LIMIT,
   parseBooleanParam,
+  parseInboxCursorParam,
+  parseInboxQueryParam,
   parseLimitParam,
   validateTaskDelivery,
   validateTaskEnabled,
@@ -73,4 +77,30 @@ test('布尔查询参数：未提供返回 undefined，非法返回 null', () =>
   assert.equal(parseBooleanParam('1'), null);
   assert.equal(parseBooleanParam(1), null);
   assert.equal(parseBooleanParam('yes'), null);
+});
+
+test('收件箱搜索关键词（D-065）：空白视为未提供，去空白后 1–100 字符且无控制字符', () => {
+  assert.equal(parseInboxQueryParam(undefined), undefined);
+  assert.equal(parseInboxQueryParam(''), undefined);
+  assert.equal(parseInboxQueryParam('   '), undefined);
+  assert.equal(parseInboxQueryParam('  每日简报  '), '每日简报');
+  assert.equal(parseInboxQueryParam('Daily'), 'Daily');
+  assert.equal(parseInboxQueryParam('a'.repeat(INBOX_QUERY_MAX)), 'a'.repeat(INBOX_QUERY_MAX));
+  assert.equal(parseInboxQueryParam('a'.repeat(INBOX_QUERY_MAX + 1)), null);
+  assert.equal(parseInboxQueryParam('简报\n第二行'), null);
+  assert.equal(parseInboxQueryParam('简报\u0000'), null);
+  assert.equal(parseInboxQueryParam(['a', 'b']), null);
+  assert.equal(parseInboxQueryParam(123), null);
+});
+
+test('收件箱游标（D-065）：未提供返回 undefined，非空且 ≤ 100 字符无控制字符', () => {
+  assert.equal(parseInboxCursorParam(undefined), undefined);
+  assert.equal(parseInboxCursorParam('  item-1  '), 'item-1');
+  assert.equal(parseInboxCursorParam('a'.repeat(INBOX_CURSOR_MAX)), 'a'.repeat(INBOX_CURSOR_MAX));
+  assert.equal(parseInboxCursorParam('a'.repeat(INBOX_CURSOR_MAX + 1)), null);
+  assert.equal(parseInboxCursorParam(''), null);
+  assert.equal(parseInboxCursorParam('   '), null);
+  assert.equal(parseInboxCursorParam('item\u0000'), null);
+  assert.equal(parseInboxCursorParam(['a', 'b']), null);
+  assert.equal(parseInboxCursorParam(1), null);
 });

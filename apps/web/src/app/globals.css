@@ -2471,6 +2471,26 @@ input {
   color: var(--ink-2);
 }
 
+.inbox-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.inbox-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.inbox-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
+}
+
 .task-run-status {
   color: var(--muted);
 }

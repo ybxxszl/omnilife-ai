@@ -1591,6 +1591,61 @@ async function main() {
   res = await fetch(`${webOrigin}/api/inbox/unread-count`, { headers: { cookie } });
   assert.deepEqual(await res.json(), { unreadCount: 0 });
 
+  // 收件箱增强（D-065）：再次运行任务生成第二条，验证关键词搜索、游标分页与删除
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${e2eTask.id}/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  const secondRun = await res.json();
+  assert.ok(secondRun.run.inboxItemId);
+  res = await fetch(`${webOrigin}/api/inbox/unread-count`, { headers: { cookie } });
+  assert.deepEqual(await res.json(), { unreadCount: 1 });
+  res = await fetch(`${webOrigin}/api/inbox?limit=1`, { headers: { cookie } });
+  const inboxPage1 = await res.json();
+  assert.equal(inboxPage1.items.length, 1);
+  assert.equal(inboxPage1.items[0].id, secondRun.run.inboxItemId);
+  assert.equal(inboxPage1.unreadCount, 1);
+  assert.equal(inboxPage1.nextCursor, secondRun.run.inboxItemId);
+  res = await fetch(`${webOrigin}/api/inbox?limit=1&cursor=${inboxPage1.nextCursor}`, { headers: { cookie } });
+  const inboxPage2 = await res.json();
+  assert.equal(inboxPage2.items.length, 1);
+  assert.equal(inboxPage2.items[0].id, inboxBody.items[0].id);
+  assert.equal(inboxPage2.nextCursor, null);
+  res = await fetch(`${webOrigin}/api/inbox?q=${encodeURIComponent('早安')}`, { headers: { cookie } });
+  const inboxSearch = await res.json();
+  assert.equal(inboxSearch.items.length, 2);
+  assert.equal(inboxSearch.unreadCount, 1);
+  res = await fetch(`${webOrigin}/api/inbox?q=${encodeURIComponent('不存在的关键词')}`, { headers: { cookie } });
+  const inboxNoMatch = await res.json();
+  assert.equal(inboxNoMatch.items.length, 0);
+  assert.equal(inboxNoMatch.nextCursor, null);
+  assert.equal(inboxNoMatch.unreadCount, 1);
+  res = await fetch(`${webOrigin}/api/inbox?q=${'a'.repeat(101)}`, { headers: { cookie } });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/inbox?cursor=not-exist`, { headers: { cookie } });
+  assert.equal(res.status, 400);
+  // 删除已读的旧条目：非法 Origin 403、204 删除、再次删除 404
+  res = await fetch(`${webOrigin}/api/inbox/${inboxPage2.items[0].id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: 'http://evil.example' },
+  });
+  assert.equal(res.status, 403);
+  res = await fetch(`${webOrigin}/api/inbox/${inboxPage2.items[0].id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 204);
+  res = await fetch(`${webOrigin}/api/inbox/${inboxPage2.items[0].id}`, {
+    method: 'DELETE',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 404);
+  res = await fetch(`${webOrigin}/api/inbox`, { headers: { cookie } });
+  const inboxAfterItemDelete = await res.json();
+  assert.equal(inboxAfterItemDelete.items.length, 1);
+  assert.equal(inboxAfterItemDelete.items[0].id, secondRun.run.inboxItemId);
+
   // 停用与删除任务：停用清空下次执行时间，删除后收件箱条目保留且任务关联置空
   res = await fetch(`${webOrigin}/api/scheduled-tasks/${e2eTask.id}`, {
     method: 'PATCH',

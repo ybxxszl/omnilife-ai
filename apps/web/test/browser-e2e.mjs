@@ -1519,6 +1519,59 @@ async function main() {
     '无未读时不显示徽标',
   );
 
+  // 8.59b 收件箱增强（D-065）：/inbox 直达、关键词搜索与清空、删除确认与空态
+  await cdp.navigate(`${webOrigin}/inbox`);
+  await cdp.waitFor('!!document.querySelector("#inbox-drawer")', 10_000, '/inbox 直达打开收件箱抽屉');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-item")?.innerText.includes("定时任务：浏览器测试任务")',
+    10_000,
+    '/inbox 收件箱条目加载',
+  );
+  assert.equal(
+    await cdp.evaluate('document.querySelector("#inbox-drawer .inbox-item")?.innerText.includes("已读")'),
+    true,
+    '/inbox 直达应展示已读条目',
+  );
+  await cdp.fill('#inbox-drawer input[aria-label="搜索收件箱"]', '不存在的关键词');
+  await cdp.click('#inbox-drawer .inbox-search-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("没有找到匹配的收件箱内容。")',
+    10_000,
+    '收件箱搜索无结果空态',
+  );
+  assert.equal(
+    await cdp.evaluate('document.querySelectorAll("#inbox-drawer .inbox-item").length'),
+    0,
+    '搜索无结果不显示条目',
+  );
+  await cdp.click('#inbox-drawer .inbox-clear-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-item")?.innerText.includes("定时任务：浏览器测试任务")',
+    10_000,
+    '清空搜索恢复收件箱列表',
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('#inbox-drawer button[aria-label="删除：定时任务：浏览器测试任务"]');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("收件箱是空的。")',
+    10_000,
+    '删除收件箱条目后空态',
+  );
+  cdp.dialogAccept = false;
+  assert.equal(
+    await cdp.evaluate('document.querySelector("#inbox-drawer")?.innerText.includes("已删除。")'),
+    true,
+    '删除收件箱条目成功提示',
+  );
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#inbox-drawer")', 10_000, '关闭 /inbox 抽屉');
+  assert.equal(await cdp.evaluate('window.location.pathname'), '/', '/inbox 关闭后回到首页路径');
+  assert.equal(
+    await cdp.evaluate('document.activeElement?.classList.contains("inbox-trigger")'),
+    true,
+    '/inbox 关闭后焦点应归还收件箱按钮',
+  );
+
   // 重新打开对话抽屉，供后续窄屏用例使用
   await cdp.click('.chat-fab');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '重新打开对话抽屉');
@@ -1610,7 +1663,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、上下文超限提示、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、收件箱直达与搜索、上下文超限提示、后端故障提示');
 }
 
 try {

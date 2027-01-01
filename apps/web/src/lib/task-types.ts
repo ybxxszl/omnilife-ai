@@ -100,6 +100,38 @@ export function describeUnread(unreadCount: number): string {
   return unreadCount > 0 ? `${unreadCount} 条未读` : '没有未读';
 }
 
+/** 收件箱每页条数（D-065）：与后端 `INBOX_DEFAULT_LIMIT` 一致。 */
+export const INBOX_PAGE_SIZE = 20;
+
+export interface InboxQueryOptions {
+  q?: string;
+  cursor?: string | null;
+  limit?: number;
+}
+
+/** 构造收件箱列表查询串（不含前导 `?`）：关键词去首尾空白后省略空值，游标与条数按需附带（D-065）。 */
+export function buildInboxQuery(options: InboxQueryOptions = {}): string {
+  const params = new URLSearchParams();
+  params.set('limit', String(options.limit ?? INBOX_PAGE_SIZE));
+  const q = (options.q ?? '').trim();
+  if (q) params.set('q', q);
+  if (options.cursor) params.set('cursor', options.cursor);
+  return params.toString();
+}
+
+/** 收件箱空态文案（D-065）：有关键词时提示未找到匹配，否则提示收件箱为空。 */
+export function describeInboxEmpty(hasQuery: boolean): { title: string; hint: string } {
+  return hasQuery
+    ? {
+        title: '没有找到匹配的收件箱内容。',
+        hint: '换个关键词试试，或者清空条件查看全部。',
+      }
+    : {
+        title: '收件箱是空的。',
+        hint: '在平台管理的「定时任务」里把投递方式选成「投递到收件箱」，执行结果就会出现在这里。',
+      };
+}
+
 /** 前端表单基础校验（与后端规则一致：名称 1–50、指令 1–2000、cron 5 字段）；合法返回 null。 */
 export function validateTaskForm(input: {
   name: string;

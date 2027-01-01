@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  INBOX_PAGE_SIZE,
   TASK_DELIVERY_LABELS,
   TASK_RUN_STATUS_LABELS,
   TASK_TIMEZONE_OPTIONS,
   TASK_TRIGGER_LABELS,
+  buildInboxQuery,
+  describeInboxEmpty,
   describeTaskRun,
   describeUnread,
   formatTaskSchedule,
@@ -58,6 +61,24 @@ test('最近一次执行摘要：无记录、成功、失败与跳过', () => {
 test('收件箱未读文案', () => {
   assert.equal(describeUnread(0), '没有未读');
   assert.equal(describeUnread(3), '3 条未读');
+});
+
+test('收件箱查询串（D-065）：默认条数、关键词去空白与编码、游标按需附带', () => {
+  assert.equal(INBOX_PAGE_SIZE, 20);
+  assert.equal(buildInboxQuery(), 'limit=20');
+  assert.equal(buildInboxQuery({ q: '   ' }), 'limit=20');
+  assert.equal(buildInboxQuery({ q: '  每日简报  ' }), `limit=20&q=${encodeURIComponent('每日简报')}`);
+  assert.equal(buildInboxQuery({ q: 'daily', cursor: 'item-1', limit: 5 }), 'limit=5&q=daily&cursor=item-1');
+  assert.equal(buildInboxQuery({ q: '', cursor: null }), 'limit=20');
+});
+
+test('收件箱空态文案（D-065）：有关键词提示未找到匹配，否则提示收件箱为空', () => {
+  const search = describeInboxEmpty(true);
+  assert.equal(search.title, '没有找到匹配的收件箱内容。');
+  assert.match(search.hint, /清空条件/);
+  const empty = describeInboxEmpty(false);
+  assert.equal(empty.title, '收件箱是空的。');
+  assert.match(empty.hint, /投递到收件箱/);
 });
 
 test('任务表单基础校验：名称、指令、cron 5 段与助手', () => {
