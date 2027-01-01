@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { logError } from '../observability/logger';
+import { logError, logWarn } from '../observability/logger';
 import { Job, JobRun, JobRunStatus, JobRunTrigger, JobType, Prisma } from '@prisma/client';
 
 import { AppConfig } from '../config';
@@ -9,6 +9,7 @@ import { MemoryService } from '../memory/memory.service';
 import { validateDailyNoteDate } from '../memory/memory-input';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
+import { JOB_LEASE_MS, LEASE_HEARTBEAT_INTERVAL_MS, LeaseKeeper } from './lease';
 import {
   AUTO_SHARED_DOC_SOURCE_KEY,
   AUTO_SHARED_DOC_TITLE,
@@ -89,10 +90,45 @@ export interface JobView {
   lastRun: Omit<JobRunView, 'type'> | null;
 }
 
-const LEASE_MS = 5 * 60 * 1000;
 const RUNS_DEFAULT_LIMIT = 20;
 const RUNS_MAX_LIMIT = 100;
 const AUTOFILL_ENTRY_SCAN_LIMIT = 200;
+
+/**
+ * 每日自动填充租约心跳（D-073）：执行期间按间隔以当前租约值条件续期，租约丢失或续期失败只记结构化告警。
+ */
+export function createJobLeaseKeeper(
+  prisma: PrismaService,
+  jobId: string,
+  initialUntil: Date,
+  options: { leaseMs?: number; intervalMs?: number } = {},
+): LeaseKeeper {
+  const leaseMs = options.leaseMs ?? JOB_LEASE_MS;
+  return new LeaseKeeper({
+    initialUntil,
+    leaseMs,
+    intervalMs: options.intervalMs ?? LEASE_HEARTBEAT_INTERVAL_MS,
+    renew: async (currentUntil) => {
+      const next = new Date(Date.now() + leaseMs);
+      const updated = await prisma.job.updateMany({
+        where: { id: jobId, lockedUntil: currentUntil },
+        data: { lockedUntil: next },
+      });
+      return updated.count === 1 ? next : null;
+    },
+    onLost: () => {
+      logWarn('jobs.lease_lost', { message: '后台任务租约已丢失', scope: 'daily_autofill' });
+    },
+    onError: (error) => {
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      logWarn('jobs.lease_renew_failed', {
+        message: `后台任务租约续期失败 ${name}`,
+        errorName: name,
+        scope: 'daily_autofill',
+      });
+    },
+  });
+}
 
 function toRunView(run: JobRun, type: JobTypeValue): JobRunView {
   return {
@@ -315,7 +351,7 @@ export class JobsService {
       };
     }
 
-    const leaseUntil = new Date(now.getTime() + LEASE_MS);
+    const leaseUntil = new Date(now.getTime() + JOB_LEASE_MS);
     const acquired = await this.prisma.job.updateMany({
       where: { id: job.id, OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
       data: { lockedUntil: leaseUntil },
@@ -333,6 +369,8 @@ export class JobsService {
       };
     }
 
+    const keeper = createJobLeaseKeeper(this.prisma, job.id, leaseUntil);
+    keeper.start();
     let runId: string | null = null;
     try {
       const run = await this.prisma.jobRun.create({
@@ -517,8 +555,9 @@ export class JobsService {
         error: message,
       };
     } finally {
+      await keeper.stop();
       await this.prisma.job
-        .updateMany({ where: { id: job.id, lockedUntil: leaseUntil }, data: { lockedUntil: null } })
+        .updateMany({ where: { id: job.id, lockedUntil: keeper.until }, data: { lockedUntil: null } })
         .catch(() => undefined);
     }
   }

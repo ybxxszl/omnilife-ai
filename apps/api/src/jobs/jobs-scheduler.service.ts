@@ -19,6 +19,7 @@ export const SCHEDULER_TICK_INTERVAL_MS = 60_000;
 @Injectable()
 export class JobsSchedulerService implements OnModuleDestroy {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private ticking = false;
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -31,16 +32,27 @@ export class JobsSchedulerService implements OnModuleDestroy {
     // 始终启动定时器（D-063）：即使自动填充关闭，也要处理用户自定义定时任务
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.tick().catch((error: unknown) => {
-        const name = error instanceof Error ? error.name : 'UnknownError';
-        logError('jobs.scheduler_failed', { message: `定时任务调度异常 ${name}`, errorName: name });
-      });
+      void this.runScheduledTick();
     }, SCHEDULER_TICK_INTERVAL_MS);
     this.timer.unref?.();
-    void this.tick().catch((error: unknown) => {
+    void this.runScheduledTick();
+  }
+
+  /**
+   * 定时器回调入口（D-073）：上一轮 tick 尚未结束时跳过本轮，避免同一进程内调度重叠；
+   * 直接调用 tick() 的测试语义不变。
+   */
+  async runScheduledTick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      await this.tick();
+    } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
       logError('jobs.scheduler_failed', { message: `定时任务调度异常 ${name}`, errorName: name });
-    });
+    } finally {
+      this.ticking = false;
+    }
   }
 
   stop(): void {

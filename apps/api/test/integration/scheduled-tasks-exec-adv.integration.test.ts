@@ -622,7 +622,7 @@ test('场景 5（跳过、手动触发与配置变更的重试边界）', async 
     assert.equal(disabledTask.retryAt, null);
     assert.equal(disabledTask.nextRunAt, null);
 
-    // 租约冲突：跳过且保留重试状态与租约，下个 tick 仍可执行
+    // 租约冲突（D-073）：定时触发静默跳过（不记跳过记录），保留重试状态、租约与到期状态，下个 tick 仍可执行
     const lockedUntil = new Date(Date.now() + 5 * 60_000);
     await ctx.prisma.scheduledTask.update({
       where: { id: task.id },
@@ -637,16 +637,12 @@ test('场景 5（跳过、手动触发与配置变更的重试边界）', async 
     });
     const beforeRuns = await ctx.prisma.scheduledTaskRun.count({ where: { taskId: task.id } });
     await scheduler.tick(new Date());
-    const lockedRuns = await ctx.prisma.scheduledTaskRun.findMany({
-      where: { taskId: task.id, status: 'skipped' },
-      orderBy: [{ startedAt: 'desc' }],
-    });
-    assert.equal(await ctx.prisma.scheduledTaskRun.count({ where: { taskId: task.id } }), beforeRuns + 1);
-    assert.equal(lockedRuns[0].summary, '任务正在执行，跳过');
+    assert.equal(await ctx.prisma.scheduledTaskRun.count({ where: { taskId: task.id } }), beforeRuns);
     const lockedRow = await ctx.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
     assert.equal(lockedRow.retryCount, 1);
     assert.equal(lockedRow.retryAt?.toISOString(), past.toISOString());
     assert.equal(lockedRow.lockedUntil?.toISOString(), lockedUntil.toISOString());
+    assert.equal(lockedRow.nextRunAt?.toISOString(), future.toISOString());
 
     await ctx.prisma.scheduledTask.update({ where: { id: task.id }, data: { lockedUntil: null } });
     await scheduler.tick(new Date());

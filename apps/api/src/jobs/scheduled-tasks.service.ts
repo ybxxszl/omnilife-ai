@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { logError } from '../observability/logger';
+import { logError, logWarn } from '../observability/logger';
 import { InboxItem, JobRunStatus, JobRunTrigger, Prisma, ScheduledTask, ScheduledTaskRun } from '@prisma/client';
 
 import { buildSystemPrompt } from '../agents/agent-context';
@@ -14,6 +14,7 @@ import type { ToolDefinition } from '../tools/tool-registry';
 import { buildToolsSection } from '../tools/tools-retrieval';
 import { ToolsService } from '../tools/tools.service';
 import { computeNextRunAt, SupportedTimezone, validateCronSchedule, validateTimezone } from './cron';
+import { JOB_LEASE_MS, LEASE_HEARTBEAT_INTERVAL_MS, LeaseKeeper } from './lease';
 import { describeJobError } from './memory-autofill';
 import {
   parseLimitParam,
@@ -66,11 +67,46 @@ export interface TaskView {
   lastRun: TaskRunView | null;
 }
 
-const LEASE_MS = 5 * 60 * 1000;
 const TASK_REPLY_MAX_TOKENS = 1000;
 const TASK_TEMPERATURE = 0.3;
 /** 失败自动重试延迟（分钟）：按已重试次数取 5 / 10 / 15 分钟（D-067）。 */
 const RETRY_DELAY_MINUTES = [5, 10, 15];
+
+/**
+ * 定时任务执行租约心跳（D-073）：执行期间按间隔以当前租约值条件续期，租约丢失或续期失败只记结构化告警。
+ */
+export function createScheduledTaskLeaseKeeper(
+  prisma: PrismaService,
+  taskId: string,
+  initialUntil: Date,
+  options: { leaseMs?: number; intervalMs?: number } = {},
+): LeaseKeeper {
+  const leaseMs = options.leaseMs ?? JOB_LEASE_MS;
+  return new LeaseKeeper({
+    initialUntil,
+    leaseMs,
+    intervalMs: options.intervalMs ?? LEASE_HEARTBEAT_INTERVAL_MS,
+    renew: async (currentUntil) => {
+      const next = new Date(Date.now() + leaseMs);
+      const updated = await prisma.scheduledTask.updateMany({
+        where: { id: taskId, lockedUntil: currentUntil },
+        data: { lockedUntil: next },
+      });
+      return updated.count === 1 ? next : null;
+    },
+    onLost: () => {
+      logWarn('jobs.lease_lost', { message: '定时任务租约已丢失', scope: 'scheduled_task' });
+    },
+    onError: (error) => {
+      const name = error instanceof Error ? error.name : 'UnknownError';
+      logWarn('jobs.lease_renew_failed', {
+        message: `定时任务租约续期失败 ${name}`,
+        errorName: name,
+        scope: 'scheduled_task',
+      });
+    },
+  });
+}
 
 function toRunView(run: ScheduledTaskRun): TaskRunView {
   return {
@@ -312,6 +348,7 @@ export class ScheduledTasksService {
     const task = await this.prisma.scheduledTask.findFirst({ where: { id, workspaceId } });
     if (!task) throw notFound();
     const run = await this.executeTask(task, 'manual');
+    if (!run) throw internalError();
     const refreshed = await this.prisma.scheduledTask.findUnique({
       where: { id: task.id },
       include: { agent: { select: { id: true, slug: true, name: true, emoji: true } } },
@@ -363,8 +400,11 @@ export class ScheduledTasksService {
     });
     for (const task of due) {
       try {
-        await this.executeTask(task, 'schedule');
-        // 跳过场景（未配置模型 / 租约冲突）不推进 nextRunAt：此处兜底推进，避免每分钟重复触发
+        const run = await this.executeTask(task, 'schedule');
+        // 租约被占用（其他实例或手动执行中）：静默跳过，不记跳过记录、不推进 nextRunAt / retryAt，
+        // 由持锁实例完成后推进；持锁实例崩溃则租约过期后下一 tick 重入补跑（D-073）
+        if (!run) continue;
+        // 跳过场景（未配置模型）不推进 nextRunAt：此处兜底推进，避免每分钟重复触发
         const latest = await this.prisma.scheduledTask.findUnique({
           where: { id: task.id },
           select: { enabled: true, nextRunAt: true, schedule: true, timezone: true },
@@ -430,8 +470,11 @@ export class ScheduledTasksService {
     });
   }
 
-  /** 执行一次任务：隔离会话 + 非流式生成 + 可选收件箱投递；所有失败都记入执行记录并脱敏。 */
-  private async executeTask(task: ScheduledTask, trigger: 'schedule' | 'manual'): Promise<ScheduledTaskRun> {
+  /**
+   * 执行一次任务：隔离会话 + 非流式生成 + 可选收件箱投递；所有失败都记入执行记录并脱敏。
+   * 定时触发遇到租约被占用时返回 null（静默跳过，D-073）；手动触发仍记 skipped 执行记录并返回。
+   */
+  private async executeTask(task: ScheduledTask, trigger: 'schedule' | 'manual'): Promise<ScheduledTaskRun | null> {
     const now = new Date();
     if (!this.gateway.isConfigured()) {
       await this.prisma.scheduledTask
@@ -440,15 +483,18 @@ export class ScheduledTasksService {
       return this.recordSkippedRun(task, trigger, '未配置模型，已跳过');
     }
 
-    const leaseUntil = new Date(now.getTime() + LEASE_MS);
+    const leaseUntil = new Date(now.getTime() + JOB_LEASE_MS);
     const acquired = await this.prisma.scheduledTask.updateMany({
       where: { id: task.id, OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }] },
       data: { lockedUntil: leaseUntil, retryAt: null },
     });
     if (acquired.count === 0) {
+      if (trigger === 'schedule') return null;
       return this.recordSkippedRun(task, trigger, '任务正在执行，跳过');
     }
 
+    const keeper = createScheduledTaskLeaseKeeper(this.prisma, task.id, leaseUntil);
+    keeper.start();
     let runId: string | null = null;
     try {
       const run = await this.prisma.scheduledTaskRun.create({
@@ -653,8 +699,9 @@ export class ScheduledTasksService {
       }
       throw error;
     } finally {
+      await keeper.stop();
       await this.prisma.scheduledTask
-        .updateMany({ where: { id: task.id, lockedUntil: leaseUntil }, data: { lockedUntil: null } })
+        .updateMany({ where: { id: task.id, lockedUntil: keeper.until }, data: { lockedUntil: null } })
         .catch(() => undefined);
     }
   }

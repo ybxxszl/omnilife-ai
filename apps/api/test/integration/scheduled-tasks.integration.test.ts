@@ -4,6 +4,7 @@ import { test } from 'node:test';
 
 import { JobsSchedulerService } from '../../src/jobs/jobs-scheduler.service';
 import { shanghaiYesterdayDateString } from '../../src/jobs/memory-autofill';
+import { createScheduledTaskLeaseKeeper } from '../../src/jobs/scheduled-tasks.service';
 import { cookiePair, loginAsAdmin, request, resetDatabase, startTestApp, TestContext } from './helpers';
 
 interface UpstreamMessage {
@@ -30,7 +31,7 @@ type CompleteMode = 'ok' | 'http-500';
 
 interface FakeUpstream {
   baseUrl: string;
-  state: { completeText: string; completeMode: CompleteMode; chatText: string; requests: RecordedRequest[] };
+  state: { completeText: string; completeMode: CompleteMode; chatText: string; delayMs: number; requests: RecordedRequest[] };
   close(): Promise<void>;
 }
 
@@ -39,6 +40,7 @@ async function startFakeUpstream(): Promise<FakeUpstream> {
     completeText: '定时任务回复：今天也要好好吃饭。',
     completeMode: 'ok' as CompleteMode,
     chatText: '好的',
+    delayMs: 0,
     requests: [] as RecordedRequest[],
   };
   const server = http.createServer((req, res) => {
@@ -66,8 +68,12 @@ async function startFakeUpstream(): Promise<FakeUpstream> {
         res.end('{"error":"upstream leaked body sk-sched-secret-12345678"}');
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: state.completeText } }] }));
+      const respond = () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: state.completeText } }] }));
+      };
+      if (state.delayMs > 0) setTimeout(respond, state.delayMs);
+      else respond();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -507,24 +513,30 @@ test('场景 3 + 4（手动触发、隔离会话、定时 tick、租约互斥、
     const isolatedCount = await ctx.prisma.conversation.count({ where: { workspaceId: 'personal', isolated: true } });
     assert.equal(isolatedCount, 3);
 
-    // 租约互斥：锁未过期时不执行，记 skipped 并兜底推进 nextRunAt（锁保持不动）
+    // 租约互斥（D-073）：定时触发遇到租约被占用时静默跳过——不记跳过执行记录、不推进 nextRunAt（保留到期状态），锁保持不动
     const lockedUntil = new Date(Date.now() + 5 * 60_000);
     await ctx.prisma.scheduledTask.update({
       where: { id: task.id },
       data: { lockedUntil, nextRunAt: past },
     });
+    const runsBeforeLockedTick = await ctx.prisma.scheduledTaskRun.count({ where: { taskId: task.id } });
     await scheduler.tick(new Date());
-    const lockedRuns = await ctx.prisma.scheduledTaskRun.findMany({
-      where: { taskId: task.id, status: 'skipped' },
-      orderBy: [{ startedAt: 'desc' }],
-    });
-    assert.equal(lockedRuns.length, 1);
-    assert.equal(lockedRuns[0].summary, '任务正在执行，跳过');
-    assert.equal(lockedRuns[0].trigger, 'schedule');
+    assert.equal(await ctx.prisma.scheduledTaskRun.count({ where: { taskId: task.id } }), runsBeforeLockedTick);
+    assert.equal(await ctx.prisma.scheduledTaskRun.count({ where: { taskId: task.id, status: 'skipped' } }), 0);
     const afterLockedTick = await ctx.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
     assert.equal(afterLockedTick.lockedUntil?.toISOString(), lockedUntil.toISOString());
-    assert.ok(afterLockedTick.nextRunAt && afterLockedTick.nextRunAt.getTime() > Date.now());
+    assert.equal(afterLockedTick.nextRunAt?.toISOString(), past.toISOString());
     assert.equal(await ctx.prisma.conversation.count({ where: { workspaceId: 'personal', isolated: true } }), 3);
+    // 手动触发租约冲突仍记 skipped「任务正在执行，跳过」并返回
+    const manualConflictRes = await request(ctx, 'POST', `/scheduled-tasks/${task.id}/run`, { cookie });
+    assert.equal(manualConflictRes.status, 200);
+    const manualConflictBody = (await manualConflictRes.json()) as { run: TaskRunView };
+    assert.equal(manualConflictBody.run.status, 'skipped');
+    assert.equal(manualConflictBody.run.summary, '任务正在执行，跳过');
+    assert.equal(manualConflictBody.run.trigger, 'manual');
+    const afterManualConflict = await ctx.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(afterManualConflict.lockedUntil?.toISOString(), lockedUntil.toISOString());
+    assert.equal(afterManualConflict.nextRunAt?.toISOString(), past.toISOString());
 
     // 停用的到期任务不执行
     const disabledTask = await createTask(ctx, cookie, {
@@ -872,5 +884,144 @@ test('场景 7（内置每日自动填充手动触发：成功推进游标、重
   } finally {
     await ctx.close();
     await upstream.close();
+  }
+});
+
+test('场景 8（多实例调度：两个调度器实例共享数据库时到期任务只执行一次且无跳过记录）', async () => {
+  await resetDatabase();
+  const upstream = await startFakeUpstream();
+  const ctxA = await startTestApp(modelEnv(upstream));
+  const ctxB = await startTestApp(modelEnv(upstream));
+  let tickA: Promise<void> | null = null;
+  try {
+    const login = await loginAsAdmin(ctxA);
+    const cookie = cookiePair(login.setCookie);
+    const task = await createTask(ctxA, cookie, {
+      name: '多实例任务',
+      prompt: '检查多实例调度',
+      schedule: '0 8 * * *',
+      delivery: 'inbox',
+    });
+    const past = new Date(Date.now() - 60_000);
+    await ctxA.prisma.scheduledTask.update({ where: { id: task.id }, data: { nextRunAt: past } });
+    upstream.state.delayMs = 200;
+    const schedulerA = ctxA.app.get(JobsSchedulerService);
+    const schedulerB = ctxB.app.get(JobsSchedulerService);
+
+    tickA = schedulerA.tick(new Date());
+    // 等待实例 A 取得租约并进入模型调用
+    const deadline = Date.now() + 3000;
+    let lockedUntil: Date | null = null;
+    while (Date.now() < deadline) {
+      const row = await ctxA.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
+      if (row.lockedUntil) {
+        lockedUntil = row.lockedUntil;
+        break;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(lockedUntil, '实例 A 应取得租约');
+
+    // 实例 B 在 A 执行期间 tick：租约被占用，静默跳过（不记跳过记录、不推进 nextRunAt、不改租约）
+    await schedulerB.tick(new Date());
+    const during = await ctxA.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(during.lockedUntil?.toISOString(), lockedUntil.toISOString());
+    assert.equal(during.nextRunAt?.toISOString(), past.toISOString());
+    // 仅存在 A 正在执行的 running 记录，没有 B 写入的 skipped 记录
+    const duringRuns = await ctxA.prisma.scheduledTaskRun.findMany({ where: { taskId: task.id } });
+    assert.equal(duringRuns.length, 1);
+    assert.equal(duringRuns[0].status, 'running');
+
+    await tickA;
+    const runs = await ctxA.prisma.scheduledTaskRun.findMany({ where: { taskId: task.id } });
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].status, 'success');
+    assert.equal(runs[0].trigger, 'schedule');
+    const after = await ctxA.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(after.lockedUntil, null);
+    assert.ok(after.nextRunAt && after.nextRunAt.getTime() > Date.now());
+    assert.equal(await ctxA.prisma.inboxItem.count({ where: { workspaceId: 'personal' } }), 1);
+
+    // 实例 B 再次 tick：nextRunAt 已推进，不重复执行
+    await schedulerB.tick(new Date());
+    assert.equal(await ctxA.prisma.scheduledTaskRun.count({ where: { taskId: task.id } }), 1);
+  } finally {
+    if (tickA) await tickA.catch(() => undefined);
+    await ctxB.close();
+    await ctxA.close();
+    await upstream.close();
+  }
+});
+
+test('场景 9（租约心跳：按当前租约值条件续期、丢失后停止且不误删其他实例租约）', async () => {
+  await resetDatabase();
+  const ctx = await startTestApp();
+  try {
+    const login = await loginAsAdmin(ctx);
+    const cookie = cookiePair(login.setCookie);
+    const task = await createTask(ctx, cookie, {
+      name: '心跳任务',
+      prompt: '检查租约心跳',
+      schedule: '0 8 * * *',
+      delivery: 'none',
+    });
+    const initialUntil = new Date(Date.now() + 5000);
+    await ctx.prisma.scheduledTask.update({ where: { id: task.id }, data: { lockedUntil: initialUntil } });
+
+    const keeper = createScheduledTaskLeaseKeeper(ctx.prisma, task.id, initialUntil, {
+      leaseMs: 60_000,
+      intervalMs: 10,
+    });
+    keeper.start();
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+    await keeper.stop();
+    assert.ok(keeper.until.getTime() > initialUntil.getTime(), '续期后租约截止时间应延后');
+    const renewed = await ctx.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
+    assert.equal(renewed.lockedUntil?.toISOString(), keeper.until.toISOString());
+    // 按最终租约值释放
+    const releaseOwn = await ctx.prisma.scheduledTask.updateMany({
+      where: { id: task.id, lockedUntil: keeper.until },
+      data: { lockedUntil: null },
+    });
+    assert.equal(releaseOwn.count, 1);
+
+    // 模拟租约已被其他实例接管：陈旧持有者续期失败（onLost 告警）且不覆盖、不误删新租约
+    const otherUntil = new Date(Date.now() + 120_000);
+    await ctx.prisma.scheduledTask.update({ where: { id: task.id }, data: { lockedUntil: otherUntil } });
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map((arg) => String(arg)).join(' '));
+    };
+    try {
+      const stale = createScheduledTaskLeaseKeeper(ctx.prisma, task.id, initialUntil, {
+        leaseMs: 60_000,
+        intervalMs: 10,
+      });
+      stale.start();
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      await stale.stop();
+      assert.equal(stale.until.toISOString(), initialUntil.toISOString());
+      const afterStale = await ctx.prisma.scheduledTask.findUniqueOrThrow({ where: { id: task.id } });
+      assert.equal(afterStale.lockedUntil?.toISOString(), otherUntil.toISOString());
+      assert.equal(
+        warnings.some((line) => line.includes('"event":"jobs.lease_lost"') && line.includes('"scope":"scheduled_task"')),
+        true,
+      );
+      const staleRelease = await ctx.prisma.scheduledTask.updateMany({
+        where: { id: task.id, lockedUntil: initialUntil },
+        data: { lockedUntil: null },
+      });
+      assert.equal(staleRelease.count, 0);
+      const releaseOther = await ctx.prisma.scheduledTask.updateMany({
+        where: { id: task.id, lockedUntil: otherUntil },
+        data: { lockedUntil: null },
+      });
+      assert.equal(releaseOther.count, 1);
+    } finally {
+      console.warn = originalWarn;
+    }
+  } finally {
+    await ctx.close();
   }
 });

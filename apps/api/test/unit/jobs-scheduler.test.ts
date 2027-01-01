@@ -139,3 +139,24 @@ test('调度器：自动填充未开启时仍执行用户定时任务检查；�
   await assert.doesNotReject(() => failingTasks.scheduler.tick(AT_ONE_AM));
   assert.equal(failingTasks.taskTicks.length, 1);
 });
+
+test('调度器：上一轮 tick 未结束时定时回调跳过本轮（防重入）', async () => {
+  const built = makeScheduler({ enabled: false });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  built.scheduler.tick = async () => {
+    calls += 1;
+    await gate;
+  };
+  const first = built.scheduler.runScheduledTick();
+  const second = built.scheduler.runScheduledTick();
+  await second;
+  assert.equal(calls, 1);
+  release();
+  await first;
+  await built.scheduler.runScheduledTick();
+  assert.equal(calls, 2);
+});

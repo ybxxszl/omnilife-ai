@@ -54,4 +54,4 @@
 | REQ-20270101-knowledge-autofill | 知识库自动写入（每日自动填充同时提炼共享事实与知识库页面、按标题与来源键去重且不覆盖人工页面） | REQ | done | 2027-01-01 | [REQ-20270101-knowledge-autofill.md](REQ-20270101-knowledge-autofill.md) |
 | CR-20270101-backup-guide | 备份与恢复指南：HELP §6.3 数据库逻辑备份与恢复、配置与密钥备份、恢复演练与回滚口径 | CR | done | 2027-01-01 | [CR-20270101-backup-guide.md](CR-20270101-backup-guide.md) |
 | REQ-20270101-observability | 可观测性：请求 ID、结构化错误日志与深度健康检查 | REQ | done | 2027-01-01 | [REQ-20270101-observability.md](REQ-20270101-observability.md) |
-| REQ-20270101-multi-instance | 多实例调度加固与外部队列评估：租约心跳续期、定时触发租约冲突静默跳过、调度器防重入与外部队列评估结论 | REQ | draft | 2027-01-01 | [REQ-20270101-multi-instance.md](REQ-20270101-multi-instance.md) |
+| REQ-20270101-multi-instance | 多实例调度加固与外部队列评估：租约心跳续期、定时触发租约冲突静默跳过、调度器防重入与外部队列评估结论 | REQ | done | 2027-01-01 | [REQ-20270101-multi-instance.md](REQ-20270101-multi-instance.md) |

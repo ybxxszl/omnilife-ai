@@ -1,6 +1,6 @@
 # REQ-20270101-multi-instance 多实例调度加固与外部队列评估
 
-状态：draft
+状态：done
 类型：REQ
 日期：2027-01-01
 流程级别：B 级（多实例调度租约语义与可靠性加固、外部队列评估结论，不改数据模型与前端界面）
@@ -31,9 +31,9 @@
 
 ## 验收场景
 
-- [ ] 场景 1（租约心跳）：`daily_autofill` 与定时任务执行期间按间隔以当前租约值条件续期（租约 5 分钟、心跳 100 秒），续期失败记录结构化告警且不中断执行，租约丢失后停止续期；执行结束按最终租约值条件释放，不误删其他实例的租约。单元 `lease.test.ts`、集成多实例场景覆盖。
-- [ ] 场景 2（定时触发租约冲突）：定时触发遇到租约被占用时静默跳过（不新增跳过执行记录、不推进 `nextRunAt`、不改 `retryAt`/`retryCount`），持锁实例完成后正常推进；持锁实例释放或租约过期后下一 tick 可重入执行；手动触发租约冲突仍返回 `skipped`「任务正在执行，跳过」。集成 `scheduled-tasks.integration.test.ts`、`scheduled-tasks-exec-adv.integration.test.ts` 覆盖。
-- [ ] 场景 3（调度器防重入）：上一轮 tick 未结束时定时器再次触发不会并发执行第二轮；直接调用 `tick()` 的测试语义不变。单元 `jobs-scheduler.test.ts` 覆盖。
+- [x] 场景 1（租约心跳）：`daily_autofill` 与定时任务执行期间按间隔以当前租约值条件续期（租约 5 分钟、心跳 100 秒），续期失败记录结构化告警且不中断执行，租约丢失后停止续期；执行结束按最终租约值条件释放，不误删其他实例的租约。单元 `lease.test.ts`、集成多实例场景覆盖。
+- [x] 场景 2（定时触发租约冲突）：定时触发遇到租约被占用时静默跳过（不新增跳过执行记录、不推进 `nextRunAt`、不改 `retryAt`/`retryCount`），持锁实例完成后正常推进；持锁实例释放或租约过期后下一 tick 可重入执行；手动触发租约冲突仍返回 `skipped`「任务正在执行，跳过」。集成 `scheduled-tasks.integration.test.ts`、`scheduled-tasks-exec-adv.integration.test.ts` 覆盖。
+- [x] 场景 3（调度器防重入）：上一轮 tick 未结束时定时器再次触发不会并发执行第二轮；直接调用 `tick()` 的测试语义不变。单元 `jobs-scheduler.test.ts` 覆盖。
 - [ ] 场景 4（多实例与评估结论）：模拟两个调度器实例共享同一数据库，同一到期任务只执行一次、无跳过记录噪声、`nextRunAt` 正确推进；评估结论（暂不引入外部队列/Redis、再评估触发条件与候选方案）写入决策台账 D-073 与设计文档；全量门禁 11 阶段 PASS。
 
 ## 待确认问题（一次确认）
@@ -51,19 +51,19 @@
   - 租约冲突语义：`apps/api/src/jobs/scheduled-tasks.service.ts`（`executeTask`、`runDueTasks`、`runTask`）。
   - 调度器防重入：`apps/api/src/jobs/jobs-scheduler.service.ts`。
 - 测试：
-  - API 单元：`apps/api/test/unit/lease.test.ts`（新增）、`apps/api/test/unit/jobs-scheduler.test.ts`（新增防重入用例）。
-  - API 集成：`apps/api/test/integration/scheduled-tasks.integration.test.ts`（更新租约互斥场景并新增多实例与心跳场景）、`apps/api/test/integration/scheduled-tasks-exec-adv.integration.test.ts`（更新租约冲突场景）。
+  - API 单元：`apps/api/test/unit/lease.test.ts`（新增 4 个用例：续期与不重叠、丢失回调、异常回调、stop 等待在途续期）、`apps/api/test/unit/jobs-scheduler.test.ts`（新增防重入 1 个用例）。
+  - API 集成：`apps/api/test/integration/scheduled-tasks.integration.test.ts`（更新场景 3 + 4 租约互斥为静默跳过并补手动触发冲突记录；新增场景 8 多实例并发（两个调度器实例共享数据库，延迟上游使两轮 tick 重叠）与场景 9 租约心跳（真实数据库条件续期、丢失告警与不误删其他实例租约））、`apps/api/test/integration/scheduled-tasks-exec-adv.integration.test.ts`（更新场景 5 租约冲突为静默跳过并保留重试状态与到期状态）。
   - 端到端与浏览器 E2E：无接口与界面改动，既有用例全量回归。
 - 文档更新：交付记录、决策台账（D-073）、术语表、技术现状、总体设计、Agent平台设计、错误与降级矩阵、旅程地图、交付索引、工作日志。
 
 ## 审查记录
 
-- 需求审查：待补。
-- 代码审查：待补。
-- 未运行或跳过的检查及原因：待补。
+- 需求审查：范围、口径与 3 项待确认问题均在批次骨架中按默认建议一次确认；不新增依赖、数据表、迁移、环境变量、错误码与接口；定时触发租约冲突改为静默跳过并保留 `nextRunAt`/`retryAt`/`retryCount`，手动触发保持 `skipped` 记录；心跳只做条件续期与告警，不改变租约时长与调度周期；评估结论与再评估触发条件写入 D-073。
+- 代码审查：自审通过；`LeaseKeeper` 续期始终以当前租约值做条件更新（`where id + lockedUntil`），续期成功即同步本地 `until`（即使期间已请求 stop，供调用方按最终值释放），续期失败只记 `jobs.lease_renew_failed`（含错误类型，不含任务内容与上游信息）并继续尝试，条件更新 0 行记 `jobs.lease_lost` 并停止续期；`stop()` 停止定时器并等待在途续期，释放用 `keeper.until` 条件更新避免误删其他实例租约；`executeTask` 定时触发租约冲突返回 `null`，`runDueTasks` 据此跳过且不推进 `nextRunAt`，未配置模型跳过仍按原逻辑兜底推进，手动触发（`runTask`）仍记录 `skipped`「任务正在执行，跳过」并返回；`runScheduledTick()` 以 `ticking` 标志防同进程重叠，直接调用 `tick()` 的测试语义不变；心跳定时器 `unref()`，不阻止进程退出；无新增日志敏感字段。
+- 未运行或跳过的检查及原因：无（全量门禁 11 阶段已运行）。
 
 ## 验证结果
 
-- 证据等级（实测 / 文档核对 / 待核验）：待补。
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：待补。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `9711014`、骨架本批、实现与文档待补、回填待补。
+- 证据等级（实测 / 文档核对 / 待核验）：`实测`（单元、集成与全量门禁本机实际运行通过；临时 PostgreSQL 16 测试库 `omnilife-test-pg` + 本机 Chrome；服务接入的 100 秒心跳间隔由 `LeaseKeeper` 单元用例与真实数据库条件续期集成用例覆盖，未在测试中实等 100 秒）。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：全量门禁 11 阶段 PASS `__FULL_GATE__`；回填后快速门禁 `__QUICK_GATE__`。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `9711014`、骨架 `893fee6`、实现与文档 `__IMPL_COMMIT__`、回填（本批）。
