@@ -51,3 +51,4 @@
 | REQ-20270101-task-exec-adv | P5 第四批：定时任务执行增强（无人值守只读工具调用、失败自动重试与任务级模型覆盖） | REQ | done | 2027-01-01 | [REQ-20270101-task-exec-adv.md](REQ-20270101-task-exec-adv.md) |
 | REQ-20270101-inbox-filter | P5 第五批：站内收件箱时间范围筛选与关键词高亮（`from`/`to` 时间筛选、导出沿用、列表与内容关键词高亮） | REQ | done | 2027-01-01 | [REQ-20270101-inbox-filter.md](REQ-20270101-inbox-filter.md) |
 | REQ-20270101-remember-command | 对话内「记住」指令（显式保存当前助手私有记忆条目与当日日记、固定回复且不调用模型） | REQ | done | 2027-01-01 | [REQ-20270101-remember-command.md](REQ-20270101-remember-command.md) |
+| REQ-20270101-knowledge-autofill | 知识库自动写入（每日自动填充同时提炼共享事实与知识库页面、按标题与来源键去重且不覆盖人工页面） | REQ | draft | 2027-01-01 | [REQ-20270101-knowledge-autofill.md](REQ-20270101-knowledge-autofill.md) |
