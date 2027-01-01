@@ -50,3 +50,4 @@
 | REQ-20270101-inbox-bulk | P5 第三批：站内收件箱批量操作、按任务筛选与导出（批量删除、清空收件箱、`taskId` 筛选与 JSON 导出） | REQ | done | 2027-01-01 | [REQ-20270101-inbox-bulk.md](REQ-20270101-inbox-bulk.md) |
 | REQ-20270101-task-exec-adv | P5 第四批：定时任务执行增强（无人值守只读工具调用、失败自动重试与任务级模型覆盖） | REQ | done | 2027-01-01 | [REQ-20270101-task-exec-adv.md](REQ-20270101-task-exec-adv.md) |
 | REQ-20270101-inbox-filter | P5 第五批：站内收件箱时间范围筛选与关键词高亮（`from`/`to` 时间筛选、导出沿用、列表与内容关键词高亮） | REQ | done | 2027-01-01 | [REQ-20270101-inbox-filter.md](REQ-20270101-inbox-filter.md) |
+| REQ-20270101-remember-command | 对话内「记住」指令（显式保存当前助手私有记忆条目与当日日记、固定回复且不调用模型） | REQ | draft | 2027-01-01 | [REQ-20270101-remember-command.md](REQ-20270101-remember-command.md) |
