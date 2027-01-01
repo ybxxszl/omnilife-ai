@@ -359,6 +359,11 @@
       "path": "docs/交付/REQ-20270101-task-exec-adv.md",
       "purpose": "P5 第四批：定时任务执行增强（无人值守只读工具调用、失败自动重试与任务级模型覆盖）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20270101-TASK-EXEC-ADV"
+    },
+    {
+      "path": "docs/交付/REQ-20270101-inbox-filter.md",
+      "purpose": "P5 第五批：站内收件箱时间范围筛选与关键词高亮（from/to 时间筛选、导出沿用、列表与内容关键词高亮）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270101-INBOX-FILTER"
     }
   ]
 }
