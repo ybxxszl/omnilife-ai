@@ -53,3 +53,4 @@
 | REQ-20270101-remember-command | 对话内「记住」指令（显式保存当前助手私有记忆条目与当日日记、固定回复且不调用模型） | REQ | done | 2027-01-01 | [REQ-20270101-remember-command.md](REQ-20270101-remember-command.md) |
 | REQ-20270101-knowledge-autofill | 知识库自动写入（每日自动填充同时提炼共享事实与知识库页面、按标题与来源键去重且不覆盖人工页面） | REQ | done | 2027-01-01 | [REQ-20270101-knowledge-autofill.md](REQ-20270101-knowledge-autofill.md) |
 | CR-20270101-backup-guide | 备份与恢复指南：HELP §6.3 数据库逻辑备份与恢复、配置与密钥备份、恢复演练与回滚口径 | CR | done | 2027-01-01 | [CR-20270101-backup-guide.md](CR-20270101-backup-guide.md) |
+| REQ-20270101-observability | 可观测性：请求 ID、结构化错误日志与深度健康检查 | REQ | draft | 2027-01-01 | [REQ-20270101-observability.md](REQ-20270101-observability.md) |
