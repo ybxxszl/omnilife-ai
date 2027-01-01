@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { logError } from '../observability/logger';
 import { Job, JobRun, JobRunStatus, JobRunTrigger, JobType, Prisma } from '@prisma/client';
 
 import { AppConfig } from '../config';
@@ -157,7 +158,7 @@ export class JobsService {
       .then(() => undefined)
       .catch((error: unknown) => {
         const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[api] 记忆提炼任务调度异常 ${name}`);
+        logError('jobs.extract_schedule_failed', { message: `记忆提炼任务调度异常 ${name}`, errorName: name });
       })
       .finally(() => {
         if (this.extractionChains.get(input.workspaceId) === next) {
@@ -258,7 +259,7 @@ export class JobsService {
       return { status: 'success', entriesCreated, duplicatesSkipped, noteAppended };
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 记忆提炼任务失败 ${name}`);
+      logError('jobs.extract_failed', { message: `记忆提炼任务失败 ${name}`, errorName: name });
       const message = describeJobError(error);
       const finishedAt = new Date();
       if (runId) {
@@ -496,7 +497,7 @@ export class JobsService {
       };
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 每日自动填充任务失败 ${name}`);
+      logError('jobs.autofill_failed', { message: `每日自动填充任务失败 ${name}`, errorName: name });
       const message = describeJobError(error);
       const finishedAt = new Date();
       if (runId) {

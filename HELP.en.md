@@ -136,7 +136,7 @@ Session rules: absolute expiry 7 days, idle timeout 24 hours, sliding renewal th
 
 ## 5. API and error conventions
 
-Public endpoints (no login): `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/health`; all others require login.
+Public endpoints (no login): `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/health`, `GET /api/health/deep`; all others require login.
 
 | Method and path | Auth | Description |
 | --- | --- | --- |
@@ -145,6 +145,7 @@ Public endpoints (no login): `POST /api/auth/login`, `POST /api/auth/logout`, `G
 | `GET /api/auth/me` | Required | Returns `{ user, workspace }` |
 | `GET /api/workspace/summary` | Required (placeholder) | Returns `{ workspace }`; route-level auth verification only |
 | `GET /api/health` | Public | Returns `{ "status": "ok" }` |
+| `GET /api/health/deep` | Public | Deep health check: database `SELECT 1` (2s timeout); 200 `{ status: "ok", checks: { database: { status: "ok", latencyMs } }, time }` when healthy, 503 with `status: "error"` on failure or timeout |
 | `GET /api/chat/status` | Required | Returns `{ modelConfigured: boolean }` (config completeness only; never base URL, model name or key) |
 | `GET /api/conversations` | Required | Returns `{ conversations }` ordered by `updatedAt` desc, current workspace only |
 | `POST /api/conversations` | Required | Body `{ title? }` (1–100 chars, default "新会话"); 201 with `{ conversation }` |
@@ -152,6 +153,8 @@ Public endpoints (no login): `POST /api/auth/login`, `POST /api/auth/logout`, `G
 | `PATCH /api/conversations/:id` | Required | Body `{ title }`; returns `{ conversation }` |
 | `DELETE /api/conversations/:id` | Required | 204, hard delete with cascaded messages; 404 if missing or other workspace |
 | `POST /api/conversations/:id/messages` | Required | Body `{ content }` (1–8000 chars); returns `text/event-stream` with `delta` (`{ text }`), `done` (`{ message, conversation }`), `error` (`{ code, message }`); pre-stream failures use the normal JSON error body |
+
+Every response carries an `X-Request-Id` header: a valid inbound value (8–64 chars of letters, digits and `._-`) is reused, otherwise a UUID is generated. Server error logs are single-line JSON (`time`, `level`, `event`, `requestId`, `message`, plus method, path, status, error code and error type) and never contain request bodies, query strings, cookies, message content or keys; search the API logs by the request ID from the response header when troubleshooting.
 
 Errors share the shape `{ "code": "...", "message": "..." }`:
 
@@ -188,7 +191,7 @@ cp .env.example .env   # fill ADMIN_PASSWORD (required, 8-128 chars), POSTGRES_P
 docker compose up -d --build
 ```
 
-- The API container runs `prisma migrate deploy` before starting; the web container reaches the API only via `API_INTERNAL_URL=http://api:3001` (rewrite target baked at image build time, same value injected at runtime for server-side page requests; pitfall #21). Only web is published to the host (`WEB_PORT`, default 3000); the API is not exposed.
+- The API container runs `prisma migrate deploy` before starting; the web container reaches the API only via `API_INTERNAL_URL=http://api:3001` (rewrite target baked at image build time, same value injected at runtime for server-side page requests; pitfall #21). Only web is published to the host (`WEB_PORT`, default 3000); the API is not exposed. The API container healthcheck calls `http://127.0.0.1:3001/api/health/deep` inside the container every 15s (database probe; 503 means unhealthy).
 - `COOKIE_SECURE` defaults to `false` in compose for local http; **production HTTPS must set it to `true`** and point `APP_ORIGIN` at the public https origin (e.g. `https://life.example.com`).
 - Data persists in the named volume `omnilife-pgdata`; after upgrading rerun `docker compose up -d --build` — the API applies new migrations on startup.
 - For real client IPs in rate limiting behind a single trusted reverse proxy, set `TRUST_PROXY=true` (rightmost `X-Forwarded-For`); default `false` uses the direct peer IP (through the web rewrite its source is the web server, making the limit global — acceptable for a single-user setup).
@@ -265,7 +268,7 @@ pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start
 
 After restoring:
 
-- `curl http://127.0.0.1:3001/api/health` returns `{"status":"ok"}`; sign in with the original credentials (accounts come back with the DB; `ADMIN_PASSWORD` does not reset them).
+- `curl http://127.0.0.1:3001/api/health` returns `{"status":"ok"}`; `curl http://127.0.0.1:3001/api/health/deep` returns 200 with `checks.database.status` `ok` (503 means the database is unavailable); sign in with the original credentials (accounts come back with the DB; `ADMIN_PASSWORD` does not reset them).
 - Spot-check the conversation list and history, the memory console (entries / documents / daily notes / knowledge pages / profile), platform management (assistants / skills / tool policies / MCP servers / scheduled tasks) and the inbox.
 - Optional SQL checks: `SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;` and `SELECT count(*) FROM information_schema.tables WHERE table_schema='public';`.
 - Periodically rehearse a restore on a scratch DB or container (sign in, create and delete a test conversation) to prove the backup works; on 2027-01-01 a `pg_dump -Fc` → `pg_restore` drill was run on a temporary PostgreSQL 16 container (22 tables, 15 migrations, data rows intact).
@@ -314,6 +317,8 @@ Rollback and upgrades:
 | `pg_dump` / `pg_restore` reports a version mismatch or command not found | Use a PostgreSQL client matching or newer than the server; with Docker use `docker compose exec -T db pg_dump ...` / `pg_restore ...` (PostgreSQL 16 inside the container) |
 | `pg_dump` rejects a connection parameter (e.g. invalid `schema`) | `DATABASE_URL` contains Prisma-only query params; drop the query string or use `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` |
 | Data is empty or login returns 401 after restore | Confirm you restored into the DB the API actually uses (`DATABASE_URL`), passed `--no-owner --no-privileges`, and saw no errors mid-restore; `ADMIN_PASSWORD` does not overwrite existing accounts — sign in with the credentials from the backup |
+| An endpoint returns 5xx or you need to trace a single request | Note the `X-Request-Id` response header and search the API logs (single-line JSON on stdout/stderr) for `event: "http.error"` with that `requestId`; logs contain only method, path (no query string), status, error code and error type — never request bodies, cookies, message content or keys |
+| Check whether the database is reachable or why the container is unhealthy | `curl http://127.0.0.1:3001/api/health/deep`: 200 with `checks.database.status` `ok` means the database is reachable; 503 means unreachable or a 2s timeout; `/api/health` only reports that the process is alive; the Docker Compose API healthcheck uses the deep endpoint |
 
 ## 9. Repository layout
 

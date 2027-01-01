@@ -1,4 +1,5 @@
 import { generationInProgress, notFound } from '../errors';
+import { logError } from '../observability/logger';
 import { PrismaService } from '../prisma.service';
 
 /** 生成锁心跳间隔：生成期间每 30 秒续期一次。 */
@@ -64,7 +65,7 @@ export async function acquireGenerationLock(
         if (result.count > 0) stamp = next;
       })
       .catch(() => {
-        console.error('[api] 生成锁心跳续期失败');
+        logError('generation_lock.heartbeat_failed', { message: '生成锁心跳续期失败' });
       })
       .finally(() => {
         pending = null;
@@ -81,7 +82,7 @@ export async function acquireGenerationLock(
       await prisma.conversation
         .updateMany({ where: { id: conversationId, generatingAt: stamp }, data: { generatingAt: null } })
         .catch(() => {
-          console.error('[api] 释放生成锁失败');
+          logError('generation_lock.release_failed', { message: '释放生成锁失败' });
         });
     },
   };

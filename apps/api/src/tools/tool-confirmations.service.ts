@@ -6,6 +6,7 @@
  */
 
 import { Inject, Injectable } from '@nestjs/common';
+import { logError } from '../observability/logger';
 
 import { ChatAbortedError } from '../chat/upstream';
 import { AppConfig } from '../config';
@@ -154,7 +155,7 @@ export class ToolConfirmationsService {
         data: { status: 'cancelled', resolvedAt: new Date() },
       });
     } catch {
-      console.error('[api] 标记工具确认取消失败');
+      logError('tools.confirmation_cancel_failed', { message: '标记工具确认取消失败' });
     }
   }
 }

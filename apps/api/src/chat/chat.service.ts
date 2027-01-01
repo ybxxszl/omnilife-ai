@@ -7,6 +7,7 @@ import { MemoryService } from '../memory/memory.service';
 import { ErrorCodes, internalError, modelNotConfigured, notFound, validationError } from '../errors';
 import { AiGateway } from '../gateway/ai-gateway';
 import { JobsService } from '../jobs/jobs.service';
+import { logError } from '../observability/logger';
 import { PrismaService } from '../prisma.service';
 import { SkillsService } from '../skills/skills.service';
 import { APP_CONFIG } from '../tokens';
@@ -543,7 +544,7 @@ export class ChatService {
             });
           } catch (error) {
             const name = error instanceof Error ? error.name : 'UnknownError';
-            console.error(`[api] 保存对话摘要失败 ${name}`);
+            logError('chat.summary_save_failed', { message: `保存对话摘要失败 ${name}`, errorName: name });
           }
         } else if (canReuseStored) {
           // 未到刷新时机或本轮生成失败：沿用已有摘要，避免本轮上下文退化
@@ -695,7 +696,7 @@ export class ChatService {
           upstreamFailure = { code: ErrorCodes.UPSTREAM_ERROR, message: error.message };
         } else {
           const name = error instanceof Error ? error.name : 'UnknownError';
-          console.error(`[api] 模型流式生成异常 ${name}`);
+          logError('chat.stream_failed', { message: `模型流式生成异常 ${name}`, errorName: name });
           upstreamFailure = { code: ErrorCodes.UPSTREAM_ERROR, message: '模型服务调用失败' };
         }
       }
@@ -716,7 +717,7 @@ export class ChatService {
           });
         } catch (error) {
           const name = error instanceof Error ? error.name : 'UnknownError';
-          console.error(`[api] 保存助手消息失败 ${name}`);
+          logError('chat.assistant_message_save_failed', { message: `保存助手消息失败 ${name}`, errorName: name });
           if (!aborted) {
             // 会话在生成期间被并发删除：外键冲突按 NOT_FOUND 返回，不误报为内部错误
             handlers.error(
@@ -759,7 +760,7 @@ export class ChatService {
           }
         } catch (error) {
           const name = error instanceof Error ? error.name : 'UnknownError';
-          console.error(`[api] 保存工具调用记录失败 ${name}`);
+          logError('chat.tool_call_save_failed', { message: `保存工具调用记录失败 ${name}`, errorName: name });
         }
       }
 
@@ -806,11 +807,11 @@ export class ChatService {
           });
         } catch (error) {
           const name = error instanceof Error ? error.name : 'UnknownError';
-          console.error(`[api] 记忆提炼触发异常 ${name}`);
+          logError('chat.memory_extract_trigger_failed', { message: `记忆提炼触发异常 ${name}`, errorName: name });
         }
       } catch (error) {
         const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[api] 更新会话失败 ${name}`);
+        logError('chat.conversation_update_failed', { message: `更新会话失败 ${name}`, errorName: name });
         handlers.error({ code: ErrorCodes.INTERNAL_ERROR, message: '保存回复失败' });
       }
     } finally {
@@ -835,7 +836,7 @@ export class ChatService {
       await this.memory.rememberExplicit(workspaceId, conversation.agentId, remembered, conversation.id);
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 保存记住指令失败 ${name}`);
+      logError('chat.remember_save_failed', { message: `保存记住指令失败 ${name}`, errorName: name });
       if (!signal.aborted) handlers.error({ code: ErrorCodes.INTERNAL_ERROR, message: '保存记忆失败' });
       return;
     }
@@ -854,7 +855,7 @@ export class ChatService {
       });
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 保存记住回复失败 ${name}`);
+      logError('chat.remember_reply_save_failed', { message: `保存记住回复失败 ${name}`, errorName: name });
       if (!signal.aborted) {
         handlers.error(
           isForeignKeyError(error)
@@ -878,7 +879,7 @@ export class ChatService {
       handlers.done({ message: toMessageView(saved), conversation: toConversationView(updated) });
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 更新会话失败 ${name}`);
+      logError('chat.conversation_update_failed', { message: `更新会话失败 ${name}`, errorName: name });
       handlers.error({ code: ErrorCodes.INTERNAL_ERROR, message: '保存回复失败' });
     }
   }
@@ -899,7 +900,7 @@ export class ChatService {
       return truncateSummary(raw, this.config.contextSummaryMaxChars);
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 生成对话摘要失败 ${name}`);
+      logError('chat.summary_generate_failed', { message: `生成对话摘要失败 ${name}`, errorName: name });
       return '';
     }
   }

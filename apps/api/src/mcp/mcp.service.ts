@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 
 import { AppConfig } from '../config';
 import { notFound, upstreamError, validationError } from '../errors';
+import { logError } from '../observability/logger';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import { ToolDefinition } from '../tools/tool-registry';
@@ -174,7 +175,11 @@ export class McpService {
     try {
       remoteTools = await fetchMcpTools(this.endpoint(server));
     } catch (error) {
-      console.error(`[api] MCP 工具发现失败 ${server.name} ${error instanceof Error ? error.name : 'UnknownError'}`);
+      logError('mcp.discovery_failed', {
+        message: `MCP 工具发现失败 ${server.name} ${error instanceof Error ? error.name : 'UnknownError'}`,
+        server: server.name,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      });
       throw upstreamError();
     }
     this.toolsCache.set(server.id, { tools: remoteTools, expiresAt: Date.now() + MCP_TOOLS_CACHE_TTL_MS });
@@ -232,7 +237,11 @@ export class McpService {
       this.toolsCache.set(server.id, { tools, expiresAt: Date.now() + MCP_TOOLS_CACHE_TTL_MS });
       return tools;
     } catch (error) {
-      console.error(`[api] MCP 工具发现失败 ${server.name} ${error instanceof Error ? error.name : 'UnknownError'}`);
+      logError('mcp.discovery_failed', {
+        message: `MCP 工具发现失败 ${server.name} ${error instanceof Error ? error.name : 'UnknownError'}`,
+        server: server.name,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      });
       return null;
     }
   }

@@ -554,6 +554,19 @@ async function main() {
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { status: 'ok' });
 
+  // 5.0a 可观测性：请求 ID 经 rewrite 透传与回写、深度健康检查（REQ-20270101-observability）
+  res = await fetch(`${webOrigin}/api/health`, { headers: { 'X-Request-Id': 'e2e-req-0001' } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-request-id'), 'e2e-req-0001');
+  res = await fetch(`${webOrigin}/api/health/deep`);
+  assert.equal(res.status, 200);
+  const deepHealth = await res.json();
+  assert.equal(deepHealth.status, 'ok');
+  assert.equal(deepHealth.checks.database.status, 'ok');
+  assert.equal(typeof deepHealth.checks.database.latencyMs, 'number');
+  assert.equal(Number.isNaN(Date.parse(deepHealth.time)), false);
+  assert.match(res.headers.get('x-request-id') ?? '', /^[A-Za-z0-9._-]{8,64}$/);
+
   // 5.0 助手列表：未登录 401；登录返回 7 个助手（main 默认），不含人格正文
   res = await fetch(`${webOrigin}/api/agents`);
   assert.equal(res.status, 401);

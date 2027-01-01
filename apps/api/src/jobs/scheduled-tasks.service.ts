@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { logError } from '../observability/logger';
 import { InboxItem, JobRunStatus, JobRunTrigger, Prisma, ScheduledTask, ScheduledTaskRun } from '@prisma/client';
 
 import { buildSystemPrompt } from '../agents/agent-context';
@@ -376,7 +377,7 @@ export class ScheduledTasksService {
         }
       } catch (error) {
         const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[api] 定时任务调度异常 ${name}`);
+        logError('jobs.task_schedule_failed', { message: `定时任务调度异常 ${name}`, errorName: name });
       }
     }
   }
@@ -610,7 +611,7 @@ export class ScheduledTasksService {
       return updatedRun;
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 定时任务执行失败 ${name}`);
+      logError('jobs.task_execute_failed', { message: `定时任务执行失败 ${name}`, errorName: name });
       const message = describeJobError(error);
       const finishedAt = new Date();
       if (runId) {

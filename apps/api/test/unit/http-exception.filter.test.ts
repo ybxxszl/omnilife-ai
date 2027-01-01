@@ -9,7 +9,7 @@ import {
   PayloadTooLargeException,
 } from '@nestjs/common';
 
-import { RetryAfterHttpException, validationError } from '../../src/errors';
+import { RetryAfterHttpException, upstreamError, validationError } from '../../src/errors';
 import { AllExceptionsFilter } from '../../src/http-exception.filter';
 
 interface Captured {
@@ -18,7 +18,7 @@ interface Captured {
   headers: Record<string, string>;
 }
 
-function createHost(options: { method?: string; url?: string } = {}): {
+function createHost(options: { method?: string; url?: string; requestId?: string } = {}): {
   host: ArgumentsHost;
   captured: Captured;
 } {
@@ -40,6 +40,7 @@ function createHost(options: { method?: string; url?: string } = {}): {
     url: options.url ?? '/api/auth/login?token=should-not-be-logged',
     headers: {},
     socket: {},
+    requestId: options.requestId,
   };
   const host = {
     switchToHttp: () => ({
@@ -115,28 +116,69 @@ test('Nest 包装的框架 4xx（非法 JSON 400 / 载荷过大 413）统一为 
   }
 });
 
-test('未预期异常：500 INTERNAL_ERROR，日志只含方法与路径（不含查询串与错误内容）', () => {
-  const filter = new AllExceptionsFilter();
-  const { host, captured } = createHost({
-    method: 'POST',
-    url: '/api/auth/login?token=should-not-be-logged',
-  });
+function captureErrorLogs(fn: () => void): string[] {
   const logs: string[] = [];
   const original = console.error;
   console.error = (...args: unknown[]) => {
     logs.push(args.map(String).join(' '));
   };
   try {
-    const error = new Error('password=super-secret-value');
-    error.name = 'UnexpectedFailure';
-    filter.catch(error, host);
+    fn();
   } finally {
     console.error = original;
   }
+  return logs;
+}
+
+test('未预期异常：500 INTERNAL_ERROR，结构化错误日志只含方法、路径（不含查询串）、状态、错误码、错误类型与请求 ID', () => {
+  const filter = new AllExceptionsFilter();
+  const { host, captured } = createHost({
+    method: 'POST',
+    url: '/api/auth/login?token=should-not-be-logged',
+    requestId: 'req-test-0001',
+  });
+  const logs = captureErrorLogs(() => {
+    const error = new Error('password=super-secret-value');
+    error.name = 'UnexpectedFailure';
+    filter.catch(error, host);
+  });
   assert.equal(captured.status, 500);
   assert.deepEqual(captured.body, { code: 'INTERNAL_ERROR', message: '服务器内部错误' });
   assert.equal(logs.length, 1);
-  assert.match(logs[0], /^\[api\] POST \/api\/auth\/login -> 500 UnexpectedFailure$/);
+  const record = JSON.parse(logs[0]) as Record<string, unknown>;
+  assert.equal(record.level, 'error');
+  assert.equal(record.event, 'http.error');
+  assert.equal(record.message, 'POST /api/auth/login -> 500 INTERNAL_ERROR UnexpectedFailure');
+  assert.equal(record.requestId, 'req-test-0001');
+  assert.equal(record.method, 'POST');
+  assert.equal(record.path, '/api/auth/login');
+  assert.equal(record.status, 500);
+  assert.equal(record.code, 'INTERNAL_ERROR');
+  assert.equal(record.errorName, 'UnexpectedFailure');
+  assert.equal(typeof record.time, 'string');
   assert.equal(logs[0].includes('should-not-be-logged'), false);
   assert.equal(logs[0].includes('super-secret-value'), false);
+});
+
+test('5xx 带 code 的 HttpException 同样记结构化错误日志；4xx 不记错误日志', () => {
+  const filter = new AllExceptionsFilter();
+  const coded = createHost({ method: 'GET', url: '/api/mcp-servers/s1/tools?token=hidden', requestId: 'req-upstream-01' });
+  const codedLogs = captureErrorLogs(() => {
+    filter.catch(upstreamError(), coded.host);
+  });
+  assert.equal(coded.captured.status, 502);
+  assert.equal(codedLogs.length, 1);
+  const record = JSON.parse(codedLogs[0]) as Record<string, unknown>;
+  assert.equal(record.event, 'http.error');
+  assert.equal(record.code, 'UPSTREAM_ERROR');
+  assert.equal(record.status, 502);
+  assert.equal(record.path, '/api/mcp-servers/s1/tools');
+  assert.equal(record.requestId, 'req-upstream-01');
+  assert.equal(codedLogs[0].includes('hidden'), false);
+
+  for (const exception of [validationError(), new NotFoundException('nope'), new RetryAfterHttpException(30)]) {
+    const { host } = createHost();
+    const logs = captureErrorLogs(() => filter.catch(exception, host));
+    assert.equal(logs.length, 0, `${exception.constructor.name} 不应记录错误日志`);
+  }
 });

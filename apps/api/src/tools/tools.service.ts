@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { logError } from '../observability/logger';
 import { Prisma } from '@prisma/client';
 
 import { AppConfig } from '../config';
@@ -241,7 +242,11 @@ export class ToolsService {
       } catch (error) {
         if (error instanceof ChatAbortedError) throw error;
         if (error instanceof McpClientError) {
-          console.error(`[api] MCP 工具调用失败 ${binding?.serverName ?? 'unknown'} ${error.name}`);
+          logError('tools.mcp_call_failed', {
+            message: `MCP 工具调用失败 ${binding?.serverName ?? 'unknown'} ${error.name}`,
+            server: binding?.serverName ?? 'unknown',
+            errorName: error.name,
+          });
           if (error.kind === 'unavailable') {
             return this.finalize({
               ok: false,
@@ -256,7 +261,11 @@ export class ToolsService {
           });
         }
         const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[api] 工具执行异常 ${displayName} ${name}`);
+        logError('tools.execution_failed', {
+          message: `工具执行异常 ${displayName} ${name}`,
+          tool: displayName,
+          errorName: name,
+        });
         return this.finalize({
           ok: false,
           summary: '工具执行失败',

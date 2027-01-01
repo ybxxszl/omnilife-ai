@@ -136,7 +136,7 @@ pnpm --filter @omnilife/web start
 
 ## 5. 接口与错误约定
 
-公开接口（无需登录）：`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/health`；其余默认要求登录。
+公开接口（无需登录）：`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/health`、`GET /api/health/deep`；其余默认要求登录。
 
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
@@ -145,6 +145,7 @@ pnpm --filter @omnilife/web start
 | `GET /api/auth/me` | 需登录 | 返回 `{ user, workspace }` |
 | `GET /api/workspace/summary` | 需登录（占位） | 返回 `{ workspace }`，仅路由级鉴权验证 |
 | `GET /api/health` | 公开 | 返回 `{ "status": "ok" }` |
+| `GET /api/health/deep` | 公开 | 深度健康检查：数据库 `SELECT 1`（2 秒超时）；健康 200 返回 `{ status: "ok", checks: { database: { status: "ok", latencyMs } }, time }`，异常或超时 503 且 `status` 为 `error` |
 | `GET /api/chat/status` | 需登录 | 返回 `{ modelConfigured: boolean }`（仅表示配置是否齐全，不含 Base URL / 模型名 / Key） |
 | `GET /api/conversations` | 需登录 | 返回 `{ conversations }`，按 `updatedAt` 降序，仅当前空间 |
 | `POST /api/conversations` | 需登录 | 体 `{ title? }`（1–100 字符，缺省「新会话」）；201 返回 `{ conversation }` |
@@ -152,6 +153,8 @@ pnpm --filter @omnilife/web start
 | `PATCH /api/conversations/:id` | 需登录 | 体 `{ title }`；返回 `{ conversation }` |
 | `DELETE /api/conversations/:id` | 需登录 | 204，硬删除并级联删消息；不存在或非本空间 404 |
 | `POST /api/conversations/:id/messages` | 需登录 | 体 `{ content }`（1–8000 字符）；成功返回 `text/event-stream`，事件 `delta`（`{ text }`）、`done`（`{ message, conversation }`）、`error`（`{ code, message }`）；建流前错误为普通 JSON |
+
+所有响应带 `X-Request-Id` 头：入站值合法（8–64 位字母、数字与 `._-`）则沿用，否则生成 UUID。服务端错误日志为单行 JSON（`time`、`level`、`event`、`requestId`、`message` 及方法、路径、状态、错误码、错误类型），不写请求体、查询串、Cookie、消息正文与密钥；排查时按响应头中的请求 ID 搜索日志。
 
 错误响应统一 `{ "code": "...", "message": "..." }`：
 
@@ -188,7 +191,7 @@ cp .env.example .env   # 填 ADMIN_PASSWORD（必填，8–128 字符）、POSTG
 docker compose up -d --build
 ```
 
-- API 容器启动先 `prisma migrate deploy` 再启动；Web 容器仅通过 `API_INTERNAL_URL=http://api:3001` 访问 API（rewrite 目标构建期固化，服务端页面请求运行期同值注入；踩坑台账 #21）；仅 Web 映射到宿主机（`WEB_PORT`，默认 3000），API 不对外暴露。
+- API 容器启动先 `prisma migrate deploy` 再启动；Web 容器仅通过 `API_INTERNAL_URL=http://api:3001` 访问 API（rewrite 目标构建期固化，服务端页面请求运行期同值注入；踩坑台账 #21）；仅 Web 映射到宿主机（`WEB_PORT`，默认 3000），API 不对外暴露；API 容器健康检查每 15 秒请求容器内 `http://127.0.0.1:3001/api/health/deep`（数据库探测，503 视为不健康）。
 - `COOKIE_SECURE` 在 compose 中默认 `false` 以适配本地 http；**生产 HTTPS 必须设为 `true`**，并把 `APP_ORIGIN` 设为公网 https 源（如 `https://life.example.com`）。
 - 数据持久化在命名卷 `omnilife-pgdata`；升级后重跑 `docker compose up -d --build`，API 启动自动应用新迁移。
 - 登录节流需真实客户端 IP 时，在单层可信反代后设 `TRUST_PROXY=true`（取 `X-Forwarded-For` 最右项）；默认 `false` 仅取直连 IP（经 Web rewrite 时来源为 Web 服务地址，节流为全局计数，单用户场景可接受）。
@@ -265,7 +268,7 @@ pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start
 
 恢复后核对：
 
-- `curl http://127.0.0.1:3001/api/health` 返回 `{"status":"ok"}`；用原账号密码登录（账号随库恢复，`ADMIN_PASSWORD` 不重置已有账号）。
+- `curl http://127.0.0.1:3001/api/health` 返回 `{"status":"ok"}`；`curl http://127.0.0.1:3001/api/health/deep` 返回 200 且 `checks.database.status` 为 `ok`（503 表示数据库不可用）；用原账号密码登录（账号随库恢复，`ADMIN_PASSWORD` 不重置已有账号）。
 - 抽查会话列表与历史消息、记忆管理抽屉（记忆条目/文档/每日日记/知识库/用户画像）、平台管理（助手/技能/工具授权/MCP 服务/定时任务）与站内收件箱。
 - 可选 SQL 核对：`SELECT count(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;` 与 `SELECT count(*) FROM information_schema.tables WHERE table_schema='public';`。
 - 定期在临时库或临时容器演练恢复（恢复后登录、读写一条测试会话再删除），确认备份文件真的可用；2027-01-01 已在临时 PostgreSQL 16 容器完成 `pg_dump -Fc` → `pg_restore` 演练（22 张表、15 条迁移、数据行一致）。
@@ -314,6 +317,8 @@ pnpm --filter @omnilife/web build && pnpm --filter @omnilife/web start
 | `pg_dump` / `pg_restore` 报版本不匹配或找不到命令 | 用与服务端同版本或更高的 PostgreSQL 客户端；Docker 部署改用 `docker compose exec -T db pg_dump ...` / `pg_restore ...`（容器内为 PostgreSQL 16） |
 | `pg_dump` 报连接参数非法（如 `schema` 无效） | `DATABASE_URL` 含 Prisma 专用查询参数，先去掉查询串或改用 `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` |
 | 恢复后数据为空或登录 401 | 确认恢复到了 API 实际使用的库（`DATABASE_URL` 指向的库）、恢复命令带 `--no-owner --no-privileges` 且未在恢复中途报错；`ADMIN_PASSWORD` 不会覆盖库中已有账号，需用备份时的账号密码登录 |
+| 接口返回 5xx 或需要排查某次请求 | 记下响应头 `X-Request-Id`，在 API 日志（stdout/stderr 的单行 JSON）中按该 `requestId` 搜索 `event: "http.error"` 记录；日志只含方法、路径（不含查询串）、状态、错误码与错误类型，不含请求体、Cookie、消息正文与密钥 |
+| 判断数据库是否可用或容器为何不健康 | `curl http://127.0.0.1:3001/api/health/deep`：200 且 `checks.database.status` 为 `ok` 表示数据库可用，503 表示数据库不可达或 2 秒超时；`/api/health` 只表示进程存活；Docker Compose 的 API 容器健康检查使用深度接口 |
 
 ## 9. 目录速览
 

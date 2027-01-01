@@ -37,6 +37,22 @@ async function waitHealth(port: number, timeoutMs: number): Promise<boolean> {
   return false;
 }
 
+/** 启动日志为单行 JSON（含 time 时间戳）；断言不回显取值时先去掉 time 字段，避免时间戳数字造成误判。 */
+function outputWithoutTime(output: string): string {
+  return output
+    .split('\n')
+    .map((line) => {
+      try {
+        const record = JSON.parse(line) as Record<string, unknown>;
+        delete record.time;
+        return JSON.stringify(record);
+      } catch {
+        return line;
+      }
+    })
+    .join('\n');
+}
+
 function runMain(overrides: Record<string, string | undefined> = {}): {
   status: number | null;
   signal: NodeJS.Signals | null;
@@ -198,7 +214,7 @@ test('进程级启动失败：MEMORY_* 非法时非零退出且只报变量名',
   const badExtract = runMain({ MEMORY_AUTO_EXTRACT_ENABLED: 'yes' });
   assert.equal(badExtract.status, 1);
   assert.match(badExtract.output, /MEMORY_AUTO_EXTRACT_ENABLED/);
-  assert.equal(badExtract.output.includes('yes'), false);
+  assert.equal(outputWithoutTime(badExtract.output).includes('yes'), false);
 
   const badAutofill = runMain({ MEMORY_AUTOFILL_ENABLED: '1' });
   assert.equal(badAutofill.status, 1);
@@ -208,7 +224,7 @@ test('进程级启动失败：MEMORY_* 非法时非零退出且只报变量名',
     const badHour = runMain({ MEMORY_AUTOFILL_HOUR: raw });
     assert.equal(badHour.status, 1, raw);
     assert.match(badHour.output, /MEMORY_AUTOFILL_HOUR/, raw);
-    assert.equal(badHour.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    assert.equal(outputWithoutTime(badHour.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
 });
 
@@ -217,7 +233,7 @@ test('进程级启动失败：CONTEXT_SKILLS_BUDGET_CHARS 非法时非零退出�
     const bad = runMain({ CONTEXT_SKILLS_BUDGET_CHARS: raw });
     assert.equal(bad.status, 1, raw);
     assert.match(bad.output, /CONTEXT_SKILLS_BUDGET_CHARS/, raw);
-    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    assert.equal(outputWithoutTime(bad.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
 });
 
@@ -226,13 +242,13 @@ test('进程级启动失败：CONTEXT_SUMMARY_* 非法时非零退出且只报�
     const bad = runMain({ CONTEXT_SUMMARY_THRESHOLD_CHARS: raw });
     assert.equal(bad.status, 1, `CONTEXT_SUMMARY_THRESHOLD_CHARS=${raw}`);
     assert.match(bad.output, /CONTEXT_SUMMARY_THRESHOLD_CHARS/, raw);
-    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    assert.equal(outputWithoutTime(bad.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
   for (const raw of ['20001', '-1', '1.5', 'abc']) {
     const bad = runMain({ CONTEXT_SUMMARY_MAX_CHARS: raw });
     assert.equal(bad.status, 1, `CONTEXT_SUMMARY_MAX_CHARS=${raw}`);
     assert.match(bad.output, /CONTEXT_SUMMARY_MAX_CHARS/, raw);
-    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    assert.equal(outputWithoutTime(bad.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
   // 取值 0 为单字符，错误文案的取值范围本身含 "0"，只断言失败与变量名
   const zeroMax = runMain({ CONTEXT_SUMMARY_MAX_CHARS: '0' });
@@ -242,7 +258,7 @@ test('进程级启动失败：CONTEXT_SUMMARY_* 非法时非零退出且只报�
     const bad = runMain({ CONTEXT_SUMMARY_MAX_INPUT_CHARS: raw });
     assert.equal(bad.status, 1, `CONTEXT_SUMMARY_MAX_INPUT_CHARS=${raw}`);
     assert.match(bad.output, /CONTEXT_SUMMARY_MAX_INPUT_CHARS/, raw);
-    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    assert.equal(outputWithoutTime(bad.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
   const zeroInput = runMain({ CONTEXT_SUMMARY_MAX_INPUT_CHARS: '0' });
   assert.equal(zeroInput.status, 1);
@@ -254,7 +270,7 @@ test('进程级启动失败：TOOLS_ENABLED 非法时非零退出且只报变量
     const bad = runMain({ TOOLS_ENABLED: raw });
     assert.equal(bad.status, 1, raw);
     assert.match(bad.output, /TOOLS_ENABLED/, raw);
-    if (raw) assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    if (raw) assert.equal(outputWithoutTime(bad.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
 });
 
@@ -263,7 +279,7 @@ test('进程级启动失败：TOOL_CONFIRMATION_TTL_SEC 非法时非零退出且
     const bad = runMain({ TOOL_CONFIRMATION_TTL_SEC: raw });
     assert.equal(bad.status, 1, raw);
     assert.match(bad.output, /TOOL_CONFIRMATION_TTL_SEC/, raw);
-    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    assert.equal(outputWithoutTime(bad.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
   const zero = runMain({ TOOL_CONFIRMATION_TTL_SEC: '0' });
   assert.equal(zero.status, 1);
@@ -280,7 +296,7 @@ test('进程级启动失败：MCP_ENABLED/MCP_TIMEOUT_MS 非法时非零退出�
     const bad = runMain({ MCP_TIMEOUT_MS: raw });
     assert.equal(bad.status, 1, raw);
     assert.match(bad.output, /MCP_TIMEOUT_MS/, raw);
-    assert.equal(bad.output.includes(raw), false, `启动输出不得回显取值：${raw}`);
+    assert.equal(outputWithoutTime(bad.output).includes(raw), false, `启动输出不得回显取值：${raw}`);
   }
   const zero = runMain({ MCP_TIMEOUT_MS: '0' });
   assert.equal(zero.status, 1);

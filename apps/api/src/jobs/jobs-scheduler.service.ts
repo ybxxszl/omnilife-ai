@@ -1,6 +1,7 @@
 import { Inject, Injectable, OnModuleDestroy } from '@nestjs/common';
 
 import { AppConfig } from '../config';
+import { logError } from '../observability/logger';
 import { PrismaService } from '../prisma.service';
 import { APP_CONFIG } from '../tokens';
 import { JobsService } from './jobs.service';
@@ -32,13 +33,13 @@ export class JobsSchedulerService implements OnModuleDestroy {
     this.timer = setInterval(() => {
       void this.tick().catch((error: unknown) => {
         const name = error instanceof Error ? error.name : 'UnknownError';
-        console.error(`[api] 定时任务调度异常 ${name}`);
+        logError('jobs.scheduler_failed', { message: `定时任务调度异常 ${name}`, errorName: name });
       });
     }, SCHEDULER_TICK_INTERVAL_MS);
     this.timer.unref?.();
     void this.tick().catch((error: unknown) => {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 定时任务调度异常 ${name}`);
+      logError('jobs.scheduler_failed', { message: `定时任务调度异常 ${name}`, errorName: name });
     });
   }
 
@@ -67,7 +68,7 @@ export class JobsSchedulerService implements OnModuleDestroy {
           await this.jobs.runDailyAutofill(job.workspaceId, { targetDate, trigger: 'schedule', now });
         } catch (error) {
           const name = error instanceof Error ? error.name : 'UnknownError';
-          console.error(`[api] 定时任务执行异常 ${name}`);
+          logError('jobs.scheduler_task_failed', { message: `定时任务执行异常 ${name}`, errorName: name });
         }
       }
     }
@@ -75,7 +76,7 @@ export class JobsSchedulerService implements OnModuleDestroy {
       await this.tasks.runDueTasks(now);
     } catch (error) {
       const name = error instanceof Error ? error.name : 'UnknownError';
-      console.error(`[api] 定时任务调度异常 ${name}`);
+      logError('jobs.scheduler_failed', { message: `定时任务调度异常 ${name}`, errorName: name });
     }
   }
 }
