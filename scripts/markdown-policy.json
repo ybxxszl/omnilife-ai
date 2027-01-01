@@ -384,6 +384,11 @@
       "path": "docs/交付/REQ-20270101-observability.md",
       "purpose": "可观测性（请求 ID、结构化错误日志与深度健康检查）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20270101-OBSERVABILITY"
+    },
+    {
+      "path": "docs/交付/REQ-20270101-multi-instance.md",
+      "purpose": "多实例调度加固与外部队列评估（租约心跳续期、定时触发租约冲突语义、调度器防重入与外部队列评估结论）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270101-MULTI-INSTANCE"
     }
   ]
 }
