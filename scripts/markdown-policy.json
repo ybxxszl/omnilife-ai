@@ -369,6 +369,11 @@
       "path": "docs/交付/REQ-20270101-remember-command.md",
       "purpose": "对话内「记住」指令（显式保存私有记忆条目与当日日记、固定回复且不调用模型）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20270101-REMEMBER-COMMAND"
+    },
+    {
+      "path": "docs/交付/REQ-20270101-knowledge-autofill.md",
+      "purpose": "知识库自动写入（每日自动填充提炼并写入知识库页面、按标题与来源键去重且不覆盖人工页面）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270101-KNOWLEDGE-AUTOFILL"
     }
   ]
 }
