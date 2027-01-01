@@ -47,3 +47,4 @@
 | REQ-20270101-scheduled-tasks | P5 第一批：定时任务与站内收件箱（用户自定义 cron 任务、隔离会话执行、手动触发、站内收件箱与任务管理界面） | REQ | done | 2027-01-01 | [REQ-20270101-scheduled-tasks.md](REQ-20270101-scheduled-tasks.md) |
 | REQ-20270101-context-summary | 上下文超限界面提示与自动摘要（较早消息摘要注入、历史预算提示字段与对话抽屉提示） | REQ | done | 2027-01-01 | [REQ-20270101-context-summary.md](REQ-20270101-context-summary.md) |
 | REQ-20270101-inbox-enhance | P5 第二批：站内收件箱增强（关键词搜索、游标分页、删除与 `/inbox` 直达路由） | REQ | done | 2027-01-01 | [REQ-20270101-inbox-enhance.md](REQ-20270101-inbox-enhance.md) |
+| REQ-20270101-inbox-bulk | P5 第三批：站内收件箱批量操作、按任务筛选与导出（批量删除、清空收件箱、`taskId` 筛选与 JSON 导出） | REQ | draft | 2027-01-01 | [REQ-20270101-inbox-bulk.md](REQ-20270101-inbox-bulk.md) |
