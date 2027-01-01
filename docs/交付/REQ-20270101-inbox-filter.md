@@ -66,5 +66,5 @@
 ## 验证结果
 
 - 证据等级（实测 / 文档核对 / 待核验）：`实测`（单元、集成、E2E、浏览器 E2E 与全量门禁本机实际运行通过；临时 PostgreSQL 16 测试库 `omnilife-test-pg` + 本机 Chrome）。
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：全量门禁 11 阶段 PASS `gate-20270101T130251325Z.json`（API 单元 292、Web 单元 44、集成 117、E2E、浏览器 E2E）；回填后快速门禁 `__QUICK_GATE__`。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `5b69a93`（`scripts/markdown-policy.json`，已推 origin/main）、骨架 `e56e32a`、实现与文档（本批）、回填（本批）。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：全量门禁 11 阶段 PASS `gate-20270101T130251325Z.json`（API 单元 292、Web 单元 44、集成 117、E2E、浏览器 E2E）；回填后快速门禁 `gate-20270101T130407214Z.json`。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `5b69a93`（`scripts/markdown-policy.json`，已推 origin/main）、骨架 `e56e32a`、实现与文档 `cbf5299`、回填（本批）。
