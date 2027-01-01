@@ -2478,6 +2478,35 @@ input {
   flex-wrap: wrap;
 }
 
+.inbox-select-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0 0;
+  flex-wrap: wrap;
+}
+
+.inbox-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.inbox-item-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.inbox-item-check {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
 .inbox-item-actions {
   display: flex;
   align-items: center;

@@ -1,6 +1,6 @@
 # REQ-20270101-inbox-bulk P5 第三批：站内收件箱批量操作、按任务筛选与导出
 
-状态：draft
+状态：done
 类型：REQ
 日期：2027-01-01
 流程级别：A 完整（含 API 与输入校验、前端收件箱抽屉批量操作/筛选/导出、单元/集成/E2E/浏览器 E2E 与文档同步）
@@ -29,15 +29,15 @@
 
 ## 验收场景
 
-- [ ] 场景 1（按任务筛选）：
-- [ ] 场景 2（批量删除）：
-- [ ] 场景 3（清空收件箱）：
-- [ ] 场景 4（导出）：
-- [ ] 场景 5（输入校验与兼容）：
-- [ ] 场景 6（前端查询串、导出文件名与空态）：
-- [ ] 场景 7（收件箱抽屉筛选、勾选删除、清空与导出）：
-- [ ] 场景 8（反向 / 边界）：
-- [ ] 场景 9（越权 / 隔离与隐私）：
+- [x] 场景 1（按任务筛选）：`GET /api/inbox?taskId=…` 仅返回该任务条目、`taskId=none` 返回 `taskId=null`（来自已删除的任务）条目，与 `q`/`unread`/`limit`/`cursor` 组合生效，`unreadCount` 仍为当前空间未读总数；`inbox.integration.test.ts` 用例 3（仅任务甲条目、任务甲未读、`none` 命中孤儿条目、任务+关键词+游标分页组合、未知/他空间任务 id 返回空列表）、`e2e.mjs` 5.1g（任务删除后 `taskId=none` 命中 1 条、原任务 id 0 条、批量任务 `taskId` 命中 2 条）、`browser-e2e.mjs` 8.59c 任务筛选下拉选项与切换空态/恢复。
+- [x] 场景 2（批量删除）：`POST /api/inbox/bulk-delete` 请求体 `{ ids }`（1–100 个去首尾空白后非空、≤ 100 字符、无控制字符的 id，去重）只删当前空间命中条目并返回 `{ deleted, unreadCount }`；`inbox.integration.test.ts` 用例 4（含重复 id、不存在 id 与他空间 id 仅计命中 2 条、未读数同步、重复删除返回 `{ deleted: 0, unreadCount: 1 }`）、`e2e.mjs` 5.1g（`[id, not-exist]` 返回 `{ deleted: 1, unreadCount: 1 }`）、`browser-e2e.mjs` 8.59c（全选已加载（2）→ 取消全选 → 勾选一条「删除选中（1）」→「已删除 1 条。」并剩 1 条）。
+- [x] 场景 3（清空收件箱）：`POST /api/inbox/clear` 删除当前空间全部条目并返回 `{ deleted, unreadCount: 0 }`，他空间不受影响，重复调用返回 `{ deleted: 0, unreadCount: 0 }`；`inbox.integration.test.ts` 用例 4、`e2e.mjs` 5.1g（非法 Origin 403 → 清空 `{ deleted: 1, unreadCount: 0 }` → 列表空）、`browser-e2e.mjs` 8.59c（清空确认 →「收件箱是空的。」与「已清空收件箱。」→ 清空按钮禁用）。
+- [x] 场景 4（导出）：`GET /api/inbox/export` 支持 `q`/`unread`/`taskId`，排序与列表一致 `createdAt desc, id desc`，返回 `{ generatedAt, total, truncated, items }`，最多 2000 条并标记 `truncated`；`inbox.integration.test.ts` 用例 3（全量 4 条顺序与 `taskName`、按任务+关键词 2 条、未读 3 条、`none` 1 条、无匹配 0 条 `truncated: false`）、`e2e.mjs` 5.1g（导出结构、`taskId=none` 1 条、非法 `q` 400）、`browser-e2e.mjs` 8.59c（导出提示「已导出 2 条收件箱内容。」）、`task-types.test.ts` 导出文件名用例。
+- [x] 场景 5（输入校验与兼容）：非法 `taskId`（空串/空白/超长/控制字符/重复参数）、非法批量 id（缺失请求体、`{}`、空数组、非数组、含非字符串、空串、超长、控制字符、超过 100 个）与非法导出参数（`q` 超长、`unread=yes`、`taskId=`）均 400 `VALIDATION_ERROR`；`scheduled-tasks-input.test.ts` 两个新用例、`inbox.integration.test.ts` 用例 3/4、`e2e.mjs` 5.1g；既有列表/未读数/标为已读/全部已读/单条删除接口保持兼容。
+- [x] 场景 6（前端查询串、导出文件名与空态）：`buildInboxQuery` 在 `limit` 之后按需附带 `taskId`（空白省略），`INBOX_TASK_FILTER_ALL`/`INBOX_TASK_FILTER_NONE` 为 `all`/`none`；`formatInboxExportName` 生成 `inbox-export-<时间戳>.json`（`:` 与 `.` 替换为 `-`）；`task-types.test.ts` 两个新用例（共 9 用例）；有筛选时空态复用「没有找到匹配的收件箱内容。」。
+- [x] 场景 7（收件箱抽屉筛选、勾选删除、清空与导出）：`InboxDrawer.tsx` 新增任务筛选下拉（全部任务/来自已删除的任务/各任务）、每条复选框与「全选已加载（N）」、勾选后「删除选中（N）」（原生 `confirm`，提示「已删除 N 条。」）、工具条「导出」（按当前筛选下载 JSON，提示「已导出 N 条收件箱内容。」/截断提示）与「清空收件箱」（原生 `confirm`，提示「已清空收件箱。」，空收件箱且无筛选时禁用），清空条件同时重置关键词与任务筛选；`browser-e2e.mjs` 8.59c 全流程覆盖。
+- [x] 场景 8（反向 / 边界）：批量删除仅含不存在/他空间 id 返回 `{ deleted: 0, unreadCount }`；重复删除幂等；清空后重复调用返回 `{ deleted: 0, unreadCount: 0 }`；筛选无结果返回空列表且 `nextCursor: null`；导出无匹配返回 `total: 0` 且 `items: []`；未登录访问列表/导出/批量删除/清空均 401；`inbox.integration.test.ts` 用例 3/4。
+- [x] 场景 9（越权 / 隔离与隐私）：列表、筛选、导出、批量删除与清空全部带 `workspaceId`；他空间条目不出现在列表/导出、批量删除不计入且不被删除、清空不影响他空间、他空间任务 id 作筛选返回空结果；写接口（批量删除、清空）非法 Origin 403；`inbox.integration.test.ts` 用例 3/4、`e2e.mjs` 5.1g 非法 Origin 403 断言。
 
 ## 待确认问题（一次确认）
 
@@ -51,17 +51,24 @@
 ## 实现与测试位置
 
 - 代码：
+  - 后端：`apps/api/src/jobs/scheduled-tasks-input.ts`（`INBOX_TASK_FILTER_MAX`、`INBOX_BULK_MAX`、`INBOX_EXPORT_MAX`、`parseInboxTaskFilterParam`、`parseInboxBulkIds`）、`apps/api/src/jobs/inbox.service.ts`（`parseFilters`/`buildWhere` 共享筛选、`list` 支持 `taskId`、`bulkRemove`、`clear`、`exportItems`）、`apps/api/src/jobs/inbox.controller.ts`（`GET /api/inbox/export`、`POST /api/inbox/bulk-delete`、`POST /api/inbox/clear`，静态路由在 `:id` 之前）。
+  - 前端：`apps/web/src/lib/task-types.ts`（`INBOX_TASK_FILTER_ALL`、`INBOX_TASK_FILTER_NONE`、`InboxQueryOptions.taskId`、`buildInboxQuery` 附带 `taskId`、`formatInboxExportName`）、`apps/web/src/app/inbox/InboxDrawer.tsx`（任务筛选下拉、全选已加载与每条复选框、删除选中（N）、清空收件箱、导出与本地 Blob 下载）、`apps/web/src/app/globals.css`（`.inbox-select-bar`、`.inbox-select-all`、`.inbox-item-main`、`.inbox-item-check`）。
 - 测试：
-- 文档更新：技术现状 / 旅程地图 / 决策台账 / 术语表 / 设计文档 / 交付索引 / 工作日志
+  - API 单元：`apps/api/test/unit/scheduled-tasks-input.test.ts`（9 用例，新增任务筛选与批量 id 校验 2 用例）。
+  - API 集成：`apps/api/test/integration/inbox.integration.test.ts`（4 用例，新增按任务筛选与导出、批量删除与清空 2 用例）。
+  - Web 单元：`apps/web/test/task-types.test.ts`（9 用例，新增任务筛选查询串与导出文件名 2 用例）。
+  - 端到端：`apps/web/test/e2e.mjs` 5.1g（任务筛选、导出、清空与批量删除）。
+  - 浏览器 E2E：`apps/web/test/browser-e2e.mjs` 8.59c（任务筛选、导出提示、全选与勾选删除、清空收件箱）。
+- 文档更新：技术现状 / 旅程地图 / 决策台账（D-066） / 术语表 / 设计文档（Agent平台设计、总体设计、AI交互模式、错误与降级矩阵、隐私与信任设计、设计系统、界面用词表） / 交付索引 / 工作日志
 
 ## 审查记录
 
-- 需求审查：
-- 代码审查：
-- 未运行或跳过的检查及原因：
+- 需求审查：范围、口径与 4 项待确认问题均在批次骨架中按默认建议一次确认；不新增数据表、迁移、环境变量、错误码或第三方依赖。
+- 代码审查：自审通过；列表与导出共用 `parseFilters`/`buildWhere` 保证筛选语义一致，所有查询、删除、清空与导出均带 `workspaceId` 过滤；批量删除忽略不存在与他空间 id；前端查询串与导出文件名集中在 `task-types.ts`，抽屉沿用既有焦点圈闭与原生 `confirm`。
+- 未运行或跳过的检查及原因：无（全量门禁 11 阶段已运行）。
 
 ## 验证结果
 
-- 证据等级（实测 / 文档核对 / 待核验）：
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：
+- 证据等级（实测 / 文档核对 / 待核验）：`实测`（单元、集成、E2E、浏览器 E2E 与全量门禁本机实际运行通过；临时 PostgreSQL 16 测试库 `omnilife-test-pg` + 本机 Chrome）。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：全量门禁 11 阶段 PASS `gate-20270101T115903749Z.json`（API 单元 289、Web 单元 39、集成 110、E2E、浏览器 E2E）；回填后快速门禁 `gate-PLACEHOLDER.json`。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `275f68a`（`scripts/markdown-policy.json`，已推 origin/main）、骨架 `2cf8436`、实现与文档（本批）、回填（本批）。

@@ -11,6 +11,9 @@ export const INBOX_DEFAULT_LIMIT = 20;
 export const INBOX_MAX_LIMIT = 100;
 export const INBOX_QUERY_MAX = 100;
 export const INBOX_CURSOR_MAX = 100;
+export const INBOX_TASK_FILTER_MAX = 100;
+export const INBOX_BULK_MAX = 100;
+export const INBOX_EXPORT_MAX = 2000;
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 // 任务指令允许换行、制表与回车，其余控制字符拒绝
@@ -86,4 +89,35 @@ export function parseInboxCursorParam(value: unknown): string | undefined | null
   if (trimmed.length === 0 || trimmed.length > INBOX_CURSOR_MAX) return null;
   if (CONTROL_CHARS.test(trimmed)) return null;
   return trimmed;
+}
+
+/**
+ * 收件箱按任务筛选（D-066）：未提供返回 undefined；`none` 表示来自已删除的任务（taskId 为空）；
+ * 其余为非空且 ≤ 100 字符、无控制字符的任务 id；非法返回 null，由调用方映射为 400 VALIDATION_ERROR。
+ */
+export function parseInboxTaskFilterParam(value: unknown): string | undefined | null {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > INBOX_TASK_FILTER_MAX) return null;
+  if (CONTROL_CHARS.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * 收件箱批量删除的 id 列表（D-066）：必须是 1–100 个去首尾空白后非空、≤ 100 字符且无控制字符的字符串；
+ * 去重后返回；非数组、空数组、超过上限或任一非法返回 null。
+ */
+export function parseInboxBulkIds(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  if (value.length < 1 || value.length > INBOX_BULK_MAX) return null;
+  const seen = new Set<string>();
+  for (const raw of value) {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.length > INBOX_CURSOR_MAX) return null;
+    if (CONTROL_CHARS.test(trimmed)) return null;
+    seen.add(trimmed);
+  }
+  return Array.from(seen);
 }

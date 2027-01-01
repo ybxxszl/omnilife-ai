@@ -103,23 +103,38 @@ export function describeUnread(unreadCount: number): string {
 /** 收件箱每页条数（D-065）：与后端 `INBOX_DEFAULT_LIMIT` 一致。 */
 export const INBOX_PAGE_SIZE = 20;
 
+/** 收件箱任务筛选的「全部任务」与「来自已删除的任务」取值（D-066）。 */
+export const INBOX_TASK_FILTER_ALL = 'all';
+export const INBOX_TASK_FILTER_NONE = 'none';
+
 export interface InboxQueryOptions {
   q?: string;
+  taskId?: string | null;
   cursor?: string | null;
   limit?: number;
 }
 
-/** 构造收件箱列表查询串（不含前导 `?`）：关键词去首尾空白后省略空值，游标与条数按需附带（D-065）。 */
+/**
+ * 构造收件箱列表查询串（不含前导 `?`）：关键词去首尾空白后省略空值，
+ * 任务筛选、游标与条数按需附带（D-065、D-066）。
+ */
 export function buildInboxQuery(options: InboxQueryOptions = {}): string {
   const params = new URLSearchParams();
   params.set('limit', String(options.limit ?? INBOX_PAGE_SIZE));
   const q = (options.q ?? '').trim();
   if (q) params.set('q', q);
+  const taskId = (options.taskId ?? '').trim();
+  if (taskId) params.set('taskId', taskId);
   if (options.cursor) params.set('cursor', options.cursor);
   return params.toString();
 }
 
-/** 收件箱空态文案（D-065）：有关键词时提示未找到匹配，否则提示收件箱为空。 */
+/** 收件箱导出文件名（D-066）：`inbox-export-<时间戳>.json`，时间戳中的 `:` 与 `.` 替换为 `-`。 */
+export function formatInboxExportName(generatedAt: string): string {
+  return `inbox-export-${generatedAt.replace(/[:.]/g, '-')}.json`;
+}
+
+/** 收件箱空态文案（D-065、D-066）：有关键词或筛选时提示未找到匹配，否则提示收件箱为空。 */
 export function describeInboxEmpty(hasQuery: boolean): { title: string; hint: string } {
   return hasQuery
     ? {

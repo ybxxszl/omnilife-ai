@@ -3,6 +3,8 @@ import { test } from 'node:test';
 
 import {
   INBOX_PAGE_SIZE,
+  INBOX_TASK_FILTER_ALL,
+  INBOX_TASK_FILTER_NONE,
   TASK_DELIVERY_LABELS,
   TASK_RUN_STATUS_LABELS,
   TASK_TIMEZONE_OPTIONS,
@@ -11,6 +13,7 @@ import {
   describeInboxEmpty,
   describeTaskRun,
   describeUnread,
+  formatInboxExportName,
   formatTaskSchedule,
   formatTaskTime,
   validateTaskForm,
@@ -70,6 +73,22 @@ test('收件箱查询串（D-065）：默认条数、关键词去空白与编码
   assert.equal(buildInboxQuery({ q: '  每日简报  ' }), `limit=20&q=${encodeURIComponent('每日简报')}`);
   assert.equal(buildInboxQuery({ q: 'daily', cursor: 'item-1', limit: 5 }), 'limit=5&q=daily&cursor=item-1');
   assert.equal(buildInboxQuery({ q: '', cursor: null }), 'limit=20');
+});
+
+test('收件箱查询串（D-066）：任务筛选按需附带且与关键词、游标并存', () => {
+  assert.equal(INBOX_TASK_FILTER_ALL, 'all');
+  assert.equal(INBOX_TASK_FILTER_NONE, 'none');
+  assert.equal(buildInboxQuery({ taskId: 'task-1' }), 'limit=20&taskId=task-1');
+  assert.equal(buildInboxQuery({ taskId: 'none' }), 'limit=20&taskId=none');
+  assert.equal(buildInboxQuery({ taskId: '   ' }), 'limit=20');
+  assert.equal(buildInboxQuery({ q: 'daily', taskId: 'task-1', cursor: 'item-1', limit: 5 }), 'limit=5&q=daily&taskId=task-1&cursor=item-1');
+});
+
+test('收件箱导出文件名（D-066）：时间戳中的冒号与点替换为连字符', () => {
+  assert.equal(
+    formatInboxExportName('2027-01-01T11:22:33.000Z'),
+    'inbox-export-2027-01-01T11-22-33-000Z.json',
+  );
 });
 
 test('收件箱空态文案（D-065）：有关键词提示未找到匹配，否则提示收件箱为空', () => {

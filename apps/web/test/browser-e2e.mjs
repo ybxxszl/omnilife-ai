@@ -1572,6 +1572,124 @@ async function main() {
     '/inbox 关闭后焦点应归还收件箱按钮',
   );
 
+  // 8.59c 收件箱批量操作、任务筛选与导出（D-066）：任务筛选下拉、导出、全选与勾选删除、清空收件箱
+  const bulkSeed = await cdp.evaluate(`(async () => {
+    const created = await fetch('/api/scheduled-tasks', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ name: '浏览器批量任务', prompt: '整理今天的待办', schedule: '0 9 * * *', delivery: 'inbox' }),
+    });
+    const task = (await created.json()).task;
+    const runUrl = '/api/scheduled-tasks/' + encodeURIComponent(task.id) + '/run';
+    const first = await (await fetch(runUrl, { method: 'POST', credentials: 'same-origin' })).json();
+    const second = await (await fetch(runUrl, { method: 'POST', credentials: 'same-origin' })).json();
+    return { taskId: task.id, taskName: task.name, firstId: first.run.inboxItemId, secondId: second.run.inboxItemId };
+  })()`);
+  assert.ok(bulkSeed.taskId && bulkSeed.firstId && bulkSeed.secondId, '浏览器批量任务应生成两条收件箱投递');
+  await cdp.navigate(`${webOrigin}/inbox`);
+  await cdp.waitFor(
+    'document.querySelectorAll("#inbox-drawer .inbox-item").length === 2',
+    10_000,
+    '批量任务两条投递加载',
+  );
+  const filterOptions = await cdp.evaluate(`(() => {
+    const select = document.querySelector('#inbox-drawer select[aria-label="按任务筛选"]');
+    if (!select) return null;
+    return Array.from(select.options).map((option) => ({ value: option.value, label: option.textContent }));
+  })()`);
+  assert.ok(filterOptions, '收件箱应有任务筛选下拉');
+  assert.ok(filterOptions.some((option) => option.value === 'all' && option.label === '全部任务'), '任务筛选应有全部任务');
+  assert.ok(
+    filterOptions.some((option) => option.value === 'none' && option.label === '来自已删除的任务'),
+    '任务筛选应有来自已删除的任务',
+  );
+  assert.ok(
+    filterOptions.some((option) => option.value === bulkSeed.taskId && option.label === '浏览器批量任务'),
+    '任务筛选应列出已有任务',
+  );
+  const selectInboxFilter = async (value) => {
+    await cdp.evaluate(`(() => {
+      const select = document.querySelector('#inbox-drawer select[aria-label="按任务筛选"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      setter.call(select, ${JSON.stringify(value)});
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+  };
+  await selectInboxFilter('none');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("没有找到匹配的收件箱内容。")',
+    10_000,
+    '按任务筛选无匹配空态',
+  );
+  await selectInboxFilter(bulkSeed.taskId);
+  await cdp.waitFor(
+    'document.querySelectorAll("#inbox-drawer .inbox-item").length === 2',
+    10_000,
+    '按任务筛选恢复两条',
+  );
+  await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' }).catch(() => {});
+  await cdp.click('#inbox-drawer .inbox-export-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("已导出 2 条收件箱内容。")',
+    10_000,
+    '导出收件箱提示',
+  );
+  await cdp.click('#inbox-drawer input[aria-label="全选已加载的收件箱内容"]');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-bulk-delete-btn")?.textContent.includes("删除选中（2）")',
+    10_000,
+    '全选已加载',
+  );
+  await cdp.click('#inbox-drawer input[aria-label="全选已加载的收件箱内容"]');
+  await cdp.waitFor('!document.querySelector("#inbox-drawer .inbox-bulk-delete-btn")', 10_000, '取消全选');
+  await cdp.click('#inbox-drawer .inbox-item-check');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-bulk-delete-btn")?.textContent.includes("删除选中（1）")',
+    10_000,
+    '勾选一条收件箱内容',
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('#inbox-drawer .inbox-bulk-delete-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("已删除 1 条。")',
+    10_000,
+    '批量删除提示',
+  );
+  await cdp.waitFor(
+    'document.querySelectorAll("#inbox-drawer .inbox-item").length === 1',
+    10_000,
+    '批量删除后剩一条',
+  );
+  cdp.dialogAccept = false;
+  await selectInboxFilter('all');
+  await cdp.waitFor(
+    'document.querySelectorAll("#inbox-drawer .inbox-item").length === 1',
+    10_000,
+    '切回全部任务仍剩一条',
+  );
+  cdp.dialogAccept = true;
+  await cdp.click('#inbox-drawer .inbox-clear-all-btn');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("收件箱是空的。")',
+    10_000,
+    '清空收件箱后空态',
+  );
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer")?.innerText.includes("已清空收件箱。")',
+    10_000,
+    '清空收件箱提示',
+  );
+  cdp.dialogAccept = false;
+  assert.equal(
+    await cdp.evaluate('document.querySelector("#inbox-drawer .inbox-clear-all-btn")?.disabled'),
+    true,
+    '收件箱为空时清空按钮应禁用',
+  );
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector("#inbox-drawer")', 10_000, '关闭批量操作后的收件箱抽屉');
+  assert.equal(await cdp.evaluate('window.location.pathname'), '/', '批量操作后关闭 /inbox 回到首页');
+
   // 重新打开对话抽屉，供后续窄屏用例使用
   await cdp.click('.chat-fab');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '重新打开对话抽屉');
@@ -1663,7 +1781,7 @@ async function main() {
   assert.equal(webOutput.includes(ADMIN_PASSWORD), false, 'Web 日志不得包含管理员密码');
   assert.ok(fakeUpstream.requests.length >= 2, '替身上游应收到至少两次流式请求');
 
-  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、收件箱直达与搜索、上下文超限提示、后端故障提示');
+  console.log('浏览器 E2E 通过：登录、抽屉开关与焦点圈闭、流式渲染、停止生成与部分保留、重命名、删除、助手切换、工具状态展示、写入工具确认交互、外部工具确认交互、记忆管理、平台管理、定时任务与收件箱、收件箱直达与搜索、收件箱批量操作与筛选、上下文超限提示、后端故障提示');
 }
 
 try {

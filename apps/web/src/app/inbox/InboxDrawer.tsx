@@ -7,10 +7,14 @@ import { errorMessage, memoryRequest } from '@/lib/memory-client';
 import { formatDateTime } from '@/lib/memory-format';
 import {
   INBOX_PAGE_SIZE,
+  INBOX_TASK_FILTER_ALL,
+  INBOX_TASK_FILTER_NONE,
   buildInboxQuery,
   describeInboxEmpty,
   describeUnread,
+  formatInboxExportName,
   type InboxItemSummary,
+  type ScheduledTaskSummary,
 } from '@/lib/task-types';
 
 const FOCUSABLE_SELECTOR =
@@ -22,14 +26,35 @@ interface InboxListResponse {
   nextCursor: string | null;
 }
 
+interface InboxExportResponse {
+  generatedAt: string;
+  total: number;
+  truncated: boolean;
+  items: InboxItemSummary[];
+}
+
 export interface InboxDrawerProps {
   onClose(): void;
   onUnreadChange?(count: number): void;
 }
 
+/** 本地 Blob 下载（D-066）：导出内容只保存在当前设备。 */
+function downloadBlob(filename: string, content: string, type: string): void {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /**
- * 站内收件箱抽屉（D-063，REQ-20270101-scheduled-tasks；D-065，REQ-20270101-inbox-enhance）：
- * 定时任务投递结果的列表、关键词搜索、游标分页加载、标为已读与删除。
+ * 站内收件箱抽屉（D-063，REQ-20270101-scheduled-tasks；D-065，REQ-20270101-inbox-enhance；
+ * D-066，REQ-20270101-inbox-bulk）：定时任务投递结果的列表、关键词搜索、按任务筛选、
+ * 游标分页加载、标为已读、单条/批量删除、清空收件箱与导出。
  */
 export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
   const [items, setItems] = useState<InboxItemSummary[]>([]);
@@ -40,8 +65,12 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [queryInput, setQueryInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
+  const [taskFilter, setTaskFilter] = useState(INBOX_TASK_FILTER_ALL);
+  const [tasks, setTasks] = useState<ScheduledTaskSummary[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [reloadKey, setReloadKey] = useState(0);
   const dialogRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -52,14 +81,35 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     onClose();
   }, [onClose]);
 
+  // 任务筛选下拉的数据来源：加载失败时仍保留「全部任务 / 来自已删除的任务」
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await memoryRequest<{ tasks: ScheduledTaskSummary[] }>('/api/scheduled-tasks');
+        if (!cancelled) setTasks(data.tasks);
+      } catch {
+        // 仅影响筛选选项，不影响收件箱列表
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setSelected(new Set());
     (async () => {
       try {
         const data = await memoryRequest<InboxListResponse>(
-          `/api/inbox?${buildInboxQuery({ q: appliedQuery, limit: INBOX_PAGE_SIZE })}`,
+          `/api/inbox?${buildInboxQuery({
+            q: appliedQuery,
+            taskId: taskFilter === INBOX_TASK_FILTER_ALL ? undefined : taskFilter,
+            limit: INBOX_PAGE_SIZE,
+          })}`,
         );
         if (cancelled) return;
         setItems(data.items);
@@ -76,7 +126,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     return () => {
       cancelled = true;
     };
-  }, [appliedQuery, reloadKey]);
+  }, [appliedQuery, taskFilter, reloadKey]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -146,6 +196,9 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     if (appliedQuery.length > 0) {
       setAppliedQuery('');
     }
+    if (taskFilter !== INBOX_TASK_FILTER_ALL) {
+      setTaskFilter(INBOX_TASK_FILTER_ALL);
+    }
   }
 
   async function loadMore(): Promise<void> {
@@ -154,7 +207,12 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     setLoadingMore(true);
     try {
       const data = await memoryRequest<InboxListResponse>(
-        `/api/inbox?${buildInboxQuery({ q: appliedQuery, cursor: nextCursor, limit: INBOX_PAGE_SIZE })}`,
+        `/api/inbox?${buildInboxQuery({
+          q: appliedQuery,
+          taskId: taskFilter === INBOX_TASK_FILTER_ALL ? undefined : taskFilter,
+          cursor: nextCursor,
+          limit: INBOX_PAGE_SIZE,
+        })}`,
       );
       setItems((prev) => {
         const seen = new Set(prev.map((row) => row.id));
@@ -239,7 +297,105 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     }
   }
 
-  const emptyText = describeInboxEmpty(appliedQuery.length > 0);
+  function toggleSelect(id: string): void {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  const allSelected = items.length > 0 && items.every((item) => selected.has(item.id));
+
+  function toggleAll(): void {
+    if (allSelected) {
+      setSelected(new Set());
+    } else {
+      setSelected(new Set(items.map((item) => item.id)));
+    }
+  }
+
+  async function bulkDelete(): Promise<void> {
+    const ids = Array.from(selected);
+    if (ids.length === 0) return;
+    if (!window.confirm(`删除选中的 ${ids.length} 条收件箱内容？删了就找不回来了。`)) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const data = await memoryRequest<{ deleted: number; unreadCount: number }>('/api/inbox/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      });
+      const removed = new Set(ids);
+      setItems((prev) => prev.filter((row) => !removed.has(row.id)));
+      setUnreadCount(data.unreadCount);
+      onUnreadChangeRef.current?.(data.unreadCount);
+      setSelected(new Set());
+      setNotice(`已删除 ${data.deleted} 条。`);
+      // 游标条目被删掉时下一页游标失效，回到第一页重新加载
+      if (nextCursor && removed.has(nextCursor)) {
+        setReloadKey((value) => value + 1);
+      }
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearInbox(): Promise<void> {
+    if (!window.confirm('清空收件箱？所有内容删了就找不回来了。')) return;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      await memoryRequest<{ deleted: number; unreadCount: number }>('/api/inbox/clear', { method: 'POST' });
+      setItems([]);
+      setNextCursor(null);
+      setSelected(new Set());
+      setUnreadCount(0);
+      onUnreadChangeRef.current?.(0);
+      setNotice('已清空收件箱。');
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportInbox(): Promise<void> {
+    setError(null);
+    setNotice(null);
+    setExporting(true);
+    try {
+      const params = new URLSearchParams();
+      if (appliedQuery) params.set('q', appliedQuery);
+      if (taskFilter !== INBOX_TASK_FILTER_ALL) params.set('taskId', taskFilter);
+      const query = params.toString();
+      const data = await memoryRequest<InboxExportResponse>(`/api/inbox/export${query ? `?${query}` : ''}`);
+      downloadBlob(
+        formatInboxExportName(data.generatedAt),
+        JSON.stringify(data, null, 2),
+        'application/json;charset=utf-8',
+      );
+      setNotice(
+        data.truncated ? `已导出前 ${data.total} 条收件箱内容（超出上限已截断）。` : `已导出 ${data.total} 条收件箱内容。`,
+      );
+    } catch (caught) {
+      setError(errorMessage(caught));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const hasFilter = appliedQuery.length > 0 || taskFilter !== INBOX_TASK_FILTER_ALL;
+  const emptyText = describeInboxEmpty(hasFilter);
+  const inboxEmpty = items.length === 0 && nextCursor === null && !hasFilter;
 
   return (
     <div className="drawer-root">
@@ -285,6 +441,24 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                     onChange={(event) => setQueryInput(event.target.value)}
                   />
                 </label>
+                <label className="mem-field">
+                  <span>来自任务</span>
+                  <select
+                    className="mem-input"
+                    value={taskFilter}
+                    aria-label="按任务筛选"
+                    disabled={loading}
+                    onChange={(event) => setTaskFilter(event.target.value)}
+                  >
+                    <option value={INBOX_TASK_FILTER_ALL}>全部任务</option>
+                    <option value={INBOX_TASK_FILTER_NONE}>来自已删除的任务</option>
+                    {tasks.map((task) => (
+                      <option key={task.id} value={task.id}>
+                        {task.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button type="submit" className="btn btn--ghost btn--small inbox-search-btn" disabled={loading}>
                   搜索
                 </button>
@@ -292,7 +466,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                   type="button"
                   className="btn btn--ghost btn--small inbox-clear-btn"
                   onClick={clearSearch}
-                  disabled={loading || (queryInput.length === 0 && appliedQuery.length === 0)}
+                  disabled={loading || (queryInput.length === 0 && appliedQuery.length === 0 && taskFilter === INBOX_TASK_FILTER_ALL)}
                 >
                   清空条件
                 </button>
@@ -306,6 +480,22 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                   disabled={busy || unreadCount === 0}
                 >
                   全部标为已读
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small inbox-export-btn"
+                  onClick={() => void exportInbox()}
+                  disabled={busy || exporting || loading}
+                >
+                  导出
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small inbox-clear-all-btn"
+                  onClick={() => void clearInbox()}
+                  disabled={busy || loading || inboxEmpty}
+                >
+                  清空收件箱
                 </button>
               </div>
             </div>
@@ -334,18 +524,50 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
               </div>
             ) : (
               <>
+                <div className="inbox-select-bar">
+                  <label className="inbox-select-all">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleAll}
+                      disabled={busy}
+                      aria-label="全选已加载的收件箱内容"
+                    />
+                    <span>全选已加载（{items.length}）</span>
+                  </label>
+                  {selected.size > 0 ? (
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small inbox-bulk-delete-btn"
+                      onClick={() => void bulkDelete()}
+                      disabled={busy}
+                    >
+                      删除选中（{selected.size}）
+                    </button>
+                  ) : null}
+                </div>
                 <ul className="inbox-list">
                   {items.map((item) => {
                     const unread = !item.readAt;
                     return (
                       <li key={item.id} className={`inbox-item${unread ? ' is-unread' : ''}`} data-inbox-id={item.id}>
                         <div className="inbox-item-head">
-                          <div>
-                            <p className="inbox-item-title">{item.title}</p>
-                            <div className="mem-meta">
-                              <span className={`mem-chip${unread ? ' mem-chip--accent' : ''}`}>{unread ? '未读' : '已读'}</span>
-                              {item.taskName ? <span>来自任务 · {item.taskName}</span> : <span>来自已删除的任务</span>}
-                              <span>{formatDateTime(item.createdAt)}</span>
+                          <div className="inbox-item-main">
+                            <input
+                              type="checkbox"
+                              className="inbox-item-check"
+                              checked={selected.has(item.id)}
+                              onChange={() => toggleSelect(item.id)}
+                              disabled={busy}
+                              aria-label={`选择：${item.title}`}
+                            />
+                            <div>
+                              <p className="inbox-item-title">{item.title}</p>
+                              <div className="mem-meta">
+                                <span className={`mem-chip${unread ? ' mem-chip--accent' : ''}`}>{unread ? '未读' : '已读'}</span>
+                                {item.taskName ? <span>来自任务 · {item.taskName}</span> : <span>来自已删除的任务</span>}
+                                <span>{formatDateTime(item.createdAt)}</span>
+                              </div>
                             </div>
                           </div>
                           <div className="inbox-item-actions">

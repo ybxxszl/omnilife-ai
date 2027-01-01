@@ -1665,6 +1665,86 @@ async function main() {
   assert.equal(inboxAfterDelete.items[0].taskId, null);
   assert.equal(inboxAfterDelete.items[0].taskName, null);
 
+  // 收件箱批量操作、按任务筛选与导出（D-066）：任务删除后 taskId=none 命中、导出与清空
+  res = await fetch(`${webOrigin}/api/inbox?taskId=none`, { headers: { cookie } });
+  const inboxNone = await res.json();
+  assert.equal(inboxNone.items.length, 1);
+  assert.equal(inboxNone.items[0].id, inboxAfterDelete.items[0].id);
+  res = await fetch(`${webOrigin}/api/inbox?taskId=${e2eTask.id}`, { headers: { cookie } });
+  assert.equal((await res.json()).items.length, 0);
+  res = await fetch(`${webOrigin}/api/inbox?taskId=`, { headers: { cookie } });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/inbox?taskId=${'a'.repeat(101)}`, { headers: { cookie } });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/inbox/export`, { headers: { cookie } });
+  assert.equal(res.status, 200);
+  const inboxExport = await res.json();
+  assert.equal(typeof inboxExport.generatedAt, 'string');
+  assert.equal(inboxExport.total, 1);
+  assert.equal(inboxExport.truncated, false);
+  assert.equal(inboxExport.items[0].id, inboxAfterDelete.items[0].id);
+  assert.equal(inboxExport.items[0].taskName, null);
+  res = await fetch(`${webOrigin}/api/inbox/export?taskId=none`, { headers: { cookie } });
+  assert.equal((await res.json()).total, 1);
+  res = await fetch(`${webOrigin}/api/inbox/export?q=${'a'.repeat(101)}`, { headers: { cookie } });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/inbox/clear`, {
+    method: 'POST',
+    headers: { cookie, origin: 'http://evil.example' },
+  });
+  assert.equal(res.status, 403);
+  res = await fetch(`${webOrigin}/api/inbox/clear`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { deleted: 1, unreadCount: 0 });
+  res = await fetch(`${webOrigin}/api/inbox`, { headers: { cookie } });
+  assert.deepEqual(await res.json(), { items: [], unreadCount: 0, nextCursor: null });
+
+  // 新建任务并运行两次生成两条：验证批量删除（含不存在 id）与未读数
+  res = await fetch(`${webOrigin}/api/scheduled-tasks`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ name: 'E2E 批量任务', prompt: '整理今日待办', schedule: '0 9 * * *', delivery: 'inbox' }),
+  });
+  assert.equal(res.status, 201);
+  const bulkTask = (await res.json()).task;
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${bulkTask.id}/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  const bulkRun1 = await res.json();
+  res = await fetch(`${webOrigin}/api/scheduled-tasks/${bulkTask.id}/run`, {
+    method: 'POST',
+    headers: { cookie, origin: webOrigin },
+  });
+  assert.equal(res.status, 200);
+  const bulkRun2 = await res.json();
+  res = await fetch(`${webOrigin}/api/inbox?taskId=${bulkTask.id}`, { headers: { cookie } });
+  const bulkFiltered = await res.json();
+  assert.equal(bulkFiltered.items.length, 2);
+  assert.equal(bulkFiltered.unreadCount, 2);
+  res = await fetch(`${webOrigin}/api/inbox/bulk-delete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ ids: [bulkRun1.run.inboxItemId, 'not-exist'] }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { deleted: 1, unreadCount: 1 });
+  res = await fetch(`${webOrigin}/api/inbox/bulk-delete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie, origin: webOrigin },
+    body: JSON.stringify({ ids: [] }),
+  });
+  assert.equal(res.status, 400);
+  res = await fetch(`${webOrigin}/api/inbox?taskId=${bulkTask.id}`, { headers: { cookie } });
+  const bulkAfterDelete = await res.json();
+  assert.equal(bulkAfterDelete.items.length, 1);
+  assert.equal(bulkAfterDelete.items[0].id, bulkRun2.run.inboxItemId);
+  assert.equal(bulkAfterDelete.unreadCount, 1);
+
   // 内置任务手动触发：每日自动填充可手动触发，记忆提炼为事件驱动拒绝手动触发
   res = await fetch(`${webOrigin}/api/jobs/memory_extract/run`, {
     method: 'POST',

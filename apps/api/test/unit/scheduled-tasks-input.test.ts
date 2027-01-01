@@ -2,17 +2,22 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  INBOX_BULK_MAX,
   INBOX_CURSOR_MAX,
   INBOX_DEFAULT_LIMIT,
+  INBOX_EXPORT_MAX,
   INBOX_MAX_LIMIT,
   INBOX_QUERY_MAX,
+  INBOX_TASK_FILTER_MAX,
   TASK_NAME_MAX,
   TASK_PROMPT_MAX,
   TASK_RUNS_DEFAULT_LIMIT,
   TASK_RUNS_MAX_LIMIT,
   parseBooleanParam,
+  parseInboxBulkIds,
   parseInboxCursorParam,
   parseInboxQueryParam,
+  parseInboxTaskFilterParam,
   parseLimitParam,
   validateTaskDelivery,
   validateTaskEnabled,
@@ -103,4 +108,41 @@ test('收件箱游标（D-065）：未提供返回 undefined，非空且 ≤ 100
   assert.equal(parseInboxCursorParam('item\u0000'), null);
   assert.equal(parseInboxCursorParam(['a', 'b']), null);
   assert.equal(parseInboxCursorParam(1), null);
+});
+
+test('收件箱按任务筛选（D-066）：未提供返回 undefined，none 或非空 ≤ 100 字符无控制字符', () => {
+  assert.equal(parseInboxTaskFilterParam(undefined), undefined);
+  assert.equal(parseInboxTaskFilterParam('  task-1  '), 'task-1');
+  assert.equal(parseInboxTaskFilterParam('none'), 'none');
+  assert.equal(parseInboxTaskFilterParam('a'.repeat(INBOX_TASK_FILTER_MAX)), 'a'.repeat(INBOX_TASK_FILTER_MAX));
+  assert.equal(parseInboxTaskFilterParam('a'.repeat(INBOX_TASK_FILTER_MAX + 1)), null);
+  assert.equal(parseInboxTaskFilterParam(''), null);
+  assert.equal(parseInboxTaskFilterParam('   '), null);
+  assert.equal(parseInboxTaskFilterParam('task\u0000'), null);
+  assert.equal(parseInboxTaskFilterParam(['task-1']), null);
+  assert.equal(parseInboxTaskFilterParam(1), null);
+});
+
+test('收件箱批量删除 id 列表（D-066）：1–100 个非空去重 id，非法返回 null', () => {
+  assert.equal(INBOX_BULK_MAX, 100);
+  assert.equal(INBOX_EXPORT_MAX, 2000);
+  assert.deepEqual(parseInboxBulkIds(['  a  ', 'b', 'a']), ['a', 'b']);
+  assert.deepEqual(parseInboxBulkIds(['a'.repeat(INBOX_CURSOR_MAX)]), ['a'.repeat(INBOX_CURSOR_MAX)]);
+  assert.deepEqual(
+    parseInboxBulkIds(Array.from({ length: INBOX_BULK_MAX }, (_, index) => `id-${index}`))?.length,
+    INBOX_BULK_MAX,
+  );
+  assert.equal(parseInboxBulkIds([]), null);
+  assert.equal(parseInboxBulkIds('a'), null);
+  assert.equal(parseInboxBulkIds(null), null);
+  assert.equal(parseInboxBulkIds(undefined), null);
+  assert.equal(parseInboxBulkIds(['a', 1]), null);
+  assert.equal(parseInboxBulkIds(['']), null);
+  assert.equal(parseInboxBulkIds(['   ']), null);
+  assert.equal(parseInboxBulkIds(['a'.repeat(INBOX_CURSOR_MAX + 1)]), null);
+  assert.equal(parseInboxBulkIds(['a\u0000b']), null);
+  assert.equal(
+    parseInboxBulkIds(Array.from({ length: INBOX_BULK_MAX + 1 }, (_, index) => `id-${index}`)),
+    null,
+  );
 });
