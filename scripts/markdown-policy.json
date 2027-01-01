@@ -339,6 +339,11 @@
       "path": ".workbuddy/memory/2027-01-01.md",
       "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
       "approval": "APPROVAL-USER-20270101-P5-SCHEDULED-TASKS"
+    },
+    {
+      "path": "docs/交付/REQ-20270101-context-summary.md",
+      "purpose": "上下文超限界面提示与自动摘要（较早消息摘要注入、历史预算提示字段、对话抽屉提示与测试）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270101-CONTEXT-SUMMARY"
     }
   ]
 }
