@@ -364,6 +364,11 @@
       "path": "docs/交付/REQ-20270101-inbox-filter.md",
       "purpose": "P5 第五批：站内收件箱时间范围筛选与关键词高亮（from/to 时间筛选、导出沿用、列表与内容关键词高亮）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20270101-INBOX-FILTER"
+    },
+    {
+      "path": "docs/交付/REQ-20270101-remember-command.md",
+      "purpose": "对话内「记住」指令（显式保存私有记忆条目与当日日记、固定回复且不调用模型）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270101-REMEMBER-COMMAND"
     }
   ]
 }
