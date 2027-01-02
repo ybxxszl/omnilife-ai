@@ -57,3 +57,4 @@
 | REQ-20270101-multi-instance | 多实例调度加固与外部队列评估：租约心跳续期、定时触发租约冲突静默跳过、调度器防重入与外部队列评估结论 | REQ | done | 2027-01-01 | [REQ-20270101-multi-instance.md](REQ-20270101-multi-instance.md) |
 | BUG-20270102-ci-browser-e2e-inbox-race | CI 浏览器端到端用例在收件箱筛选步骤超时（用例竞态：loading 禁用按钮吞点击 / 受控输入提交未落 DOM） | BUG | done | 2027-01-02 | [BUG-20270102-ci-browser-e2e-inbox-race.md](BUG-20270102-ci-browser-e2e-inbox-race.md) |
 | REQ-20270102-ui-ia-copy | 界面信息架构收敛与错误文案收口（P1：首页 3 入口 + 摘要条、对话抽屉加宽与窄屏折叠、收件箱筛选折叠、去工程信息、`messages.ts` 统一错误文案） | REQ | done | 2027-01-02 | [REQ-20270102-ui-ia-copy.md](REQ-20270102-ui-ia-copy.md) |
+| REQ-20270102-ui-system | 设计系统收口（P2：自定义确认对话框替代原生 `confirm`、8 档字号与令牌、焦点圈闭 hook、消息区播报语义、模型未配置引导卡片与文案收口） | REQ | done | 2027-01-02 | [REQ-20270102-ui-system.md](REQ-20270102-ui-system.md) |
