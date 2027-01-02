@@ -389,6 +389,11 @@
       "path": "docs/交付/REQ-20270101-multi-instance.md",
       "purpose": "多实例调度加固与外部队列评估（租约心跳续期、定时触发租约冲突语义、调度器防重入与外部队列评估结论）的需求说明书与交付批次记录",
       "approval": "APPROVAL-USER-20270101-MULTI-INSTANCE"
+    },
+    {
+      "path": ".workbuddy/memory/2027-01-02.md",
+      "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
+      "approval": "APPROVAL-USER-20270102-FULL-CHECK"
     }
   ]
 }
