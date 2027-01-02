@@ -394,6 +394,11 @@
       "path": ".workbuddy/memory/2027-01-02.md",
       "purpose": "项目日常进度日志（.workbuddy 工作记忆）",
       "approval": "APPROVAL-USER-20270102-FULL-CHECK"
+    },
+    {
+      "path": "docs/交付/BUG-20270102-ci-browser-e2e-inbox-race.md",
+      "purpose": "CI 浏览器端到端用例在收件箱筛选步骤超时的缺陷记录（复现、根因、修复与验证）",
+      "approval": "APPROVAL-USER-20270102-CI-RACE-FIX"
     }
   ]
 }
