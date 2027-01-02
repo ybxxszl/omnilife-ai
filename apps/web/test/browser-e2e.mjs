@@ -497,6 +497,7 @@ class Cdp {
 
   async typeText(text) {
     await this.send('Input.insertText', { text });
+    await this.settle();
   }
 
   /** 聚焦后用浏览器输入管道插入文本（触发 React 受控组件的原生 input 事件）；replace 为 true 时先全选替换已有内容。 */
@@ -505,6 +506,15 @@ class Cdp {
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.focus(); ${replace ? 'el.select();' : ''} })()`,
     );
     await this.send('Input.insertText', { text });
+    await this.settle();
+  }
+
+  /** 等刚触发的输入/状态提交进 DOM：让出两帧，最多等 100ms 兜底（踩坑 #24）。 */
+  async settle() {
+    await this.evaluate(`new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(true), 100);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true); }));
+    })`);
   }
 
   async pressKey(key, modifiers = 0) {
@@ -1753,10 +1763,20 @@ async function main() {
       setter.call(input, ${JSON.stringify(value)});
       input.dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
+    // 原生 input 事件触发的受控状态提交可能排在后续任务里，等提交落进 DOM 再继续（踩坑 #24）
+    await cdp.settle();
   };
   // 关键词高亮：标题与正文中的「简报」都被包进 <mark class="inbox-highlight">
   await setInboxInput('搜索收件箱', '简报');
+  // 高亮随 appliedQuery 的提交立即渲染，此时请求仍在进行、搜索按钮处于 loading 禁用态；
+  // 不等本轮请求完成就继续下一步，后续点击会被 disabled 按钮吞掉（踩坑 #24）。
+  await cdp.evaluate('performance.clearResourceTimings()');
   await cdp.click('#inbox-drawer .inbox-search-btn');
+  await cdp.waitFor(
+    'performance.getEntriesByType("resource").some((entry) => entry.name.includes("/api/inbox?") && entry.name.includes("q=")) && document.querySelector("#inbox-drawer .inbox-search-btn")?.disabled === false',
+    10_000,
+    '关键词搜索请求完成',
+  );
   await cdp.waitFor(
     'document.querySelector("#inbox-drawer .inbox-item-title mark.inbox-highlight")?.textContent === "简报" && document.querySelector("#inbox-drawer .inbox-content mark.inbox-highlight")?.textContent === "简报"',
     10_000,
