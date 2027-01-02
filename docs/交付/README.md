@@ -56,3 +56,4 @@
 | REQ-20270101-observability | 可观测性：请求 ID、结构化错误日志与深度健康检查 | REQ | done | 2027-01-01 | [REQ-20270101-observability.md](REQ-20270101-observability.md) |
 | REQ-20270101-multi-instance | 多实例调度加固与外部队列评估：租约心跳续期、定时触发租约冲突静默跳过、调度器防重入与外部队列评估结论 | REQ | done | 2027-01-01 | [REQ-20270101-multi-instance.md](REQ-20270101-multi-instance.md) |
 | BUG-20270102-ci-browser-e2e-inbox-race | CI 浏览器端到端用例在收件箱筛选步骤超时（用例竞态：loading 禁用按钮吞点击 / 受控输入提交未落 DOM） | BUG | done | 2027-01-02 | [BUG-20270102-ci-browser-e2e-inbox-race.md](BUG-20270102-ci-browser-e2e-inbox-race.md) |
+| REQ-20270102-ui-ia-copy | 界面信息架构收敛与错误文案收口（P1：首页 3 入口 + 摘要条、对话抽屉加宽与窄屏折叠、收件箱筛选折叠、去工程信息、`messages.ts` 统一错误文案） | REQ | done | 2027-01-02 | [REQ-20270102-ui-ia-copy.md](REQ-20270102-ui-ia-copy.md) |
