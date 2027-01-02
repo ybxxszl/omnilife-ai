@@ -568,7 +568,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                 </button>
                 <button
                   type="button"
-                  className="btn btn--ghost btn--small inbox-clear-all-btn"
+                  className="btn btn--danger btn--small inbox-clear-all-btn"
                   onClick={() => void clearInbox()}
                   disabled={busy || loading || inboxEmpty}
                 >
@@ -621,7 +621,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                   {selected.size > 0 ? (
                     <button
                       type="button"
-                      className="btn btn--ghost btn--small inbox-bulk-delete-btn"
+                      className="btn btn--danger btn--small inbox-bulk-delete-btn"
                       onClick={() => void bulkDelete()}
                       disabled={busy}
                     >
@@ -667,7 +667,7 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                             ) : null}
                             <button
                               type="button"
-                              className="icon-btn"
+                              className="icon-btn icon-btn--danger"
                               onClick={() => void deleteItem(item)}
                               disabled={busy}
                               aria-label={`删除：${item.title}`}

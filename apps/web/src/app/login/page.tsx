@@ -33,7 +33,7 @@ export default async function LoginPage(props: {
           <span>
             OmniLife <i>AI</i>
           </span>
-          <span className="no">NO. 01 — 2026</span>
+          <span className="no">NO. 01</span>
         </div>
 
         <div>
