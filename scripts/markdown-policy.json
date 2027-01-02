@@ -399,6 +399,11 @@
       "path": "docs/交付/BUG-20270102-ci-browser-e2e-inbox-race.md",
       "purpose": "CI 浏览器端到端用例在收件箱筛选步骤超时的缺陷记录（复现、根因、修复与验证）",
       "approval": "APPROVAL-USER-20270102-CI-RACE-FIX"
+    },
+    {
+      "path": "docs/交付/REQ-20270102-ui-ia-copy.md",
+      "purpose": "界面信息架构收敛与错误文案收口（首页去重、对话抽屉瘦身、收件箱渐进披露、去掉工程信息、错误文案统一映射）的需求说明书与交付批次记录",
+      "approval": "APPROVAL-USER-20270102-UI-IA-COPY"
     }
   ]
 }
