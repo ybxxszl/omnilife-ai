@@ -524,15 +524,17 @@ async function main() {
   assert.ok(homeHtml.includes('退出登录'));
   assert.equal(homeHtml.includes(ADMIN_PASSWORD), false);
   assert.equal(homeHtml.includes(token), false);
-  // 首页入口：右侧悬浮按钮「打开对话中心」与抽屉触发按钮（默认关闭，不渲染抽屉），不再有模型配置入口与 /model 链接
+  // 首页入口：顶栏四个入口与 3 张行动卡（默认关闭，不渲染抽屉），不再有模型配置入口、/model 链接与右侧悬浮按钮
   assert.ok(homeHtml.includes('对话中心'));
   assert.ok(homeHtml.includes('aria-haspopup="dialog"'));
-  assert.ok(homeHtml.includes('class="chat-fab"'), '首页应渲染右侧悬浮对话按钮');
-  assert.ok(homeHtml.includes('aria-label="打开对话中心"'), '悬浮按钮应带可读名称');
+  assert.equal(homeHtml.includes('chat-fab'), false, '首页不再渲染右侧悬浮对话按钮');
   assert.ok(homeHtml.includes('aria-expanded="false"'), '首页抽屉默认关闭，触发按钮 aria-expanded 应为 false');
-  assert.ok(homeHtml.includes('chat-fab-label') && homeHtml.includes('chat-fab-orb'));
+  assert.ok(homeHtml.includes('展开对话'), '首页 01 卡片应提供对话入口按钮');
+  assert.ok(homeHtml.includes('class="home-meta"'), '首页应展示空间与账号摘要条');
+  assert.ok(homeHtml.includes('当前空间'), '摘要条应展示当前空间');
   assert.ok(homeHtml.includes('记忆管理'), '首页应提供记忆管理入口');
   assert.ok(homeHtml.includes('打开记忆管理'), '首页卡片应提供记忆管理入口按钮');
+  assert.ok(homeHtml.includes('打开平台管理'), '首页卡片应提供平台管理入口按钮');
   assert.ok(homeHtml.includes('aria-controls="memory-drawer"'), '记忆管理入口应关联抽屉');
   assert.equal(homeHtml.includes('id="memory-drawer"'), false, '首页默认不渲染记忆管理抽屉');
   assert.equal(homeHtml.includes('href="/model"'), false, '首页不应再有 /model 链接');
@@ -621,7 +623,8 @@ async function main() {
   assert.ok(chatHtml.includes('aria-labelledby="chat-drawer-title"'), '无会话时抽屉应由标题命名');
   assert.ok(chatHtml.includes('aria-label="关闭对话"'), '抽屉关闭按钮应有可读名称');
   assert.ok(chatHtml.includes('class="drawer-backdrop" aria-hidden="true"'), '遮罩应 aria-hidden');
-  assert.match(chatHtml, /<button[^>]*class="chat-fab"[^>]*\bhidden\b/, '抽屉展开时悬浮按钮应隐藏');
+  assert.equal(chatHtml.includes('chat-fab'), false, '对话抽屉展开时不再有悬浮按钮');
+  assert.ok(chatHtml.includes('class="chat-side-title">会话<'), '侧栏标题应为「会话」');
   assert.ok(chatHtml.includes('对话中心') && chatHtml.includes('新建会话'));
 
   res = await fetch(`${webOrigin}/api/conversations`, {
@@ -737,7 +740,7 @@ async function main() {
     assert.ok(memoryHtml.includes(label), `/memory 应包含标签页「${label}」`);
   }
   assert.equal(memoryHtml.includes('id="chat-drawer"'), false, '/memory 不应展开对话抽屉');
-  assert.match(memoryHtml, /<button[^>]*class="chat-fab"[^>]*\bhidden\b/, '记忆管理展开时悬浮对话按钮应隐藏');
+  assert.equal(memoryHtml.includes('chat-fab'), false, '记忆管理展开时不再有悬浮对话按钮');
   assert.equal(memoryHtml.includes(MODEL_API_KEY), false);
 
   // 未登录访问 /memory 重定向到登录页（保持 /memory 回跳）
@@ -2111,7 +2114,8 @@ async function main() {
   assert.equal(res.status, 200);
   const unconfiguredHtml = await res.text();
   assert.ok(unconfiguredHtml.includes('模型服务尚未配置'), '未配置时应显示提示');
-  assert.ok(unconfiguredHtml.includes('MODEL_BASE_URL') && unconfiguredHtml.includes('MODEL_API_KEY'));
+  assert.ok(unconfiguredHtml.includes('按帮助文档配好三项配置并重启 API'), '未配置时应给出配置指引');
+  assert.equal(unconfiguredHtml.includes('MODEL_BASE_URL'), false, '提示不应直接暴露环境变量名');
   assert.match(unconfiguredHtml, /<textarea[^>]*disabled/, '未配置时输入框应禁用');
   assert.equal(unconfiguredHtml.includes(MODEL_API_KEY), false);
 

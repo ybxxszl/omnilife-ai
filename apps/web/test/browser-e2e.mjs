@@ -468,7 +468,7 @@ class Cdp {
     }
     let snapshot = '';
     try {
-      snapshot = await this.evaluate('`${location.href} | fab=${!!document.querySelector(".chat-fab")} | drawer=${!!document.querySelector("#chat-drawer")} | ready=${document.readyState} | ${document.body.innerText.slice(0, 400)}`');
+      snapshot = await this.evaluate('`${location.href} | nav=${!!document.querySelector(".nav-trigger")} | drawer=${!!document.querySelector("#chat-drawer")} | ready=${document.readyState} | ${document.body.innerText.slice(0, 400)}`');
     } catch {
       snapshot = '页面上下文不可用';
     }
@@ -631,10 +631,10 @@ async function main() {
   await cdp.waitFor('location.pathname === "/" && document.body.innerText.includes("欢迎回来")', 15_000, '登录跳转首页');
   assert.equal(await cdp.evaluate('document.body.innerText.includes("退出登录")'), true, '已登录首页应显示退出按钮');
 
-  // 2. 悬浮按钮打开抽屉，初始焦点落在关闭按钮，ARIA 语义完整
-  await cdp.waitFor('!!document.querySelector(".chat-fab")', 10_000, '悬浮按钮');
+  // 2. 顶栏「对话中心」打开抽屉，初始焦点落在关闭按钮，ARIA 语义完整
+  await cdp.waitFor('!!document.querySelector(".nav-trigger")', 10_000, '顶栏对话中心入口');
   await sleep(1000);
-  await cdp.click('.chat-fab');
+  await cdp.click('.nav-trigger');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '对话抽屉');
   assert.equal(await cdp.evaluate('document.querySelector("#chat-drawer").getAttribute("role")'), 'dialog');
   assert.equal(await cdp.evaluate('document.querySelector("#chat-drawer").getAttribute("aria-modal")'), 'true');
@@ -668,11 +668,11 @@ async function main() {
   // 4. Esc 关闭抽屉，焦点归还触发按钮，背景滚动恢复
   await cdp.pressKey('Escape');
   await cdp.waitFor('!document.querySelector("#chat-drawer")', 10_000, '抽屉关闭');
-  assert.equal(await cdp.evaluate('document.activeElement?.classList.contains("chat-fab")'), true, '关闭后焦点应归还悬浮按钮');
+  assert.equal(await cdp.evaluate('document.activeElement?.classList.contains("nav-trigger")'), true, '关闭后焦点应归还顶栏对话中心入口');
   assert.notEqual(await cdp.evaluate('getComputedStyle(document.body).overflow'), 'hidden', '关闭后应恢复背景滚动');
 
   // 5. 新建会话并发送：观察流式渲染的中间态与最终落库结果
-  await cdp.click('.chat-fab');
+  await cdp.click('.nav-trigger');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '再次打开抽屉');
   await cdp.click('.chat-side-head .btn--small');
   await cdp.waitFor('document.querySelector(".conv-select")?.textContent?.includes("新会话")', 10_000, '新建会话');
@@ -1289,7 +1289,7 @@ async function main() {
     true,
     '关闭后焦点应归还平台管理按钮',
   );
-  await cdp.click('.chat-fab');
+  await cdp.click('.nav-trigger');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '打开对话抽屉验证助手');
   await cdp.waitFor(
     '[...document.querySelectorAll(".agent-chip-name")].some((el) => el.textContent.includes("浏览器助手"))',
@@ -1640,6 +1640,17 @@ async function main() {
     10_000,
     '批量任务两条投递加载',
   );
+  assert.equal(
+    await cdp.evaluate('document.querySelector("#inbox-drawer #inbox-adv-filters")?.hasAttribute("hidden")'),
+    true,
+    '收件箱高级筛选默认折叠',
+  );
+  await cdp.click('#inbox-drawer .inbox-filter-toggle');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer #inbox-adv-filters")?.hasAttribute("hidden") === false',
+    10_000,
+    '展开收件箱高级筛选',
+  );
   const filterOptions = await cdp.evaluate(`(() => {
     const select = document.querySelector('#inbox-drawer select[aria-label="按任务筛选"]');
     if (!select) return null;
@@ -1674,6 +1685,11 @@ async function main() {
     'document.querySelectorAll("#inbox-drawer .inbox-item").length === 2',
     10_000,
     '按任务筛选恢复两条',
+  );
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer .inbox-filter-toggle")?.textContent?.includes("筛选（1）")',
+    10_000,
+    '筛选开关显示已应用数量',
   );
   await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' }).catch(() => {});
   await cdp.click('#inbox-drawer .inbox-export-btn');
@@ -1755,6 +1771,12 @@ async function main() {
   assert.ok(filterSeed.taskId && filterSeed.inboxItemId, '筛选测试应生成一条收件箱投递');
   await cdp.navigate(`${webOrigin}/inbox`);
   await cdp.waitFor('document.querySelectorAll("#inbox-drawer .inbox-item").length === 1', 10_000, '筛选测试条目加载');
+  await cdp.click('#inbox-drawer .inbox-filter-toggle');
+  await cdp.waitFor(
+    'document.querySelector("#inbox-drawer #inbox-adv-filters")?.hasAttribute("hidden") === false',
+    10_000,
+    '展开筛选时间范围',
+  );
   const setInboxInput = async (ariaLabel, value) => {
     await cdp.evaluate(`(() => {
       const input = document.querySelector('#inbox-drawer input[aria-label=${JSON.stringify(ariaLabel)}]');
@@ -1824,7 +1846,7 @@ async function main() {
   })()`);
 
   // 重新打开对话抽屉，供后续窄屏用例使用
-  await cdp.click('.chat-fab');
+  await cdp.click('.nav-trigger');
   await cdp.waitFor('!!document.querySelector("#chat-drawer")', 10_000, '重新打开对话抽屉');
   await cdp.waitFor('!!document.querySelector(".chat-side-head .btn--small")', 10_000, '会话侧栏');
   await cdp.waitFor('!!document.querySelector(".conv-list")', 10_000, '上下文测试会话列表加载');
@@ -1893,6 +1915,22 @@ async function main() {
     return { inside: el === hit || el.contains(hit), hit: hit?.className ?? null };
   })()`);
   assert.equal(narrowHit.inside, true, `窄屏下新建会话按钮应可点击（实际命中 ${narrowHit.hit}）`);
+  assert.equal(
+    await cdp.evaluate('getComputedStyle(document.querySelector(".chat-drawer .chat-side-body")).display'),
+    'none',
+    '窄屏下会话列表默认折叠',
+  );
+  const firstMsgTop = await cdp.evaluate(`(() => {
+    const el = document.querySelector('.chat-drawer .msg');
+    return el ? el.getBoundingClientRect().top : null;
+  })()`);
+  assert.ok(firstMsgTop !== null && firstMsgTop <= 300, `窄屏下首条消息应在首屏（顶部 y=${firstMsgTop}）`);
+  await cdp.click('.chat-drawer .chat-side-toggle');
+  await cdp.waitFor(
+    'getComputedStyle(document.querySelector(".chat-drawer .chat-side-body")).display !== "none" && document.querySelector(".chat-drawer .chat-side-toggle")?.getAttribute("aria-expanded") === "true"',
+    10_000,
+    '窄屏下展开会话列表',
+  );
   await cdp.send('Emulation.clearDeviceMetricsOverride');
 
   // 10. 后端故障语义：API 不可用时显示服务不可用，而不是伪装成登录失效

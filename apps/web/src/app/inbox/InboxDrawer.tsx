@@ -93,6 +93,8 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
   const [appliedTo, setAppliedTo] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [taskFilter, setTaskFilter] = useState(INBOX_TASK_FILTER_ALL);
+  // 高级筛选（任务与时间范围）默认折叠，低频操作不常驻工具条
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [tasks, setTasks] = useState<ScheduledTaskSummary[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [reloadKey, setReloadKey] = useState(0);
@@ -442,6 +444,10 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
     taskFilter !== INBOX_TASK_FILTER_ALL ||
     appliedFrom.length > 0 ||
     appliedTo.length > 0;
+  const advancedFilterCount =
+    (taskFilter !== INBOX_TASK_FILTER_ALL ? 1 : 0) +
+    (appliedFrom.length > 0 ? 1 : 0) +
+    (appliedTo.length > 0 ? 1 : 0);
   const emptyText = describeInboxEmpty(hasFilter);
   const inboxEmpty = items.length === 0 && nextCursor === null && !hasFilter;
 
@@ -459,7 +465,6 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
       >
         <header className="drawer-head">
           <div className="drawer-head-title">
-            <p className="overline">OmniLife AI</p>
             <h2 id="inbox-drawer-title">收件箱</h2>
             <p className="memory-subtitle">定时任务投递过来的结果，都会安静地放在这里。</p>
           </div>
@@ -489,44 +494,15 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                     onChange={(event) => setQueryInput(event.target.value)}
                   />
                 </label>
-                <label className="mem-field">
-                  <span>来自任务</span>
-                  <select
-                    className="mem-input"
-                    value={taskFilter}
-                    aria-label="按任务筛选"
-                    disabled={loading}
-                    onChange={(event) => setTaskFilter(event.target.value)}
-                  >
-                    <option value={INBOX_TASK_FILTER_ALL}>全部任务</option>
-                    <option value={INBOX_TASK_FILTER_NONE}>来自已删除的任务</option>
-                    {tasks.map((task) => (
-                      <option key={task.id} value={task.id}>
-                        {task.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="mem-field">
-                  <span>开始时间</span>
-                  <input
-                    type="datetime-local"
-                    className="mem-input"
-                    value={fromInput}
-                    aria-label="开始时间"
-                    onChange={(event) => setFromInput(event.target.value)}
-                  />
-                </label>
-                <label className="mem-field">
-                  <span>结束时间</span>
-                  <input
-                    type="datetime-local"
-                    className="mem-input"
-                    value={toInput}
-                    aria-label="结束时间"
-                    onChange={(event) => setToInput(event.target.value)}
-                  />
-                </label>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small inbox-filter-toggle"
+                  aria-expanded={filtersOpen}
+                  aria-controls="inbox-adv-filters"
+                  onClick={() => setFiltersOpen((open) => !open)}
+                >
+                  {advancedFilterCount > 0 ? `筛选（${advancedFilterCount}）` : '筛选'}
+                </button>
                 <button type="submit" className="btn btn--ghost btn--small inbox-search-btn" disabled={loading}>
                   搜索
                 </button>
@@ -547,6 +523,46 @@ export function InboxDrawer({ onClose, onUnreadChange }: InboxDrawerProps) {
                 >
                   清空条件
                 </button>
+                <div id="inbox-adv-filters" className="inbox-adv-filters" hidden={!filtersOpen}>
+                  <label className="mem-field">
+                    <span>来自任务</span>
+                    <select
+                      className="mem-input"
+                      value={taskFilter}
+                      aria-label="按任务筛选"
+                      disabled={loading}
+                      onChange={(event) => setTaskFilter(event.target.value)}
+                    >
+                      <option value={INBOX_TASK_FILTER_ALL}>全部任务</option>
+                      <option value={INBOX_TASK_FILTER_NONE}>来自已删除的任务</option>
+                      {tasks.map((task) => (
+                        <option key={task.id} value={task.id}>
+                          {task.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="mem-field">
+                    <span>开始时间</span>
+                    <input
+                      type="datetime-local"
+                      className="mem-input"
+                      value={fromInput}
+                      aria-label="开始时间"
+                      onChange={(event) => setFromInput(event.target.value)}
+                    />
+                  </label>
+                  <label className="mem-field">
+                    <span>结束时间</span>
+                    <input
+                      type="datetime-local"
+                      className="mem-input"
+                      value={toInput}
+                      aria-label="结束时间"
+                      onChange={(event) => setToInput(event.target.value)}
+                    />
+                  </label>
+                </div>
               </form>
               <div className="inbox-toolbar-actions">
                 <p className="mem-hint">{describeUnread(unreadCount)}</p>

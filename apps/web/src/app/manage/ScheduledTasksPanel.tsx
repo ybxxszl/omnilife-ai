@@ -12,7 +12,6 @@ import {
   TASK_TRIGGER_LABELS,
   describeTaskRetry,
   describeTaskRun,
-  formatTaskSchedule,
   formatTaskTime,
   validateTaskForm,
   type ScheduledTaskSummary,
@@ -236,7 +235,9 @@ export function ScheduledTasksPanel() {
       </p>
 
       <div className="mem-toolbar">
-        <p className="mem-hint">cron 5 段：分 时 日 月 周，例如 0 8 * * * 每天 8:00；支持 *、* / n、a-b、a-b/n 与逗号列表。</p>
+        <p className="mem-hint">
+          执行时间按「分 时 日 月 周」5 段填写，例如 0 8 * * * 表示每天 8:00；也支持 *、*/n、a-b、a-b/n 与逗号列表。
+        </p>
         <button type="button" className="btn btn--small" onClick={openCreate} disabled={saving}>
           新建任务
         </button>
@@ -290,7 +291,7 @@ export function ScheduledTasksPanel() {
           </div>
           <div className="mem-form-row">
             <label className="mem-field">
-              <span>执行时间（cron 5 段）</span>
+              <span>执行时间（分 时 日 月 周）</span>
               <input
                 className="mem-input"
                 value={form.schedule}
@@ -413,7 +414,6 @@ export function ScheduledTasksPanel() {
                     <span className="mem-chip">{task.enabled ? '启用' : '已停用'}</span>
                     <span className="mem-chip">{TASK_DELIVERY_LABELS[task.delivery]}</span>
                     {task.model ? <span className="mem-chip">模型：{task.model}</span> : null}
-                    <span>cron · {formatTaskSchedule(task.schedule, task.timezone)}</span>
                     <span>下次执行 {task.enabled ? formatTaskTime(task.nextRunAt) : '—'}</span>
                     <span>最近执行 {formatTaskTime(task.lastRunAt)}</span>
                   </div>

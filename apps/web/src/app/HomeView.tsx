@@ -74,8 +74,6 @@ export function HomeView({
   const inboxNavTriggerRef = useRef<HTMLButtonElement | null>(null);
   const wasInboxOpenRef = useRef(initialInboxOpen);
 
-  const initial = username.trim().charAt(0) || '?';
-
   const openChat = (event: ReactMouseEvent<HTMLElement>): void => {
     lastTriggerRef.current = event.currentTarget;
     if (
@@ -346,43 +344,9 @@ export function HomeView({
             </button>
           </div>
 
-          <article className="entry">
-            <p className="idx">
-              <b>02</b> 个人空间
-            </p>
-            <h2>{workspace.name}</h2>
-            <p className="desc">你的数据、偏好与能力都归属于这个空间，不必担心它们流向别处。</p>
-            <div className="tags">
-              <span className="tag">● 当前空间</span>
-              <span className="id">ID · {workspace.id}</span>
-            </div>
-          </article>
-
-          <article className="entry">
-            <p className="idx">
-              <b>03</b> 账号
-            </p>
-            <div className="who-row">
-              <span className="avatar" aria-hidden="true">
-                {initial}
-              </span>
-              <b>{username}</b>
-            </div>
-            <dl>
-              <div>
-                <dt>登录方式</dt>
-                <dd>密码登录</dd>
-              </div>
-              <div>
-                <dt>会话状态</dt>
-                <dd className="ok">已登录</dd>
-              </div>
-            </dl>
-          </article>
-
           <div className="entry entry--action">
             <p className="idx">
-              <b>04</b> 记忆管理
+              <b>02</b> 记忆管理
             </p>
             <h2>记忆与知识</h2>
             <p className="desc">查看和整理助手记住的事：条目、文档、每日日记与知识库，也能预览导入并导出备份。</p>
@@ -400,7 +364,7 @@ export function HomeView({
 
           <div className="entry entry--action">
             <p className="idx">
-              <b>05</b> 平台管理
+              <b>03</b> 平台管理
             </p>
             <h2>助手与能力</h2>
             <p className="desc">管理助手与人格、技能、按助手的工具授权，以及远程 MCP 服务；改完就在对话里生效。</p>
@@ -416,33 +380,25 @@ export function HomeView({
             </button>
           </div>
         </div>
+
+        <section className="home-meta" aria-label="个人空间与账号">
+          <span className="home-meta-item">
+            <span className="home-meta-tag">● 当前空间</span>
+            <b>{workspace.name}</b>
+          </span>
+          <span className="home-meta-item">
+            账号 <b>{username}</b>
+          </span>
+          <span className="home-meta-item">登录方式 密码登录</span>
+          <span className="home-meta-item home-meta-ok">已登录</span>
+          <span className="home-meta-id">ID · {workspace.id}</span>
+        </section>
       </div>
 
       <footer className="home-foot">
         <span>OmniLife AI — 生活与工作的全能个人 AI 中枢</span>
         <span>EST. 2026</span>
       </footer>
-
-      <button
-        type="button"
-        className="chat-fab"
-        aria-haspopup="dialog"
-        aria-expanded={chatOpen}
-        aria-controls="chat-drawer"
-        aria-label="打开对话中心"
-        hidden={chatOpen || memoryOpen || manageOpen || inboxOpen}
-        onClick={openChat}
-      >
-        <span className="chat-fab-orb" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H8.2L4.5 21.5v-4.1A7.5 7.5 0 0 1 4.8 4.1h7.7A7.5 7.5 0 0 1 20 11.5Z" />
-            <path d="M8.6 10.4h6.8M8.6 13.4h4.2" />
-          </svg>
-        </span>
-        <span className="chat-fab-label">对话中心</span>
-        <span className="chat-fab-rule" aria-hidden="true" />
-        <span className="chat-fab-mark" aria-hidden="true">AI</span>
-      </button>
 
       {chatOpen ? (
         <ChatDrawer

@@ -140,7 +140,6 @@ export function ManageDrawer({ onClose, onAgentsRefresh }: ManageDrawerProps) {
       >
         <header className="drawer-head">
           <div className="drawer-head-title">
-            <p className="overline">OmniLife AI</p>
             <h2 id="manage-drawer-title">平台管理</h2>
             <p className="memory-subtitle">助手、技能、工具授权、MCP 服务与定时任务，都在这里打理。</p>
           </div>

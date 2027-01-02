@@ -7,21 +7,9 @@ import {
   parseContextNotice,
   type ContextNotice,
 } from '@/lib/chat-context';
+import { ERROR_TEXT, MODEL_UNCONFIGURED_HINT, NETWORK_ERROR_TEXT, errorText } from '@/lib/messages';
 import type { AgentSummary, ChatMessage, ConversationSummary, HistoryToolCall } from '@/lib/server-api';
 import { SseParser } from '@omnilife/shared';
-
-const ERROR_TEXT: Record<string, string> = {
-  VALIDATION_ERROR: '消息需为 1–8000 个字符且不含非法控制字符',
-  MODEL_NOT_CONFIGURED:
-    '模型服务尚未配置：请在 API 环境变量中设置 MODEL_BASE_URL、MODEL_API_KEY、MODEL_NAME 后重启 API',
-  GENERATION_IN_PROGRESS: '该会话正在生成回复，请稍候',
-  NOT_FOUND: '会话不存在或已被删除',
-  UNAUTHENTICATED: '登录已失效，请重新登录',
-  FORBIDDEN_ORIGIN: '请求来源不被允许',
-};
-
-const MODEL_UNCONFIGURED_HINT =
-  '模型服务尚未配置：请在 API 环境变量中设置 MODEL_BASE_URL、MODEL_API_KEY、MODEL_NAME 后重启 API。';
 
 const TOOL_LABELS: Record<string, string> = {
   read_skill: '读取技能',
@@ -197,6 +185,8 @@ export function ChatDrawer({
   const [exporting, setExporting] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  // 窄屏（≤820px）会话列表默认折叠，桌面端由 CSS 常显
+  const [sideOpen, setSideOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
@@ -392,7 +382,7 @@ export function ChatDrawer({
       }
       const data = (await res.json().catch(() => ({}))) as { code?: string; conversation?: ConversationSummary };
       if (!res.ok || !data.conversation) {
-        setError(ERROR_TEXT[data.code ?? ''] ?? '创建会话失败，请稍后再试');
+        setError(errorText(data.code, '创建会话没成功，稍后再试一次。'));
         return;
       }
       const created = data.conversation;
@@ -446,7 +436,7 @@ export function ChatDrawer({
       }
       const data = (await res.json().catch(() => ({}))) as { code?: string; conversation?: ConversationSummary };
       if (!res.ok || !data.conversation) {
-        setError(ERROR_TEXT[data.code ?? ''] ?? '重命名失败，请稍后再试');
+        setError(errorText(data.code, '重命名没成功，稍后再试一次。'));
         return;
       }
       const updated = data.conversation;
@@ -471,7 +461,7 @@ export function ChatDrawer({
         return;
       }
       if (!res.ok && res.status !== 404) {
-        setError('删除会话失败，请稍后再试');
+        setError('删除会话没成功，稍后再试一次。');
         return;
       }
       const remaining = conversations.filter((item) => item.id !== id);
@@ -507,12 +497,12 @@ export function ChatDrawer({
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { code?: string };
-        setError(ERROR_TEXT[data.code ?? ''] ?? '导出会话失败，请稍后再试');
+        setError(errorText(data.code, '导出会话没成功，稍后再试一次。'));
         return;
       }
       const data = (await res.json()) as { filename?: string; markdown?: string };
       if (!data.filename || typeof data.markdown !== 'string') {
-        setError('导出会话失败，请稍后再试');
+        setError('导出会话没成功，稍后再试一次。');
         return;
       }
       downloadBlob(data.filename, data.markdown, 'text/markdown;charset=utf-8');
@@ -539,7 +529,7 @@ export function ChatDrawer({
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { code?: string };
-        setError(ERROR_TEXT[data.code ?? ''] ?? '导出全部会话失败，请稍后再试');
+        setError(errorText(data.code, '导出全部会话没成功，稍后再试一次。'));
         return;
       }
       const data = (await res.json()) as {
@@ -548,7 +538,7 @@ export function ChatDrawer({
         files?: unknown[];
       };
       if (!data.generatedAt || !Array.isArray(data.files)) {
-        setError('导出全部会话失败，请稍后再试');
+        setError('导出全部会话没成功，稍后再试一次。');
         return;
       }
       const stamp = data.generatedAt.replace(/[:.]/g, '-');
@@ -629,7 +619,7 @@ export function ChatDrawer({
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { code?: string };
-        setError(ERROR_TEXT[data.code ?? ''] ?? '提交确认失败，请稍后再试');
+        setError(errorText(data.code, '提交确认没成功，稍后再试一次。'));
         resetSubmitting();
       }
     } catch {
@@ -681,7 +671,7 @@ export function ChatDrawer({
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { code?: string };
-        setError(ERROR_TEXT[data.code ?? ''] ?? '发送失败，请稍后再试');
+        setError(errorText(data.code, '发送没成功，稍后再试一次。'));
         if (data.code === 'MODEL_NOT_CONFIGURED') {
           setHasModelConfig(false);
         }
@@ -755,7 +745,7 @@ export function ChatDrawer({
         } else if (event === 'error') {
           gotError = true;
           const code = typeof data.code === 'string' ? data.code : '';
-          setError(ERROR_TEXT[code] ?? (typeof data.message === 'string' ? data.message : '生成失败，请稍后再试'));
+          setError(errorText(code, typeof data.message === 'string' ? data.message : '生成没成功，稍后再试一次。'));
         }
       });
 
@@ -772,7 +762,7 @@ export function ChatDrawer({
       if (name === 'AbortError') {
         await syncAfterAbort(conversationId, accumulated);
       } else {
-        setError('网络错误，请稍后再试');
+        setError(NETWORK_ERROR_TEXT);
         await sleep(150);
         await loadDetail(conversationId);
       }
@@ -814,7 +804,6 @@ export function ChatDrawer({
       >
         <header className="drawer-head">
           <div className="drawer-head-title">
-            <p className="overline">OmniLife AI</p>
             <h2 id="chat-drawer-title">对话中心</h2>
           </div>
           <button
@@ -829,9 +818,18 @@ export function ChatDrawer({
         </header>
 
         <div className="chat-shell">
-          <aside className="chat-side" aria-label="会话列表">
+          <aside className={`chat-side${sideOpen ? ' is-open' : ''}`} aria-label="会话列表">
             <div className="chat-side-head">
-              <span className="chat-side-title">CONVERSATIONS</span>
+              <span className="chat-side-title">会话</span>
+              <button
+                type="button"
+                className="chat-side-toggle"
+                aria-expanded={sideOpen}
+                aria-controls="chat-side-body"
+                onClick={() => setSideOpen((open) => !open)}
+              >
+                {sideOpen ? '收起会话列表' : `会话列表（${conversations.length}）`}
+              </button>
               <span className="chat-side-actions">
                 <button
                   type="button"
@@ -851,10 +849,11 @@ export function ChatDrawer({
                 </button>
               </span>
             </div>
-            {conversations.length === 0 ? (
-              <p className="chat-side-empty">{loadingList ? '正在加载会话…' : '还没有会话。'}</p>
-            ) : (
-              <ul className="conv-list">
+            <div id="chat-side-body" className="chat-side-body">
+              {conversations.length === 0 ? (
+                <p className="chat-side-empty">{loadingList ? '正在加载会话…' : '还没有会话。'}</p>
+              ) : (
+                <ul className="conv-list">
                 {conversations.map((conversation) => (
                   <li
                     key={conversation.id}
@@ -927,7 +926,8 @@ export function ChatDrawer({
                   </li>
                 ))}
               </ul>
-            )}
+              )}
+            </div>
           </aside>
 
           <section className="chat-main" aria-label="对话">

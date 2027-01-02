@@ -1,6 +1,6 @@
 # REQ-20270102-ui-ia-copy 界面信息架构收敛与错误文案收口（P1）
 
-状态：draft
+状态：in-dev
 类型：REQ
 日期：2027-01-02
 流程级别：A 简版（仅 Web 界面结构、样式与用户文案；不改 API 契约、数据模型、环境变量与错误码）
@@ -47,8 +47,8 @@
 
 ## 实现与测试位置
 
-- 代码：待回填
-- 测试：待回填
+- 代码：`apps/web/src/app/HomeView.tsx`（3 张行动卡 + `.home-meta` 摘要条，移除 02/03 卡与 `.chat-fab`）、`apps/web/src/app/chat/ChatDrawer.tsx`（去 overline、侧栏「会话」、窄屏 `.chat-side-toggle` 折叠开关、`messages.ts` 错误文案）、`apps/web/src/app/memory/MemoryDrawer.tsx` / `manage/ManageDrawer.tsx` / `inbox/InboxDrawer.tsx`（去 overline；收件箱「筛选」折叠区与已应用数量）、`apps/web/src/app/manage/AgentsPanel.tsx`（去 slug / 排序 / 人格字数）、`apps/web/src/app/manage/ScheduledTasksPanel.tsx`（去 `cron ·` 前缀，说明改示例优先）、`apps/web/src/app/login/LoginForm.tsx`（统一文案与 `Retry-After` 换算）、`apps/web/src/lib/messages.ts`（新增统一错误文案）、`apps/web/src/app/globals.css`（抽屉宽 860 / 侧栏 280、`.chat-side-*`、`.inbox-adv-filters` / `.inbox-filter-toggle`、`.home-meta`）
+- 测试：`apps/web/test/messages.test.ts`（新增 6 用例）、`apps/web/test/e2e.mjs`（首页入口、`/chat` 侧栏标题、`/memory` 无 `.chat-fab`）、`apps/web/test/browser-e2e.mjs`（顶栏入口替代 `.chat-fab`、收件箱筛选展开与数量、窄屏会话列表折叠与首条消息位置）
 - 文档更新：待回填
 
 ## 审查记录

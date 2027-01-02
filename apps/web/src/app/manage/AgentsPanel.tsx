@@ -376,11 +376,6 @@ export function AgentsPanel({ onAgentsRefresh, onOpenPolicy }: AgentsPanelProps)
                   <div className="mem-meta">
                     {agent.isDefault ? <span className="mem-chip mem-chip--accent">默认助手</span> : null}
                     <span className="mem-chip">{agent.enabled ? '启用' : '已停用'}</span>
-                    <span>slug · {agent.slug}</span>
-                    <span>排序 {agent.sortOrder}</span>
-                    <span>
-                      人格 {agent.identityLength}/{agent.soulLength}/{agent.rulesLength} 字
-                    </span>
                     <span>更新于 {formatDateTime(agent.updatedAt)}</span>
                   </div>
                 </div>

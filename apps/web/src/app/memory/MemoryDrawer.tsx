@@ -118,7 +118,6 @@ export function MemoryDrawer({ agents, onClose }: MemoryDrawerProps) {
       >
         <header className="drawer-head">
           <div className="drawer-head-title">
-            <p className="overline">OmniLife AI</p>
             <h2 id="memory-drawer-title">记忆管理</h2>
             <p className="memory-subtitle">条目、文档、日记、知识库、用户画像与导入导出，都在这里安静地收着。</p>
           </div>

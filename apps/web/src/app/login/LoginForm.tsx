@@ -2,12 +2,7 @@
 
 import { useState } from 'react';
 
-const ERROR_TEXT: Record<string, string> = {
-  INVALID_CREDENTIALS: '用户名或密码错误',
-  TOO_MANY_ATTEMPTS: '登录尝试过于频繁，请稍后再试',
-  VALIDATION_ERROR: '请输入用户名和密码',
-  FORBIDDEN_ORIGIN: '请求来源不被允许',
-};
+import { LOGIN_ERROR_TEXT, NETWORK_ERROR_TEXT, tooManyAttemptsText } from '@/lib/messages';
 
 export function LoginForm({ target }: { target: string }) {
   const [username, setUsername] = useState('');
@@ -32,9 +27,14 @@ export function LoginForm({ target }: { target: string }) {
         return;
       }
       const data = (await res.json().catch(() => ({}))) as { code?: string };
-      setError(ERROR_TEXT[data.code ?? ''] ?? '登录失败，请稍后再试');
+      if (data.code === 'TOO_MANY_ATTEMPTS') {
+        const retryAfter = Number(res.headers.get('Retry-After'));
+        setError(tooManyAttemptsText(Number.isFinite(retryAfter) ? retryAfter : null));
+      } else {
+        setError(LOGIN_ERROR_TEXT[data.code ?? ''] ?? '这次登录没成功，稍后再试一次。');
+      }
     } catch {
-      setError('网络错误，请稍后再试');
+      setError(NETWORK_ERROR_TEXT);
     } finally {
       setSubmitting(false);
     }
