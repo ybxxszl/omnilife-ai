@@ -1,6 +1,6 @@
 # BUG-20270102-ci-browser-e2e-inbox-race CI 浏览器端到端用例在收件箱筛选步骤超时
 
-状态：reviewed
+状态：done
 类型：BUG
 日期：2027-01-02
 流程级别：B 级（预期明确的缺陷：浏览器 E2E 用例竞态导致 CI 全量门禁 `browser-e2e` 阶段失败，不改产品逻辑）
@@ -49,5 +49,5 @@
 - 定向实测：
   - 修复前慢速复现：临时副本注入 400ms 延迟 → `Error: 等待页面条件超时：时间范围无匹配空态`，快照 `.../inbox | fab=true | drawer=false | ready=complete`，与 CI 报错一致。
   - 修复后：慢速副本（400ms 延迟）1 次通过；正常时序连续 2 次通过（83s、108s）。期间未加 `settle` 前正常时序曾在 `收件箱搜索无结果空态` 偶发超时 1 次，加入 `settle` 后未再复现。
-- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：快速门禁 8 阶段 PASS `gate-20270102T120154704Z.json`（`check-pitfalls` 24 条、`check-doc-policy` 34 文件 0 命中、`check-doc-links` 73 文件 0 失效、`check-md-approval`、`check-req-trace` 33 个 done 批次均 PASS）；全量门禁未运行，推送后由 `.github/workflows/ci.yml` 执行。
-- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `69bfa8a`；骨架 `785edb0`；用例修复、台账与记录回填提交信息含 `BUG-20270102-ci-browser-e2e-inbox-race`。
+- 门禁运行记录（`.ai-eng/reports/` 文件名或摘要）：快速门禁 8 阶段 PASS `gate-20270102T120426017Z.json`（此前 `gate-20270102T120154704Z.json`、`gate-20270102T120319426Z.json` 同为 8 阶段 PASS；`check-pitfalls` 24 条、`check-doc-policy` 34 文件 0 命中、`check-doc-links` 73 文件 0 失效、`check-md-approval`、`check-req-trace` 33 个 done 批次均 PASS）；全量门禁未运行，推送后由 `.github/workflows/ci.yml` 执行。
+- 提交（SHA 或短哈希；提交信息含编号时也可留空）：预登记 `69bfa8a`；骨架 `785edb0`；用例修复、台账与记录回填 `55d7326`；置 done 与索引回填提交信息含 `BUG-20270102-ci-browser-e2e-inbox-race`。
