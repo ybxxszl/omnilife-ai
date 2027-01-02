@@ -459,6 +459,8 @@ input {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 0 0 auto;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 600;
 }
@@ -486,9 +488,30 @@ input {
   border-bottom: 1px solid var(--line-strong);
   border-radius: 0;
   font-size: 12.5px;
+  white-space: nowrap;
   color: var(--ink-2);
   cursor: pointer;
   transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+
+/* 窄屏：品牌独占一行，导航与退出另起一行；导航项不折行，极窄屏横向滚动兜底 */
+@media (max-width: 640px) {
+  .home-nav {
+    flex-wrap: wrap;
+    row-gap: 10px;
+    padding-block: 12px;
+  }
+
+  .home-nav .right {
+    width: 100%;
+    gap: 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .home-nav .right::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 .logout:hover:not(:disabled) {
@@ -838,12 +861,19 @@ input {
    App shell（对话中心 / 模型配置）— 夜读
    ========================================================================== */
 
+/* 统一链接与按钮两种元素的导航项外观：重置按钮默认底色、边框与字体（按钮触发抽屉时也保持文字链接样式） */
 .nav-link {
   padding: 2px 0;
+  appearance: none;
+  background: none;
+  border: 0;
   border-bottom: 1px solid transparent;
+  font-family: inherit;
   font-size: 13px;
   color: var(--ink-2);
   text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
   transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
 }
 
