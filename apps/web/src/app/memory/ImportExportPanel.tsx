@@ -1,6 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import { importMemoryConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import { errorMessage, memoryRequest } from '@/lib/memory-client';
@@ -35,6 +37,7 @@ function triggerDownload(filename: string, content: string, type: string): void 
 
 export function ImportExportPanel() {
   const [sourceDir, setSourceDir] = useState('');
+  const confirm = useConfirm();
   const [overwrite, setOverwrite] = useState(false);
   const [report, setReport] = useState<ImportReport | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
@@ -54,12 +57,7 @@ export function ImportExportPanel() {
       return;
     }
     if (!dryRun) {
-      const confirmed = window.confirm(
-        overwrite
-          ? `确定从 ${dir} 导入并覆盖更新吗？\n已存在的记忆文档分段和知识页会按源文件覆盖更新，源文件变短时多余的旧分段会被删除；每日日记仍只增不改。`
-          : `确定从 ${dir} 导入吗？\n已存在的记忆文档、日记和知识页会跳过，不会覆盖你手动改过的内容。`,
-      );
-      if (!confirmed) return;
+      if (!(await confirm(importMemoryConfirm(dir, overwrite)))) return;
     }
     setImporting(true);
     setImportError(null);

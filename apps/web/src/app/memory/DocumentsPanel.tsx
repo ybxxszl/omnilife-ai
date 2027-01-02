@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { deleteMemoryDocumentConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import type { AgentSummary } from '@/lib/server-api';
@@ -30,6 +32,7 @@ function defaultAgentId(agents: AgentSummary[]): string {
 
 export function DocumentsPanel({ agents }: DocumentsPanelProps) {
   const [documents, setDocuments] = useState<MemoryDocumentItem[]>([]);
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -131,7 +134,7 @@ export function DocumentsPanel({ agents }: DocumentsPanelProps) {
   }
 
   async function deleteDocument(document: MemoryDocumentItem): Promise<void> {
-    if (!window.confirm(`确定删除记忆文档「${document.title}」吗？删了就找不回来了。`)) return;
+    if (!(await confirm(deleteMemoryDocumentConfirm(document.title)))) return;
     setError(null);
     try {
       await memoryRequest(`/api/memory/documents/${encodeURIComponent(document.id)}`, { method: 'DELETE' });

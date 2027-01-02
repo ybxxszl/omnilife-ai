@@ -4,9 +4,17 @@ import { test } from 'node:test';
 import {
   ERROR_TEXT,
   GENERIC_ERROR_TEXT,
+  HELP_DOC_URL,
   LOGIN_ERROR_TEXT,
+  MEMORY_ERROR_TEXT,
+  MODEL_GUIDE_PRIVACY,
+  MODEL_GUIDE_STEPS,
+  MODEL_GUIDE_TITLE,
   MODEL_UNCONFIGURED_HINT,
   NETWORK_ERROR_TEXT,
+  SERVICE_DOWN_TEXT,
+  SERVICE_UNAVAILABLE_TEXT,
+  UNKNOWN_ACTION_ERROR_TEXT,
   errorText,
   tooManyAttemptsText,
 } from '../src/lib/messages';
@@ -55,4 +63,32 @@ test('tooManyAttemptsText 按 Retry-After 秒数换算分钟并向上取整', ()
 test('网络与兜底文案不含空泛的孤立「请稍后再试」', () => {
   assert.equal(NETWORK_ERROR_TEXT, '网络连不上，稍后再试一次。');
   assert.equal(GENERIC_ERROR_TEXT, '这次操作没成功，稍后再试一次。');
+});
+
+test('记忆与平台管理错误映射由 messages.ts 单一提供（D-075）', () => {
+  assert.equal(MEMORY_ERROR_TEXT.VALIDATION_ERROR, '这些内容没填对：检查一下必填项和长度限制，再试一次。');
+  assert.equal(MEMORY_ERROR_TEXT.NOT_FOUND, '这条内容找不到了，可能已经被删掉了。');
+  assert.equal(MEMORY_ERROR_TEXT.UNAUTHENTICATED, ERROR_TEXT.UNAUTHENTICATED);
+  assert.equal(MEMORY_ERROR_TEXT.FORBIDDEN_ORIGIN, ERROR_TEXT.FORBIDDEN_ORIGIN);
+  assert.equal(MEMORY_ERROR_TEXT.UPSTREAM_ERROR, '外部服务调用失败：检查一下服务地址和网络，或者稍后再试。');
+  assert.equal(UNKNOWN_ACTION_ERROR_TEXT, GENERIC_ERROR_TEXT);
+  assert.equal(NETWORK_ERROR_TEXT, '网络连不上，稍后再试一次。');
+});
+
+test('服务不可用文案区分局部提示与整页故障页（D-035 文案层）', () => {
+  assert.equal(SERVICE_UNAVAILABLE_TEXT, '服务暂时不可用，你的登录还在。稍等几秒再试一次。');
+  assert.equal(SERVICE_DOWN_TEXT, '后端暂时没响应，你的登录还在。稍等几秒再试一次。');
+  assert.equal(SERVICE_DOWN_TEXT.includes('无需重新登录'), false);
+});
+
+test('模型未配置引导卡片（D-075）：标题口语、步骤给三项配置与重启、附帮助链接与数据流向说明', () => {
+  assert.equal(MODEL_GUIDE_TITLE, '模型服务还没接上');
+  assert.equal(MODEL_GUIDE_STEPS.length, 2);
+  assert.ok(MODEL_GUIDE_STEPS[0].includes('MODEL_BASE_URL'));
+  assert.ok(MODEL_GUIDE_STEPS[0].includes('MODEL_API_KEY'));
+  assert.ok(MODEL_GUIDE_STEPS[0].includes('MODEL_NAME'));
+  assert.ok(MODEL_GUIDE_STEPS[0].includes('apps/api/.env'));
+  assert.ok(MODEL_GUIDE_STEPS[1].includes('重启 API'));
+  assert.ok(HELP_DOC_URL.endsWith('/HELP.md'));
+  assert.ok(MODEL_GUIDE_PRIVACY.includes('发给模型服务'));
 });

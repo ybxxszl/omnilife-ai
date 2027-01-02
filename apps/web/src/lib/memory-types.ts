@@ -211,14 +211,10 @@ export function agentLabel(agents: { id: string; name: string; emoji?: string }[
   return agent.emoji ? `${agent.emoji} ${agent.name}` : agent.name;
 }
 
-export const MEMORY_ERROR_TEXT: Record<string, string> = {
-  VALIDATION_ERROR: '这些内容没填对：检查一下必填项和长度限制，再试一次。',
-  NOT_FOUND: '这条内容找不到了，可能已经被删掉了。',
-  UNAUTHENTICATED: '登录已失效，请重新登录。',
-  FORBIDDEN_ORIGIN: '页面来源校验没通过，刷新页面再试一次。',
-  UPSTREAM_ERROR: '外部服务调用失败：检查一下服务地址和网络，或者稍后再试。',
-};
-
-export const SERVICE_UNAVAILABLE_TEXT = '服务暂时不可用，你的登录还在。稍等几秒再试一次。';
-export const NETWORK_ERROR_TEXT = '网络连不上，稍后再试一次。';
-export const UNKNOWN_ACTION_ERROR_TEXT = '这次操作没成功，稍后再试一次。';
+// 错误文案统一由 messages.ts 提供（D-075）；此处保留再导出，兼容既有导入路径
+export {
+  MEMORY_ERROR_TEXT,
+  NETWORK_ERROR_TEXT,
+  SERVICE_UNAVAILABLE_TEXT,
+  UNKNOWN_ACTION_ERROR_TEXT,
+} from './messages';

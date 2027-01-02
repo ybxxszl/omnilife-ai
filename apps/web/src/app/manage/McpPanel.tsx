@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { deleteMcpServerConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import { errorMessage, memoryRequest } from '@/lib/memory-client';
@@ -55,6 +57,7 @@ export interface McpPanelProps {
 
 export function McpPanel({ mcpEnabled }: McpPanelProps) {
   const [servers, setServers] = useState<McpServerItem[]>([]);
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -163,7 +166,7 @@ export function McpPanel({ mcpEnabled }: McpPanelProps) {
   }
 
   async function deleteServer(server: McpServerItem): Promise<void> {
-    if (!window.confirm(`删除 MCP 服务「${server.name}」吗？删了就找不回来了，它的外部工具也会从助手授权里消失。`)) return;
+    if (!(await confirm(deleteMcpServerConfirm(server.name)))) return;
     setError(null);
     setNotice(null);
     try {

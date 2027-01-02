@@ -403,6 +403,7 @@ class Cdp {
     this.nextId = 1;
     this.pending = new Map();
     this.dialogAccept = false;
+    this.nativeDialogs = [];
     this.pageErrors = [];
     socket.addEventListener('message', (event) => {
       const message = JSON.parse(event.data);
@@ -418,8 +419,10 @@ class Cdp {
       if (message.method === 'Runtime.exceptionThrown') {
         this.pageErrors.push(message.params?.exceptionDetails?.exception?.description ?? message.params?.exceptionDetails?.text ?? 'unknown');
       }
-      if (message.method === 'Page.javascriptDialogOpening' && this.dialogAccept) {
-        void this.send('Page.handleJavaScriptDialog', { accept: true });
+      if (message.method === 'Page.javascriptDialogOpening') {
+        // 界面已统一走自定义确认对话框（D-075）；原生对话框出现即记录并在用例末尾断言为 0
+        this.nativeDialogs.push(message.params?.message ?? '');
+        void this.send('Page.handleJavaScriptDialog', { accept: this.dialogAccept });
       }
     });
   }
@@ -530,6 +533,51 @@ class Cdp {
   close() {
     this.socket.close();
   }
+}
+
+/** 等待自定义确认对话框出现并点击主按钮；可断言标题/正文/按钮文案与危险主按钮配色。 */
+async function acceptConfirm(cdp, expected = {}) {
+  await cdp.waitFor('!!document.querySelector(".confirm-dialog")', 10_000, '确认对话框出现');
+  const info = await cdp.evaluate(`(() => {
+    const dialog = document.querySelector('.confirm-dialog');
+    const accept = dialog.querySelector('.confirm-accept');
+    const cancel = dialog.querySelector('.confirm-cancel');
+    const style = getComputedStyle(accept);
+    return {
+      role: dialog.getAttribute('role'),
+      modal: dialog.getAttribute('aria-modal'),
+      title: dialog.querySelector('.confirm-title')?.textContent ?? '',
+      body: dialog.querySelector('.confirm-body')?.textContent ?? '',
+      accept: accept?.textContent ?? '',
+      cancel: cancel?.textContent ?? '',
+      acceptBg: style.backgroundColor,
+      acceptColor: style.color,
+      focusedCancel: document.activeElement === cancel,
+    };
+  })()`);
+  assert.equal(info.role, 'alertdialog', '确认框应为 alertdialog');
+  assert.equal(info.modal, 'true', '确认框应 aria-modal');
+  assert.equal(info.cancel, '取消', '确认框取消按钮文案');
+  if (expected.title !== undefined) assert.equal(info.title, expected.title, '确认框标题');
+  if (expected.titleIncludes !== undefined) {
+    assert.ok(info.title.includes(expected.titleIncludes), `确认框标题应包含「${expected.titleIncludes}」，实际「${info.title}」`);
+  }
+  if (expected.body !== undefined) assert.equal(info.body, expected.body, '确认框正文');
+  if (expected.bodyIncludes !== undefined) {
+    assert.ok(info.body.includes(expected.bodyIncludes), `确认框正文应包含「${expected.bodyIncludes}」，实际「${info.body}」`);
+  }
+  if (expected.accept !== undefined) assert.equal(info.accept, expected.accept, '确认框主按钮文案');
+  if (expected.danger === true) {
+    assert.equal(info.acceptBg, 'rgb(255, 155, 164)', '危险主按钮应为实底 --danger');
+    assert.equal(info.acceptColor, 'rgb(24, 10, 13)', '危险主按钮文字应为 --on-danger');
+  }
+  if (expected.danger === false) {
+    assert.notEqual(info.acceptBg, 'rgb(255, 155, 164)', '非危险确认主按钮不用实底危险色');
+  }
+  assert.equal(info.focusedCancel, true, '确认框初始焦点应在「取消」');
+  await cdp.click('.confirm-dialog .confirm-accept');
+  await cdp.waitFor('!document.querySelector(".confirm-dialog")', 10_000, '确认对话框关闭');
+  return info;
 }
 
 async function startChrome(chromePath) {
@@ -710,6 +758,26 @@ async function main() {
   assert.deepEqual(shapes, ['', '浏览器', '浏览器流式', '浏览器流式渲染完成'], 'SSE 应逐段增量渲染，不得一次性呈现');
   assert.equal(samples.at(-1).text.includes('浏览器流式渲染完成'), true, '流式回复应完整渲染');
   assert.equal(await cdp.evaluate('document.querySelector(".chat-input").value'), '', '发送后输入框应清空');
+  // 播报语义（F-14）：消息区 role=log 只播报新增消息；角色列视觉 emoji 隐藏、读屏有「你 / 助手 · 名称」
+  assert.equal(await cdp.evaluate('document.querySelector(".chat-messages").getAttribute("role")'), 'log', '消息区应为 role=log');
+  assert.equal(await cdp.evaluate('document.querySelector(".chat-messages").getAttribute("aria-live")'), 'polite');
+  assert.equal(
+    await cdp.evaluate('document.querySelector(".chat-messages").getAttribute("aria-relevant")'),
+    'additions',
+    '消息区只播报新增消息',
+  );
+  assert.equal(
+    await cdp.evaluate('document.querySelector(".msg--user .msg-role .sr-only")?.textContent'),
+    '你',
+    '用户消息应提供读屏角色文案',
+  );
+  const assistantSr = await cdp.evaluate('document.querySelector(".msg--assistant .msg-role .sr-only")?.textContent ?? ""');
+  assert.ok(assistantSr.startsWith('助手'), `助手消息读屏角色应含「助手」，实际：${assistantSr}`);
+  assert.equal(
+    await cdp.evaluate('document.querySelector(".msg--assistant .msg-role [aria-hidden]")?.getAttribute("aria-hidden")'),
+    'true',
+    '角色列视觉 emoji 应 aria-hidden',
+  );
 
   // 6. 停止生成：慢速长流中点击停止，服务端保留已生成部分
   await cdp.click('.chat-input');
@@ -749,11 +817,52 @@ async function main() {
     '抽屉标题应同步新名称',
   );
 
-  // 8. 删除会话：真实浏览器确认对话框，删除后列表为空
-  cdp.dialogAccept = true;
+  // 8. 删除会话：自定义确认对话框（F-03），Esc 只关确认框不关抽屉，取消归还焦点；确认后列表为空
   await cdp.click('.conv-item .icon-btn--danger');
+  await cdp.waitFor('!!document.querySelector(".confirm-dialog")', 10_000, '删除会话确认框');
+  const confirmInfo = await cdp.evaluate(`(() => {
+    const dialog = document.querySelector('.confirm-dialog');
+    const accept = dialog.querySelector('.confirm-accept');
+    const cancel = dialog.querySelector('.confirm-cancel');
+    const style = getComputedStyle(accept);
+    return {
+      role: dialog.getAttribute('role'),
+      modal: dialog.getAttribute('aria-modal'),
+      labelledby: dialog.getAttribute('aria-labelledby'),
+      title: dialog.querySelector('.confirm-title')?.textContent ?? '',
+      body: dialog.querySelector('.confirm-body')?.textContent ?? '',
+      cancel: cancel?.textContent ?? '',
+      accept: accept?.textContent ?? '',
+      acceptBg: style.backgroundColor,
+      acceptColor: style.color,
+      focusedCancel: document.activeElement === cancel,
+    };
+  })()`);
+  assert.equal(confirmInfo.role, 'alertdialog', '确认框应为 alertdialog');
+  assert.equal(confirmInfo.modal, 'true', '确认框应 aria-modal');
+  assert.equal(confirmInfo.labelledby, 'confirm-dialog-title');
+  assert.equal(confirmInfo.title, '删除这个会话？');
+  assert.equal(confirmInfo.body, '聊天记录会一起删掉，删了就找不回来。');
+  assert.equal(confirmInfo.cancel, '取消');
+  assert.equal(confirmInfo.accept, '删除会话');
+  assert.equal(confirmInfo.acceptBg, 'rgb(255, 155, 164)', '危险主按钮应为实底 --danger');
+  assert.equal(confirmInfo.acceptColor, 'rgb(24, 10, 13)', '危险主按钮文字应为 --on-danger');
+  assert.equal(confirmInfo.focusedCancel, true, '初始焦点应在「取消」');
+  await cdp.pressKey('Escape');
+  await cdp.waitFor('!document.querySelector(".confirm-dialog")', 10_000, 'Esc 关闭确认框');
+  assert.equal(
+    await cdp.evaluate('!!document.querySelector("#chat-drawer") && document.querySelectorAll(".conv-item").length === 1'),
+    true,
+    'Esc 取消后会话仍在且对话抽屉未关闭',
+  );
+  assert.equal(
+    await cdp.evaluate('document.activeElement?.classList.contains("icon-btn--danger")'),
+    true,
+    '取消后焦点应归还删除按钮',
+  );
+  await cdp.click('.conv-item .icon-btn--danger');
+  await acceptConfirm(cdp, { title: '删除这个会话？', accept: '删除会话', danger: true });
   await cdp.waitFor('!document.querySelector(".conv-item")', 10_000, '会话删除');
-  cdp.dialogAccept = false;
   assert.equal(await cdp.evaluate('document.body.innerText.includes("还没有会话")'), true, '空列表应给出提示');
 
   // 8.5 助手选择器：7 个助手、默认选中 main；点击其他助手新建会话并切换人格上下文
@@ -1127,6 +1236,15 @@ async function main() {
     10_000,
     '记忆条目加载',
   );
+  // 字号令牌（F-12）：中文表单标签 sans 12px 无字距，列表元信息下限 11px
+  const memFieldStyle = await cdp.evaluate(`(() => {
+    const span = document.querySelector('.mem-field > span');
+    const style = getComputedStyle(span);
+    return { size: style.fontSize, family: style.fontFamily, spacing: style.letterSpacing };
+  })()`);
+  assert.equal(memFieldStyle.size, '12px', '中文表单标签应为 12px');
+  assert.ok(!memFieldStyle.family.includes('monospace'), `中文表单标签应为 sans，实际：${memFieldStyle.family}`);
+  assert.ok(['0px', 'normal'].includes(memFieldStyle.spacing), `中文表单标签应去字距，实际：${memFieldStyle.spacing}`);
   // 新建并删除记忆条目（确认框）
   await cdp.click('.mem-toolbar .btn:not(.btn--ghost)');
   await cdp.waitFor('!!document.querySelector(".mem-form textarea")', 10_000, '新建记忆表单');
@@ -1137,10 +1255,9 @@ async function main() {
     10_000,
     '新建记忆出现',
   );
-  cdp.dialogAccept = true;
   await cdp.click('.mem-item .icon-btn--danger');
+  await acceptConfirm(cdp, { title: '删除这条记忆？', body: '删了就找不回来了。', accept: '删除', danger: true });
   await cdp.waitFor('!document.querySelector(".mem-list")', 10_000, '删除记忆后空列表');
-  cdp.dialogAccept = false;
   // 知识库标签页：新建知识页
   await cdp.click('#memory-tab-knowledge');
   await cdp.waitFor(
@@ -1190,14 +1307,13 @@ async function main() {
     previewText.includes('记忆文档') && previewText.includes('创建 1 · 更新 0 · 删除 0 · 跳过 0'),
     `预览报告应显示将创建 1 篇记忆文档，实际：${previewText.slice(0, 200)}`,
   );
-  cdp.dialogAccept = true;
   await cdp.click('.mem-section .mem-filters .btn--ghost');
+  await acceptConfirm(cdp, { titleIncludes: '导入记忆？', bodyIncludes: '会跳过', accept: '导入', danger: false });
   await cdp.waitFor(
     'document.querySelector(".mem-report")?.innerText.includes("导入结果")',
     15_000,
     '导入执行结果',
   );
-  cdp.dialogAccept = false;
   const execText = await cdp.evaluate('document.querySelector(".mem-report").innerText');
   assert.ok(execText.includes('创建 1 · 更新 0 · 删除 0 · 跳过 0'), '执行后应创建 1 篇记忆文档');
   // 覆盖更新（D-062）：勾选覆盖、修改源文件后预览显示更新 1，执行后覆盖已有文档
@@ -1214,14 +1330,13 @@ async function main() {
     overwritePreview.includes('创建 0 · 更新 1 · 删除 0 · 跳过 0'),
     `覆盖预览摘要应显示更新 1，实际：${overwritePreview.slice(0, 200)}`,
   );
-  cdp.dialogAccept = true;
   await cdp.click('.mem-section .mem-filters .btn--ghost');
+  await acceptConfirm(cdp, { titleIncludes: '覆盖导入记忆？', bodyIncludes: '每日日记仍只增不改', accept: '覆盖导入', danger: true });
   await cdp.waitFor(
     'document.querySelector(".mem-report")?.innerText.includes("导入结果") && document.querySelector(".mem-report")?.innerText.includes("更新 1")',
     15_000,
     '覆盖导入执行',
   );
-  cdp.dialogAccept = false;
   await cdp.click('.mem-section .mem-section-head .btn');
   await cdp.waitFor(
     'document.querySelector(".mem-file-list")?.innerText.includes("workspace/MEMORY.md")',
@@ -1375,10 +1490,9 @@ async function main() {
   );
   await cdp.click('#manage-panel-skills .mem-form-actions .btn--ghost');
   await cdp.waitFor('!document.querySelector("#manage-panel-skills .mem-form")', 10_000, '收起技能表单');
-  cdp.dialogAccept = true;
   await cdp.click('button[aria-label="删除技能：浏览器技能"]');
+  await acceptConfirm(cdp, { title: '删除技能「浏览器技能」？', accept: '删除', danger: true });
   await cdp.waitFor('!document.querySelector(\'[data-skill-slug="browser-skill"]\')', 10_000, '删除技能');
-  cdp.dialogAccept = false;
 
   // MCP 服务：新建（含令牌，不回显）→ 探测工具 → 编辑清除令牌 → 删除
   await cdp.click('#manage-tab-mcp');
@@ -1430,10 +1544,9 @@ async function main() {
     10_000,
     '清除 MCP 令牌',
   );
-  cdp.dialogAccept = true;
   await cdp.click('button[aria-label="删除 MCP 服务：browsermcp"]');
+  await acceptConfirm(cdp, { title: '删除 MCP 服务「browsermcp」？', accept: '删除', danger: true });
   await cdp.waitFor('!document.querySelector(\'[data-mcp-name="browsermcp"]\')', 10_000, '删除 MCP 服务');
-  cdp.dialogAccept = false;
 
   // 停用测试助手（保留记录，不硬删），关闭抽屉并归还焦点
   await cdp.click('#manage-tab-agents');
@@ -1442,14 +1555,13 @@ async function main() {
     10_000,
     '回到助手标签页',
   );
-  cdp.dialogAccept = true;
   await cdp.click('button[aria-label="停用助手：浏览器助手"]');
+  await acceptConfirm(cdp, { title: '停用「浏览器助手」？', bodyIncludes: '历史会话和记忆都会保留', accept: '停用', danger: false });
   await cdp.waitFor(
     'document.querySelector(\'[data-agent-slug="browser-helper"]\')?.innerText.includes("已停用")',
     10_000,
     '停用测试助手',
   );
-  cdp.dialogAccept = false;
   await cdp.pressKey('Escape');
   await cdp.waitFor('!document.querySelector("#manage-drawer")', 10_000, '关闭平台管理抽屉');
   assert.equal(
@@ -1597,14 +1709,13 @@ async function main() {
     10_000,
     '清空搜索恢复收件箱列表',
   );
-  cdp.dialogAccept = true;
   await cdp.click('#inbox-drawer button[aria-label="删除：定时任务：浏览器测试任务"]');
+  await acceptConfirm(cdp, { title: '删除这条收件箱内容？', body: '删了就找不回来了。', accept: '删除', danger: true });
   await cdp.waitFor(
     'document.querySelector("#inbox-drawer")?.innerText.includes("收件箱是空的。")',
     10_000,
     '删除收件箱条目后空态',
   );
-  cdp.dialogAccept = false;
   assert.equal(
     await cdp.evaluate('document.querySelector("#inbox-drawer")?.innerText.includes("已删除。")'),
     true,
@@ -1712,8 +1823,8 @@ async function main() {
     10_000,
     '勾选一条收件箱内容',
   );
-  cdp.dialogAccept = true;
   await cdp.click('#inbox-drawer .inbox-bulk-delete-btn');
+  await acceptConfirm(cdp, { title: '删除选中的 1 条收件箱内容？', accept: '删除', danger: true });
   await cdp.waitFor(
     'document.querySelector("#inbox-drawer")?.innerText.includes("已删除 1 条。")',
     10_000,
@@ -1724,15 +1835,14 @@ async function main() {
     10_000,
     '批量删除后剩一条',
   );
-  cdp.dialogAccept = false;
   await selectInboxFilter('all');
   await cdp.waitFor(
     'document.querySelectorAll("#inbox-drawer .inbox-item").length === 1',
     10_000,
     '切回全部任务仍剩一条',
   );
-  cdp.dialogAccept = true;
   await cdp.click('#inbox-drawer .inbox-clear-all-btn');
+  await acceptConfirm(cdp, { title: '清空收件箱？', body: '所有内容删了就找不回来了。', accept: '清空收件箱', danger: true });
   await cdp.waitFor(
     'document.querySelector("#inbox-drawer")?.innerText.includes("收件箱是空的。")',
     10_000,
@@ -1743,7 +1853,6 @@ async function main() {
     10_000,
     '清空收件箱提示',
   );
-  cdp.dialogAccept = false;
   assert.equal(
     await cdp.evaluate('document.querySelector("#inbox-drawer .inbox-clear-all-btn")?.disabled'),
     true,
@@ -1941,9 +2050,12 @@ async function main() {
   await cdp.waitFor('document.body.innerText.includes("服务暂时不可用")', 20_000, '后端故障页面');
   const outageText = await cdp.evaluate('document.body.innerText');
   assert.ok(outageText.includes('服务暂时不可用'), `API 故障应显示服务不可用，实际：${outageText.slice(0, 200)}`);
-  assert.equal(outageText.includes('无需重新登录'), true, '故障提示应说明不是登录失效');
+  assert.equal(outageText.includes('你的登录还在'), true, '故障提示应说明登录状态仍在');
+  assert.equal(outageText.includes('无需重新登录'), false, '故障提示不再用解释性表达');
+  assert.ok(outageText.includes('后端暂时没响应'), `故障提示应为错误矩阵目标文案，实际：${outageText.slice(0, 120)}`);
   assert.equal(await cdp.evaluate('location.pathname'), '/', 'API 故障不应重定向到登录页');
 
+  assert.equal(cdp.nativeDialogs.length, 0, `全程不应触发浏览器原生对话框，实际：${JSON.stringify(cdp.nativeDialogs)}`);
   const apiOutput = apiService.getOutput();
   const webOutput = webService.getOutput();
   assert.equal(apiOutput.includes(ADMIN_PASSWORD), false, 'API 日志不得包含管理员密码');

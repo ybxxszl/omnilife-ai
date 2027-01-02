@@ -706,6 +706,10 @@ async function main() {
   assert.ok(detailHtml.includes('你好，E2E 对话'));
   assert.ok(detailHtml.includes('流式回复'));
   assert.ok(detailHtml.includes('chat-agent-tag') && detailHtml.includes('豆沙包'), '会话头部应展示所属助手');
+  assert.ok(detailHtml.includes('role="log"'), '消息区应为 role=log（只播报新增消息）');
+  assert.ok(detailHtml.includes('aria-relevant="additions"'), '消息区应设置 aria-relevant="additions"');
+  assert.ok(detailHtml.includes('class="sr-only"'), '消息角色应提供读屏文案');
+  assert.ok(detailHtml.includes('助手 · 豆沙包'), '助手消息读屏文案应含助手名称');
   assert.ok(detailHtml.includes('agent-chip') && detailHtml.includes('代码助手'), '抽屉应渲染助手选择器');
   assert.equal(detailHtml.includes('OPENAI-COMPATIBLE'), false, '界面不再展示技术标签');
   assert.equal(detailHtml.includes('href="/model"'), false);
@@ -2113,9 +2117,19 @@ async function main() {
   });
   assert.equal(res.status, 200);
   const unconfiguredHtml = await res.text();
-  assert.ok(unconfiguredHtml.includes('模型服务尚未配置'), '未配置时应显示提示');
+  assert.ok(unconfiguredHtml.includes('model-guide'), '未配置时应显示引导卡片');
+  assert.ok(unconfiguredHtml.includes('模型服务还没接上'), '引导卡片应口语化告知模型服务未接上');
+  assert.ok(unconfiguredHtml.includes('模型服务尚未配置'), '引导卡片应保留标准词「模型服务尚未配置」');
   assert.ok(unconfiguredHtml.includes('按帮助文档配好三项配置并重启 API'), '未配置时应给出配置指引');
-  assert.equal(unconfiguredHtml.includes('MODEL_BASE_URL'), false, '提示不应直接暴露环境变量名');
+  assert.ok(
+    unconfiguredHtml.includes('MODEL_BASE_URL') &&
+      unconfiguredHtml.includes('MODEL_API_KEY') &&
+      unconfiguredHtml.includes('MODEL_NAME'),
+    '引导卡片应给出三项配置项（自托管者即部署者）',
+  );
+  assert.ok(unconfiguredHtml.includes('HELP.md'), '引导卡片应附帮助文档链接');
+  assert.ok(unconfiguredHtml.includes('发给模型服务'), '引导卡片应说明数据流向');
+  assert.equal(unconfiguredHtml.includes('class="notice chat-notice" role="status"'), false, '未配置提示不再是裸提示条');
   assert.match(unconfiguredHtml, /<textarea[^>]*disabled/, '未配置时输入框应禁用');
   assert.equal(unconfiguredHtml.includes(MODEL_API_KEY), false);
 

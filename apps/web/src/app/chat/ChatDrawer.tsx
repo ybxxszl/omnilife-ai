@@ -1,13 +1,26 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { deleteConversationConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 
 import {
   describeContextNotice,
   parseContextNotice,
   type ContextNotice,
 } from '@/lib/chat-context';
-import { ERROR_TEXT, MODEL_UNCONFIGURED_HINT, NETWORK_ERROR_TEXT, errorText } from '@/lib/messages';
+import {
+  ERROR_TEXT,
+  HELP_DOC_URL,
+  MODEL_GUIDE_PRIVACY,
+  MODEL_GUIDE_STEPS,
+  MODEL_GUIDE_TITLE,
+  MODEL_UNCONFIGURED_HINT,
+  NETWORK_ERROR_TEXT,
+  SERVICE_UNAVAILABLE_TEXT,
+  errorText,
+} from '@/lib/messages';
+import { useFocusTrap } from '@/lib/use-focus-trap';
 import type { AgentSummary, ChatMessage, ConversationSummary, HistoryToolCall } from '@/lib/server-api';
 import { SseParser } from '@omnilife/shared';
 
@@ -98,9 +111,6 @@ function toolPreview(argumentsText?: string): string {
   return text.length > TOOL_PREVIEW_MAX ? `${text.slice(0, TOOL_PREVIEW_MAX)}…` : text;
 }
 
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -166,6 +176,7 @@ export function ChatDrawer({
   onClose,
 }: ChatDrawerProps) {
   const [conversations, setConversations] = useState<ConversationSummary[]>(initialConversations);
+  const confirm = useConfirm();
   const [activeId, setActiveId] = useState<string | null>(initialActiveId);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
     () => initialConversations.find((item) => item.id === initialActiveId)?.agentId ?? null,
@@ -206,61 +217,22 @@ export function ChatDrawer({
     endRef.current?.scrollIntoView({ block: 'nearest' });
   }, [messages, streaming, toolCalls]);
 
-  // 打开期间：锁背景滚动、初始焦点移入关闭按钮、Esc 关闭、Tab 焦点圈闭（文档级监听，焦点落到抽屉外也拉回）；
-  // 卸载（关闭或导航离开）时中止在途生成并恢复滚动
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    closeBtnRef.current?.focus();
-    const focusesInside = (target: EventTarget | null): boolean => {
-      const root = dialogRef.current;
-      return Boolean(root && target instanceof Node && root.contains(target));
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        // 重命名输入框内的 Esc 只取消重命名（由输入框自身处理）；React 根也在 document 上，stopPropagation 拦不住同节点监听
-        if (event.target instanceof Element && event.target.closest('.conv-rename')) return;
-        event.preventDefault();
-        requestClose();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const root = dialogRef.current;
-      if (!root) return;
-      const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (element) => element.offsetParent !== null,
-      );
-      if (focusables.length === 0) {
-        event.preventDefault();
-        root.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !focusesInside(active)) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !focusesInside(active)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    const onFocusIn = (event: FocusEvent): void => {
-      if (focusesInside(event.target)) return;
-      closeBtnRef.current?.focus();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('focusin', onFocusIn);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('focusin', onFocusIn);
+  // 打开期间：锁背景滚动、初始焦点移入关闭按钮、Esc 关闭、Tab 焦点圈闭（焦点落到抽屉外也拉回）；
+  // 重命名输入框内的 Esc 只取消重命名（由输入框自身处理）
+  useFocusTrap(dialogRef, {
+    onEscape: requestClose,
+    initialFocusRef: closeBtnRef,
+    escapeIgnoreSelector: '.conv-rename',
+    lockScroll: true,
+  });
+
+  // 卸载（关闭或导航离开）时中止在途生成
+  useEffect(
+    () => () => {
       abortRef.current?.abort();
-    };
-  }, [requestClose]);
+    },
+    [],
+  );
 
   const loadDetail = useCallback(async (id: string): Promise<void> => {
     const seq = (detailSeqRef.current += 1);
@@ -278,7 +250,7 @@ export function ChatDrawer({
         setMessages([]);
         setContextNotice(null);
         // 详情失败不静默：404 提示会话已删除，其余按服务不可用提示（D-035）
-        setError(res.status === 404 ? ERROR_TEXT.NOT_FOUND : '服务暂时不可用，请稍后重试');
+        setError(res.status === 404 ? ERROR_TEXT.NOT_FOUND : SERVICE_UNAVAILABLE_TEXT);
         return;
       }
       const data = (await res.json()) as {
@@ -298,7 +270,7 @@ export function ChatDrawer({
         return sortConversations(next);
       });
     } catch {
-      setError('服务暂时不可用，请稍后重试');
+      setError(SERVICE_UNAVAILABLE_TEXT);
     }
   }, []);
 
@@ -330,7 +302,7 @@ export function ChatDrawer({
       } catch {
         if (!cancelled) {
           setLoadingList(false);
-          setListError('会话列表加载失败，请重试');
+          setListError('会话列表没加载出来，稍后再试一次。');
         }
       }
     })();
@@ -397,7 +369,7 @@ export function ChatDrawer({
       syncUrl(created.id);
       inputRef.current?.focus();
     } catch {
-      setError('网络错误，请稍后再试');
+      setError(NETWORK_ERROR_TEXT);
     }
   }
 
@@ -444,13 +416,13 @@ export function ChatDrawer({
       setRenamingId(null);
       setError(null);
     } catch {
-      setError('网络错误，请稍后再试');
+      setError(NETWORK_ERROR_TEXT);
     }
   }
 
   async function deleteConversation(id: string): Promise<void> {
     if (streaming) return;
-    if (!window.confirm('确定删除该会话及其全部消息？删除后不可恢复。')) return;
+    if (!(await confirm(deleteConversationConfirm()))) return;
     try {
       const res = await fetch(`/api/conversations/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -477,7 +449,7 @@ export function ChatDrawer({
         if (next) await loadDetail(next.id);
       }
     } catch {
-      setError('网络错误，请稍后再试');
+      setError(NETWORK_ERROR_TEXT);
     }
   }
 
@@ -508,7 +480,7 @@ export function ChatDrawer({
       downloadBlob(data.filename, data.markdown, 'text/markdown;charset=utf-8');
       setExportNotice(`已导出会话：${data.filename}`);
     } catch {
-      setError('网络错误，请稍后再试');
+      setError(NETWORK_ERROR_TEXT);
     } finally {
       setExporting(false);
     }
@@ -547,7 +519,7 @@ export function ChatDrawer({
         `已导出全部会话（${data.summary?.conversations ?? 0} 个会话，${data.summary?.messages ?? 0} 条消息）`,
       );
     } catch {
-      setError('网络错误，请稍后再试');
+      setError(NETWORK_ERROR_TEXT);
     } finally {
       setExporting(false);
     }
@@ -623,7 +595,7 @@ export function ChatDrawer({
         resetSubmitting();
       }
     } catch {
-      setError('网络错误，请稍后再试');
+      setError(NETWORK_ERROR_TEXT);
       resetSubmitting();
     }
   }
@@ -956,9 +928,21 @@ export function ChatDrawer({
               </div>
             ) : null}
             {configMissing ? (
-              <div className="notice chat-notice" role="status">
-                {MODEL_UNCONFIGURED_HINT}
-              </div>
+              <section className="model-guide chat-notice" aria-labelledby="model-guide-title">
+                <h2 id="model-guide-title" className="model-guide-title">
+                  {MODEL_GUIDE_TITLE}
+                </h2>
+                <p className="model-guide-lede">{MODEL_UNCONFIGURED_HINT}</p>
+                <ol className="model-guide-steps">
+                  {MODEL_GUIDE_STEPS.map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ol>
+                <a className="model-guide-link" href={HELP_DOC_URL} target="_blank" rel="noreferrer noopener">
+                  查看帮助文档（HELP.md）
+                </a>
+                <p className="model-guide-privacy">{MODEL_GUIDE_PRIVACY}</p>
+              </section>
             ) : null}
             {error ? (
               <div className="notice notice--error chat-notice" role="alert">
@@ -1012,7 +996,14 @@ export function ChatDrawer({
                   </span>
                 </header>
 
-                <div className="chat-messages" aria-live="polite">
+                <div
+                  className="chat-messages"
+                  role="log"
+                  aria-live="polite"
+                  aria-relevant="additions"
+                  aria-atomic="false"
+                  aria-label="对话消息"
+                >
                   {messages.length === 0 && !streaming ? (
                     <p className="chat-empty">发送第一条消息，开始对话。</p>
                   ) : null}
@@ -1022,7 +1013,10 @@ export function ChatDrawer({
                     return (
                       <article key={message.id} className={`msg msg--${message.role}`}>
                         <span className="msg-role">
-                          {message.role === 'user' ? '你' : activeAgent?.emoji ?? 'AI'}
+                          <span aria-hidden="true">{message.role === 'user' ? '你' : activeAgent?.emoji ?? 'AI'}</span>
+                          <span className="sr-only">
+                            {message.role === 'user' ? '你' : `助手${activeAgent ? ` · ${activeAgent.name}` : ''}`}
+                          </span>
                         </span>
                         <div className="msg-content">
                           <p className={`msg-body${isStreamingTail ? ' msg-cursor' : ''}`}>{message.content}</p>

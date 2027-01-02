@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { deleteKnowledgePageConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import { errorMessage, memoryRequest } from '@/lib/memory-client';
@@ -27,6 +29,7 @@ function emptyForm(): KnowledgeFormState {
 
 export function KnowledgePanel() {
   const [pages, setPages] = useState<KnowledgePageItem[]>([]);
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -153,7 +156,7 @@ export function KnowledgePanel() {
   }
 
   async function deletePage(page: KnowledgePageItem): Promise<void> {
-    if (!window.confirm(`确定删除知识页「${page.title}」吗？删了就找不回来了。`)) return;
+    if (!(await confirm(deleteKnowledgePageConfirm(page.title)))) return;
     setError(null);
     try {
       await memoryRequest(`/api/memory/knowledge-pages/${encodeURIComponent(page.id)}`, { method: 'DELETE' });

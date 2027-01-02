@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { disableAgentConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import { errorMessage, memoryRequest } from '@/lib/memory-client';
@@ -73,6 +75,7 @@ export interface AgentsPanelProps {
 
 export function AgentsPanel({ onAgentsRefresh, onOpenPolicy }: AgentsPanelProps) {
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -186,10 +189,7 @@ export function AgentsPanel({ onAgentsRefresh, onOpenPolicy }: AgentsPanelProps)
     if (agent.isDefault && agent.enabled) return;
     const next = !agent.enabled;
     if (!next) {
-      const confirmed = window.confirm(
-        `停用「${agent.name}」后，对话中心就不再出现它了；历史会话和记忆都会保留。确定停用吗？`,
-      );
-      if (!confirmed) return;
+      if (!(await confirm(disableAgentConfirm(agent.name)))) return;
     }
     setError(null);
     setNotice(null);

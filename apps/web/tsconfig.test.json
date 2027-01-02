@@ -11,5 +11,5 @@
     "rootDir": ".",
     "types": ["node"]
   },
-  "include": ["src/lib/redirect.ts", "src/lib/server-api.ts", "src/lib/chat-context.ts", "src/lib/messages.ts", "test/*.ts"]
+  "include": ["src/lib/redirect.ts", "src/lib/server-api.ts", "src/lib/chat-context.ts", "src/lib/messages.ts", "src/lib/confirm-texts.ts", "test/*.ts"]
 }

@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { deleteMemoryEntryConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import type { AgentSummary } from '@/lib/server-api';
@@ -36,6 +38,7 @@ function defaultAgentId(agents: AgentSummary[]): string {
 
 export function EntriesPanel({ agents }: EntriesPanelProps) {
   const [entries, setEntries] = useState<MemoryEntryItem[]>([]);
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -184,7 +187,7 @@ export function EntriesPanel({ agents }: EntriesPanelProps) {
   }
 
   async function deleteEntry(entry: MemoryEntryItem): Promise<void> {
-    if (!window.confirm('确定删除这条记忆吗？删了就找不回来了。')) return;
+    if (!(await confirm(deleteMemoryEntryConfirm()))) return;
     setError(null);
     try {
       await memoryRequest(`/api/memory/entries/${encodeURIComponent(entry.id)}`, { method: 'DELETE' });

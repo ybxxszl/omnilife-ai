@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { deleteScheduledTaskConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import { errorMessage, memoryRequest } from '@/lib/memory-client';
@@ -49,6 +51,7 @@ function emptyForm(agentId: string): TaskFormState {
 export function ScheduledTasksPanel() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tasks, setTasks] = useState<ScheduledTaskSummary[]>([]);
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -212,7 +215,7 @@ export function ScheduledTasksPanel() {
   }
 
   async function deleteTask(task: ScheduledTaskSummary): Promise<void> {
-    if (!window.confirm(`删除定时任务「${task.name}」吗？已投递到收件箱的内容会保留。`)) return;
+    if (!(await confirm(deleteScheduledTaskConfirm(task.name)))) return;
     setError(null);
     setNotice(null);
     try {

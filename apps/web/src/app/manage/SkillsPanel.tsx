@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { deleteSkillConfirm, importSkillsConfirm } from '@/lib/confirm-texts';
+import { useConfirm } from '@/components/ConfirmDialog';
 import type { FormEvent } from 'react';
 
 import { errorMessage, memoryRequest } from '@/lib/memory-client';
@@ -67,6 +69,7 @@ function validateSkillForm(form: SkillFormState, mode: 'create' | 'edit'): strin
 export function SkillsPanel() {
   const [agents, setAgents] = useState<ManagedAgent[]>([]);
   const [skills, setSkills] = useState<SkillSummaryItem[]>([]);
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -255,7 +258,7 @@ export function SkillsPanel() {
   }
 
   async function deleteSkill(skill: SkillSummaryItem): Promise<void> {
-    if (!window.confirm(`删除技能「${skill.name}」吗？删了就找不回来了。`)) return;
+    if (!(await confirm(deleteSkillConfirm(skill.name)))) return;
     setError(null);
     setNotice(null);
     try {
@@ -282,12 +285,7 @@ export function SkillsPanel() {
       return;
     }
     if (!dryRun) {
-      const confirmed = window.confirm(
-        overwrite
-          ? `确定从 ${dir} 导入技能并覆盖更新吗？\n已导入过的技能会按源文件覆盖名称、描述、正文与附件清单（保留原 slug 与启用状态）；同范围重名的其他技能仍会跳过。`
-          : `确定从 ${dir} 导入技能吗？\n已存在或同范围重名的技能会跳过，不会覆盖你手动改过的内容。`,
-      );
-      if (!confirmed) return;
+      if (!(await confirm(importSkillsConfirm(dir, overwrite)))) return;
     }
     setImporting(true);
     setImportError(null);

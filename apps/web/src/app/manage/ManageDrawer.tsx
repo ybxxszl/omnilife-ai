@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { memoryRequest } from '@/lib/memory-client';
+import { useFocusTrap } from '@/lib/use-focus-trap';
 import type { ToolCatalog } from '@/lib/manage-types';
 import { AgentsPanel } from './AgentsPanel';
 import { McpPanel } from './McpPanel';
@@ -20,9 +21,6 @@ const TABS = [
 ] as const;
 
 type ManageTab = (typeof TABS)[number]['key'];
-
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface ManageDrawerProps {
   onClose(): void;
@@ -57,56 +55,11 @@ export function ManageDrawer({ onClose, onAgentsRefresh }: ManageDrawerProps) {
     };
   }, []);
 
-  useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    closeBtnRef.current?.focus();
-    const focusesInside = (target: EventTarget | null): boolean => {
-      const root = dialogRef.current;
-      return Boolean(root && target instanceof Node && root.contains(target));
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        requestClose();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const root = dialogRef.current;
-      if (!root) return;
-      const focusables = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (element) => element.offsetParent !== null,
-      );
-      if (focusables.length === 0) {
-        event.preventDefault();
-        root.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (event.shiftKey) {
-        if (active === first || !focusesInside(active)) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !focusesInside(active)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    const onFocusIn = (event: FocusEvent): void => {
-      if (focusesInside(event.target)) return;
-      closeBtnRef.current?.focus();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('focusin', onFocusIn);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('focusin', onFocusIn);
-    };
-  }, [requestClose]);
+  useFocusTrap(dialogRef, {
+    onEscape: requestClose,
+    initialFocusRef: closeBtnRef,
+    lockScroll: true,
+  });
 
   function onTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number): void {
     let nextIndex: number | null = null;
