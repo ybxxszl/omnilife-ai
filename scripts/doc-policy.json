@@ -80,6 +80,11 @@
       "id": "sse-buffered-once",
       "pattern": "逐段增量未观察到|未见逐段增量|一次性呈现.*原因.*待核验",
       "hint": "经 rewrite 的 SSE 已用 Cache-Control: no-cache, no-transform 绕过 compression 的 gzip 缓冲（D-036，踩坑 #15 已解决）；现行文档改述逐段增量渲染已实测"
+    },
+    {
+      "id": "unfilled-placeholder",
+      "pattern": "__[A-Z][A-Z0-9_]*__",
+      "hint": "交付记录或技术现状残留未回填的占位符（如 __QUICK_GATE__）；回填时把批次记录与技术现状的运行记录一并替换为真实报告名与提交 SHA（踩坑 #23）"
     }
   ],
   "freshness": {
